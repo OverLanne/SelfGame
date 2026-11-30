@@ -140,6 +140,18 @@ enum Action {
     LockAck {},
     #[serde(rename = "answer.judge")]
     Judge { correct: bool },
+    #[serde(rename = "answer.publish")]
+    Publish {},
+    #[serde(rename = "board.skip")]
+    Skip {},
+    #[serde(rename = "score.adjust")]
+    Adjust {
+        player: String,
+        delta: i64,
+        reason: String,
+    },
+    #[serde(rename = "game.finish")]
+    Finish {},
 }
 
 #[derive(Deserialize)]
@@ -174,6 +186,8 @@ pub struct Game {
     paused_at: Option<Instant>,
     exclusive: Option<String>,
     top_bid: Option<(String, i64)>,
+    public_answer: bool,
+    journal: Vec<Value>,
 }
 
 impl Game {
@@ -194,6 +208,8 @@ impl Game {
             paused_at: None,
             exclusive: None,
             top_bid: None,
+            public_answer: false,
+            journal: Vec::new(),
         }
     }
 
@@ -236,11 +252,13 @@ impl Game {
                     json!({"used":cell.used,"points":self.value(index)})).collect::<Vec<_>>()
             })).collect::<Vec<_>>()
         });
-        let question = visible.then(|| json!({
-            "prompt": self.current().question.prompt,
-            "answer": (host || self.phase == Phase::Review).then(|| &self.current().question.answer),
-            "points": self.value(self.selection.1),
-        }));
+        let question = visible.then(|| {
+            json!({
+                "prompt": self.current().question.prompt,
+                "answer": (host || self.public_answer).then(|| &self.current().question.answer),
+                "points": self.value(self.selection.1),
+            })
+        });
         let race = self.race.as_ref();
         let event = matches!(self.phase, Phase::Cat | Phase::Auction).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
@@ -256,6 +274,7 @@ impl Game {
         json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
             "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),
+            "journal":host.then_some(&self.journal), "publicAnswer":self.public_answer,
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
             "chooser":self.chooser,"speaker":self.speaker,"scores":self.scores,
             "canChoose":self.phase == Phase::Field && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())),
@@ -327,6 +346,39 @@ impl Game {
                 self.paused_at = Some(now);
             }
             return Ok(true);
+        }
+        if host
+            && self.phase_id == command.phase_id
+            && !matches!(self.phase, Phase::Lobby | Phase::Finished)
+        {
+            match &command.action {
+                Action::Adjust {
+                    player,
+                    delta,
+                    reason,
+                } => {
+                    let reason = reason.trim();
+                    if !players.contains(player)
+                        || *delta == 0
+                        || !(-100000..=100000).contains(delta)
+                        || reason.is_empty()
+                        || reason.chars().count() > 120
+                    {
+                        return Err("INVALID_ADJUSTMENT");
+                    }
+                    *self.scores.entry(player.clone()).or_default() += delta;
+                    self.journal
+                        .push(json!({"player":player,"delta":delta,"reason":reason}));
+                    return Ok(true);
+                }
+                Action::Finish {} => {
+                    self.paused_at = None;
+                    self.race = None;
+                    self.set_phase(Phase::Finished, None, now);
+                    return Ok(true);
+                }
+                _ => (),
+            }
         }
         if self.paused_at.is_some() {
             return Err("PAUSED");
@@ -456,6 +508,7 @@ impl Game {
                 self.speaker = None;
                 self.exclusive = None;
                 self.top_bid = None;
+                self.public_answer = false;
                 self.attempted.clear();
                 match event {
                     Some(Event::Cat) if players.len() > 1 => self.set_phase(Phase::Cat, None, now),
@@ -479,19 +532,33 @@ impl Game {
                 self.speaker = Some(id.to_owned());
                 self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
             }
+            Action::Publish {} if host && self.phase == Phase::Review => {
+                self.public_answer = true;
+            }
+            Action::Skip {}
+                if host
+                    && matches!(
+                        self.phase,
+                        Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Auction | Phase::Cat
+                    ) =>
+            {
+                self.set_phase(Phase::Review, None, now);
+            }
             Action::Judge { correct } if host && self.phase == Phase::Answer => {
                 let speaker = self.speaker.clone().unwrap();
                 let points = self
                     .top_bid
                     .as_ref()
                     .map_or_else(|| self.value(self.selection.1), |(_, amount)| *amount);
-                *self.scores.entry(speaker.clone()).or_default() += if correct {
+                let delta = if correct {
                     points
                 } else if self.settings.penalty {
                     -points
                 } else {
                     0
                 };
+                *self.scores.entry(speaker.clone()).or_default() += delta;
+                self.journal.push(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"}}));
                 self.attempted.insert(speaker.clone());
                 if correct {
                     self.chooser = Some(speaker);

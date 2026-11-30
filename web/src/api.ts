@@ -39,6 +39,8 @@ export interface GameView {
   phaseId: string
   remainingMs: number | null
   paused: boolean
+  publicAnswer: boolean
+  journal: {player: string; delta: number; reason: string}[] | null
   settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; first: string | null }
   event: {topic: string; points: number; top: [string, number] | null; canBid: boolean; canAssign: boolean} | null
   round: number

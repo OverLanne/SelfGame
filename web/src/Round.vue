@@ -8,6 +8,9 @@ const host = computed(() => props.snapshot.role === 'host')
 const now = ref(performance.now())
 const sent = ref('')
 const amount = ref<number>()
+const showJournal = ref(false)
+const correction = ref({ player: '', delta: 0, reason: '' })
+const adjusting = ref(false)
 const playerName = (id: string | null) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 const time = computed(() => props.game.remainingMs === null ? null :
   Math.max(0, Math.ceil((props.game.remainingMs - Math.max(0, now.value - props.receivedAt)) / 1000)))
@@ -18,6 +21,9 @@ const answered = computed(() => props.game.speaker === props.snapshot.playerId)
 let tick: number | undefined
 onMounted(() => { tick = window.setInterval(() => { now.value = performance.now() }, 100) })
 onUnmounted(() => window.clearInterval(tick))
+function confirmFinish() {
+  if (window.confirm('Завершить игру досрочно и подвести итоги?')) emit('command', 'game.finish')
+}
 function buzz() {
   sent.value = props.game.phaseId
   emit('command', 'buzz.press')
@@ -96,6 +102,8 @@ function buzz() {
             <button :disabled="!connected" @click="emit('command', 'answer.judge', { correct: false })">× Неверно</button>
           </template>
           <button v-if="game.phase === 'review'" :disabled="!connected" @click="emit('command', 'phase.advance')">Продолжить →</button>
+          <button v-if="game.phase === 'review' && !game.publicAnswer" :disabled="!connected" @click="emit('command','answer.publish')">Показать ответ всем</button>
+          <button v-if="['reading','buzz','answer'].includes(game.phase)" :disabled="!connected" @click="emit('command','board.skip')">Пропустить</button>
         </div>
         <section v-if="game.signalOrder?.length" class="signal-order">
           <h3>Порядок сигналов</h3>
@@ -105,9 +113,26 @@ function buzz() {
         </section>
       </article>
     </div>
+    <form v-if="host && adjusting && game.phase !== 'finished'" class="lobby-settings edit" @submit.prevent="emit('command','score.adjust',correction); adjusting = false">
+      <h2>Коррекция счёта</h2>
+      <label>Игрок<select v-model="correction.player" required><option value="" disabled>Выберите игрока</option>
+        <option v-for="player in snapshot.players" :key="player.id" :value="player.id">{{ player.name }}</option></select></label>
+      <label>Изменение очков<input v-model.number="correction.delta" type="number" min="-100000" max="100000" required></label>
+      <label>Причина<input v-model.trim="correction.reason" maxlength="120" required></label>
+      <button :disabled="!connected">Применить</button>
+    </form>
+    <section v-if="host && showJournal" class="lobby-settings"><h2>Журнал игры</h2>
+      <ol v-if="game.journal?.length"><li v-for="(item,i) in game.journal" :key="i">{{ playerName(item.player) }} · {{ item.reason }} · {{ item.delta > 0 ? '+' : '' }}{{ item.delta }}</li></ol>
+      <p v-else>Действий пока нет.</p>
+    </section>
     <div v-if="error || (host && game.phase !== 'finished')" class="lobby-foot">
       <p v-if="error" role="alert" class="error">{{ error }}</p>
-      <button v-if="host && game.phase !== 'finished'" :disabled="!connected" @click="emit('command','game.pause')">Ⅱ Пауза</button>
+      <template v-if="host && game.phase !== 'finished'">
+        <button :disabled="!connected" @click="adjusting = !adjusting">± Очки</button>
+        <button @click="showJournal = !showJournal">Журнал</button>
+        <button :disabled="!connected" @click="confirmFinish()">Завершить игру</button>
+        <button :disabled="!connected" @click="emit('command','game.pause')">Ⅱ Пауза</button>
+      </template>
     </div>
   </section>
 </template>

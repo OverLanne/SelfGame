@@ -35,6 +35,8 @@ struct Room {
     pack_name: Option<String>,
     seats: HashMap<String, Player>,
     revision: u64,
+    receipts: HashMap<(String, String), u64>,
+    receipt_order: std::collections::VecDeque<(String, String)>,
 }
 
 #[derive(Clone, Serialize)]
@@ -95,6 +97,8 @@ impl Lobby {
                     pack_name: None,
                     seats: HashMap::new(),
                     revision: 0,
+                    receipts: HashMap::new(),
+                    receipt_order: std::collections::VecDeque::new(),
                 })),
                 changes: watch::channel(0).0,
             },
@@ -165,6 +169,13 @@ impl Lobby {
             .values()
             .map(|p| p.id.clone())
             .collect::<Vec<_>>();
+        if command.id.is_empty() || command.id.len() > 80 {
+            return Err("INVALID_COMMAND");
+        }
+        let key = (player.clone().unwrap_or_default(), command.id.clone());
+        if let Some(revision) = room.receipts.get(&key) {
+            return Ok(*revision);
+        }
         let game = room.game.as_mut().ok_or("COMMAND_UNAVAILABLE")?;
         let now = Instant::now();
         let advanced = game.tick(now);
@@ -173,7 +184,17 @@ impl Lobby {
             room.revision += 1;
             self.changes.send_replace(room.revision);
         }
-        result.map(|_| room.revision)
+        result.map(|_| {
+            let revision = room.revision;
+            if room.receipt_order.len() == 4096
+                && let Some(oldest) = room.receipt_order.pop_front()
+            {
+                room.receipts.remove(&oldest);
+            }
+            room.receipt_order.push_back(key.clone());
+            room.receipts.insert(key, revision);
+            revision
+        })
     }
 
     pub fn verify_host(&self, headers: &HeaderMap) -> Result<(), ApiError> {
