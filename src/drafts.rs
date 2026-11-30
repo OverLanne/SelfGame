@@ -1,9 +1,12 @@
 use crate::{
+    archive,
     lobby::{ApiError, Lobby},
     pack::{Difficulty, Draft, Question, Topic, TopicMode},
 };
 use axum::{
     Json, Router,
+    body::Bytes,
+    extract::DefaultBodyLimit,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
@@ -31,6 +34,11 @@ pub fn routes(lobby: Lobby, path: PathBuf) -> Router {
     Router::new()
         .route("/api/v1/drafts", post(create).get(list))
         .route("/api/v1/drafts/{id}", get(read).patch(update))
+        .route("/api/v1/drafts/{id}/exports", post(export))
+        .route(
+            "/api/v1/drafts/import",
+            post(import).layer(DefaultBodyLimit::max(archive::LIMIT + 65536)),
+        )
         .route(
             "/api/v1/drafts/{id}/questions/{question}",
             get(read_question),
@@ -472,4 +480,62 @@ async fn update(
             Ok(Json(result))
         })
         .await
+}
+
+#[derive(Deserialize)]
+struct Export {
+    revision: u64,
+}
+
+async fn export(
+    State(store): State<Store>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(input): Json<Export>,
+) -> Result<([(axum::http::HeaderName, &'static str); 2], Vec<u8>), ApiError> {
+    let content = store
+        .access(headers, false, move |db| {
+            let draft = load(&db, id)?;
+            if draft.revision != input.revision {
+                return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
+            }
+            archive::encode(draft)
+        })
+        .await?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/zip"),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=pack.zip",
+            ),
+        ],
+        content,
+    ))
+}
+
+async fn import(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    content: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let mut draft = store
+        .access(headers.clone(), false, move |_| archive::decode(&content))
+        .await?;
+    draft.id = Uuid::new_v4();
+    draft.revision = 0;
+    let result = store
+        .access(headers, true, move |db| {
+            db.execute(
+                "INSERT INTO drafts(id, body) VALUES (?, ?)",
+                params![
+                    draft.id.to_string(),
+                    serde_json::to_string(&draft).map_err(database)?
+                ],
+            )
+            .map_err(database)?;
+            Ok(view(draft))
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(result)))
 }

@@ -9,6 +9,7 @@ const difficultyLabel = { easy: 'Лёгкие', medium: 'Средние', hard: 
 
 const library = ref<{id: string; title: string}[]>([])
 const showLibrary = ref(false)
+const archiveInput = ref<HTMLInputElement>()
 const draft = ref<DraftView>()
 const step = ref(0)
 const error = ref('')
@@ -59,11 +60,11 @@ async function loadLibrary() {
 onMounted(loadLibrary)
 onBeforeUnmount(() => window.clearTimeout(timer))
 
-async function open(id?: string) {
+async function open(id?: string, imported?: DraftView) {
   saving.value = true
   error.value = ''
   try {
-    draft.value = id ? await api<DraftView>('/drafts/' + id) : await api<DraftView>('/drafts', {})
+    draft.value = imported ?? (id ? await api<DraftView>('/drafts/' + id) : await api<DraftView>('/drafts', {}))
     title.value = draft.value.draft.title
     roundCount.value = draft.value.draft.rounds.length
     round.value = 0
@@ -182,6 +183,61 @@ function updateTopic(event: Event, item?: Topic) {
   })
 }
 
+interface SaveHandle { createWritable(): Promise<{ write(blob: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> }
+const savePicker = (window as Window & { showSaveFilePicker?: (options: object) => Promise<SaveHandle> }).showSaveFilePicker
+
+async function saveArchive() {
+  if (!draft.value || saving.value) return
+  error.value = ''
+  try {
+    // Request the path while the browser still has the original click.
+    const handle = await savePicker?.call(window, {
+      suggestedName: (title.value.trim() || 'pack') + '.zip',
+      types: [{ description: 'Архив пака', accept: { 'application/zip': ['.zip'] } }],
+    })
+    if (!await saveQuestion()) return
+    if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
+        !await patch('setInfo', { title: title.value })) return
+    if (step.value === 0 && roundCount.value !== draft.value.draft.rounds.length &&
+        !await patch('setRounds', { count: roundCount.value })) return
+    saving.value = true
+    const response = await fetch('/api/v1' + path.value + '/exports', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: draft.value.revision }),
+    })
+    if (!response.ok) throw new Error('Export')
+    const file = await response.blob()
+    if (handle) {
+      const writer = await handle.createWritable()
+      try { await writer.write(file); await writer.close() }
+      catch (failure) { await writer.abort().catch(() => {}); throw failure }
+    } else {
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(file)
+      link.download = (title.value.trim() || 'pack') + '.zip'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    }
+  } catch (failure) {
+    if (!(failure instanceof DOMException && failure.name === 'AbortError')) error.value = 'Не удалось сохранить архив.'
+  } finally { saving.value = false }
+}
+
+async function importArchive(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  saving.value = true
+  error.value = ''
+  try {
+    const response = await fetch('/api/v1/drafts/import', { method: 'POST', body: file })
+    if (response.status !== 201) throw new Error('Import')
+    await open(undefined, await response.json() as DraftView)
+  } catch { error.value = 'Не удалось открыть архив. Выберите ZIP текстового пака из конструктора.' }
+  finally { saving.value = false }
+}
+
 async function close() {
   if (step.value === 2 && !await saveQuestion()) return
   draft.value = undefined
@@ -196,6 +252,8 @@ async function close() {
       <button :disabled="saving" @click="open()"><strong>Создать новый пак</strong><span>Раунды, темы и вопросы</span></button>
       <button @click="showLibrary = !showLibrary"><strong>Редактировать существующий</strong><span>Сохранённые паки</span></button>
     </div>
+    <input ref="archiveInput" type="file" accept=".zip,application/zip" hidden @change="importArchive">
+    <button v-if="showLibrary" class="primary" :disabled="saving" @click="archiveInput?.click()">Открыть ZIP…</button>
     <ul v-if="showLibrary" class="library">
       <li v-for="item in library" :key="item.id"><button :disabled="saving" @click="open(item.id)">{{ item.title || 'Без названия' }}</button></li>
       <li v-if="!library.length">Сохранённых паков пока нет.</li>
@@ -210,7 +268,7 @@ async function close() {
         {{ index < step ? '✓' : index + 1 }} {{ label }}
       </button>
     </nav>
-    <div class="builder-head"><button aria-label="Назад" :disabled="saving" @click="step ? go(step - 1) : close()">←</button><h1>{{ stages[step] }}</h1><small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : 'Сохранено' }}</small></div>
+    <div class="builder-head"><button aria-label="Назад" :disabled="saving" @click="step ? go(step - 1) : close()">←</button><h1>{{ stages[step] }}</h1><small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : 'Сохранено' }}</small><button :disabled="saving" @click="saveArchive">Сохранить архив…</button></div>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <form v-if="step === 0" class="edit" @submit.prevent="go(1)">
       <label>Название пака<input v-model="title" required maxlength="120"></label>

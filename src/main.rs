@@ -1,3 +1,4 @@
+mod archive;
 mod drafts;
 mod lobby;
 mod pack;
@@ -39,9 +40,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         addr.ip().to_string()
     };
     println!(
-        "Ведущий: http://{}/{}",
-        SocketAddr::new(browser_ip.parse()?, port),
-        format!("#host={secret}")
+        "Ведущий: http://{}/#host={secret}",
+        SocketAddr::new(browser_ip.parse()?, port)
     );
     println!("Укажите LAN-адрес компьютера в ссылке приглашения для телефона.");
     let app = Router::new()

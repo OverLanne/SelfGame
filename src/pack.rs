@@ -11,7 +11,7 @@ pub enum TopicMode {
     SharedPool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Difficulty {
     Easy,
@@ -20,7 +20,6 @@ pub enum Difficulty {
 }
 
 impl Difficulty {
-    pub const ALL: [Self; 3] = [Self::Easy, Self::Medium, Self::Hard];
     fn index(self) -> usize {
         match self {
             Self::Easy => 0,
@@ -52,7 +51,7 @@ pub struct Topic {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Question {
     pub id: Uuid,
     pub difficulty: Difficulty,
