@@ -10,6 +10,7 @@ use uuid::Uuid;
 struct Cell {
     question: Question,
     used: bool,
+    event: Option<Event>,
 }
 struct Row {
     name: String,
@@ -54,6 +55,7 @@ impl Board {
                         cells.push(Cell {
                             question: topic.questions.remove(position),
                             used: false,
+                            event: None,
                         });
                     }
                 }
@@ -74,6 +76,8 @@ enum Phase {
     Round,
     Themes,
     Field,
+    Cat,
+    Auction,
     Reading,
     Buzz,
     Answer,
@@ -81,11 +85,51 @@ enum Phase {
     Finished,
 }
 
+#[derive(Clone, Copy)]
+enum Event {
+    Cat,
+    Auction,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    read: u64,
+    buzz: u64,
+    answer: u64,
+    cats: usize,
+    auctions: usize,
+    penalty: bool,
+    first: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            read: 8,
+            buzz: 10,
+            answer: 10,
+            cats: 0,
+            auctions: 0,
+            penalty: true,
+            first: None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type", content = "payload")]
 enum Action {
     #[serde(rename = "room.start")]
     Start {},
+    #[serde(rename = "room.settings")]
+    Settings(Settings),
+    #[serde(rename = "game.pause")]
+    Pause {},
+    #[serde(rename = "cat.assign")]
+    Assign { player: String },
+    #[serde(rename = "auction.bid")]
+    Bid { amount: i64 },
     #[serde(rename = "phase.advance")]
     Advance {},
     #[serde(rename = "board.choose")]
@@ -126,6 +170,10 @@ pub struct Game {
     scores: HashMap<String, i64>,
     attempted: HashSet<String>,
     race: Option<Race>,
+    settings: Settings,
+    paused_at: Option<Instant>,
+    exclusive: Option<String>,
+    top_bid: Option<(String, i64)>,
 }
 
 impl Game {
@@ -142,6 +190,10 @@ impl Game {
             scores: HashMap::new(),
             attempted: HashSet::new(),
             race: None,
+            settings: Settings::default(),
+            paused_at: None,
+            exclusive: None,
+            top_bid: None,
         }
     }
 
@@ -165,6 +217,8 @@ impl Game {
             Phase::Round => "round",
             Phase::Themes => "themes",
             Phase::Field => "field",
+            Phase::Cat => "cat",
+            Phase::Auction => "auction",
             Phase::Reading => "reading",
             Phase::Buzz => "buzz",
             Phase::Answer => "answer",
@@ -188,13 +242,20 @@ impl Game {
             "points": self.value(self.selection.1),
         }));
         let race = self.race.as_ref();
+        let event = matches!(self.phase, Phase::Cat | Phase::Auction).then(|| json!({
+            "topic": self.board.rounds[self.round][self.selection.0].name,
+            "points": self.value(self.selection.1), "top": self.top_bid,
+            "canBid": self.phase == Phase::Auction && player.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
+            "canAssign": self.phase == Phase::Cat && (host || player == self.chooser.as_deref())
+        }));
         let signal_order = if host {
             race.map(|race| &race.entries)
         } else {
             None
         };
         json!({
-            "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(now).as_millis()),
+            "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
+            "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
             "chooser":self.chooser,"speaker":self.speaker,"scores":self.scores,
             "canChoose":self.phase == Phase::Field && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())),
@@ -204,7 +265,7 @@ impl Game {
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        if self.deadline.is_none_or(|end| end > now) {
+        if self.paused_at.is_some() || self.deadline.is_none_or(|end| end > now) {
             return false;
         }
         self.advance(now)
@@ -214,7 +275,15 @@ impl Game {
         match self.phase {
             Phase::Round => self.set_phase(Phase::Themes, Some(3000), now),
             Phase::Themes => self.set_phase(Phase::Field, None, now),
-            Phase::Reading => self.set_phase(Phase::Buzz, Some(10000), now),
+            Phase::Auction => {
+                self.exclusive = self.top_bid.as_ref().map(|(id, _)| id.clone());
+                self.set_phase(Phase::Reading, Some(self.settings.read * 1000), now);
+            }
+            Phase::Reading if self.exclusive.is_some() => {
+                self.speaker = self.exclusive.clone();
+                self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
+            }
+            Phase::Reading => self.set_phase(Phase::Buzz, Some(self.settings.buzz * 1000), now),
             Phase::Buzz | Phase::Answer => self.set_phase(Phase::Review, None, now),
             Phase::Review => {
                 self.race = None;
@@ -245,6 +314,23 @@ impl Game {
         players: &[String],
         now: Instant,
     ) -> Result<bool, &'static str> {
+        if matches!(command.action, Action::Pause {})
+            && host
+            && self.phase_id == command.phase_id
+            && !matches!(self.phase, Phase::Lobby | Phase::Finished)
+        {
+            if let Some(paused) = self.paused_at.take() {
+                self.deadline = self
+                    .deadline
+                    .map(|end| end + now.saturating_duration_since(paused));
+            } else {
+                self.paused_at = Some(now);
+            }
+            return Ok(true);
+        }
+        if self.paused_at.is_some() {
+            return Err("PAUSED");
+        }
         let signal = matches!(command.action, Action::Buzz {} | Action::LockAck {});
         if signal && player.is_none() {
             return Err("FORBIDDEN");
@@ -278,14 +364,79 @@ impl Game {
         }
         match command.action {
             Action::Start {} if host && self.phase == Phase::Lobby && !players.is_empty() => {
-                self.chooser = players.iter().min().cloned();
+                self.chooser = self
+                    .settings
+                    .first
+                    .clone()
+                    .filter(|id| players.contains(id))
+                    .or_else(|| players.iter().min_by_key(|_| Uuid::new_v4()).cloned());
+                let mut positions = self
+                    .board
+                    .rounds
+                    .iter_mut()
+                    .flatten()
+                    .flat_map(|row| &mut row.cells)
+                    .collect::<Vec<_>>();
+                positions.sort_by_cached_key(|_| Uuid::new_v4());
+                for (i, cell) in positions.into_iter().enumerate() {
+                    cell.event = if i < self.settings.cats {
+                        Some(Event::Cat)
+                    } else if i < self.settings.cats + self.settings.auctions {
+                        Some(Event::Auction)
+                    } else {
+                        None
+                    };
+                }
                 self.set_phase(Phase::Round, Some(2000), now);
+            }
+            Action::Settings(settings) if host && self.phase == Phase::Lobby => {
+                if [settings.read, settings.buzz, settings.answer]
+                    .into_iter()
+                    .any(|seconds| !(1..=120).contains(&seconds))
+                    || settings.cats.saturating_add(settings.auctions)
+                        > self.board.rounds.len() * 20
+                    || settings
+                        .first
+                        .as_ref()
+                        .is_some_and(|id| !players.contains(id))
+                {
+                    return Err("INVALID_SETTINGS");
+                }
+                self.settings = settings;
+            }
+            Action::Assign { player: target }
+                if self.phase == Phase::Cat && (host || player == self.chooser.as_deref()) =>
+            {
+                if !players.contains(&target) || Some(&target) == self.chooser.as_ref() {
+                    return Err("INVALID_RECIPIENT");
+                }
+                self.exclusive = Some(target);
+                self.set_phase(Phase::Reading, Some(self.settings.read * 1000), now);
+            }
+            Action::Bid { amount } if self.phase == Phase::Auction && player.is_some() => {
+                let id = player.unwrap();
+                let nominal = self.value(self.selection.1);
+                let limit = nominal.max(self.scores.get(id).copied().unwrap_or(0));
+                if amount < nominal
+                    || amount > limit
+                    || self
+                        .top_bid
+                        .as_ref()
+                        .is_some_and(|(leader, bid)| leader == id || amount <= *bid)
+                {
+                    return Err("INVALID_BID");
+                }
+                self.top_bid = Some((id.to_owned(), amount));
             }
             Action::Advance {}
                 if host
                     && matches!(
                         self.phase,
-                        Phase::Round | Phase::Themes | Phase::Reading | Phase::Review
+                        Phase::Round
+                            | Phase::Themes
+                            | Phase::Auction
+                            | Phase::Reading
+                            | Phase::Review
                     ) =>
             {
                 self.advance(now);
@@ -300,10 +451,19 @@ impl Game {
                     .filter(|cell| !cell.used)
                     .ok_or("INVALID_CELL")?;
                 cell.used = true;
+                let event = cell.event;
                 self.selection = (row, column);
                 self.speaker = None;
+                self.exclusive = None;
+                self.top_bid = None;
                 self.attempted.clear();
-                self.set_phase(Phase::Reading, Some(8000), now);
+                match event {
+                    Some(Event::Cat) if players.len() > 1 => self.set_phase(Phase::Cat, None, now),
+                    Some(Event::Auction) => {
+                        self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now)
+                    }
+                    _ => self.set_phase(Phase::Reading, Some(self.settings.read * 1000), now),
+                }
             }
             Action::Buzz {} if self.phase == Phase::Buzz => {
                 let id = player.unwrap();
@@ -317,23 +477,31 @@ impl Game {
                     locked: HashSet::new(),
                 });
                 self.speaker = Some(id.to_owned());
-                self.set_phase(Phase::Answer, Some(10000), now);
+                self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
             }
             Action::Judge { correct } if host && self.phase == Phase::Answer => {
                 let speaker = self.speaker.clone().unwrap();
-                let points = self.value(self.selection.1);
-                *self.scores.entry(speaker.clone()).or_default() +=
-                    if correct { points } else { -points };
+                let points = self
+                    .top_bid
+                    .as_ref()
+                    .map_or_else(|| self.value(self.selection.1), |(_, amount)| *amount);
+                *self.scores.entry(speaker.clone()).or_default() += if correct {
+                    points
+                } else if self.settings.penalty {
+                    -points
+                } else {
+                    0
+                };
                 self.attempted.insert(speaker.clone());
                 if correct {
                     self.chooser = Some(speaker);
                 }
-                if correct || self.attempted.len() == players.len() {
+                if correct || self.exclusive.is_some() || self.attempted.len() == players.len() {
                     self.set_phase(Phase::Review, None, now);
                 } else {
                     self.race = None;
                     self.speaker = None;
-                    self.set_phase(Phase::Buzz, Some(10000), now);
+                    self.set_phase(Phase::Buzz, Some(self.settings.buzz * 1000), now);
                 }
             }
             _ => return Err("COMMAND_UNAVAILABLE"),

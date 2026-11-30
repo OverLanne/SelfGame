@@ -85,3 +85,11 @@ textarea { width: 100%; min-height: 90px; resize: vertical; }
 .signal-order li { padding: 5px 0; }
 .signal-order li b { color: #bac3ff; }
 @media(max-width: 640px) { .round-columns { grid-template-columns: 1fr; } .game-row { grid-template-columns: minmax(58px,1.2fr) repeat(5,minmax(0,1fr)); font-size: 13px; } }
+.lobby-settings { padding: 14px 24px; border-top: 1px solid #30303a; }
+.settings-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.settings-columns fieldset { border: 1px solid #383844; border-radius: 8px; min-width: 0; }
+.settings-columns input[type="checkbox"] { width: auto; }
+.settings-columns select,.settings-columns input[type="number"] { display: block; width: 100%; margin-block: 3px 7px; }
+.lobby-foot { align-items: center; gap: 8px; }
+.lobby-foot .primary,.host-actions .primary { margin-top: 0; }
+@media(max-width: 530px) { .settings-columns { grid-template-columns: 1fr; } }

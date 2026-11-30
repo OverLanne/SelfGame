@@ -2,16 +2,18 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { GameView, Snapshot } from './api'
 
-const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number }>()
+const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number; error: string }>()
 const emit = defineEmits<{ command: [type: string, payload?: object] }>()
 const host = computed(() => props.snapshot.role === 'host')
 const now = ref(performance.now())
 const sent = ref('')
+const amount = ref<number>()
 const playerName = (id: string | null) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 const time = computed(() => props.game.remainingMs === null ? null :
   Math.max(0, Math.ceil((props.game.remainingMs - Math.max(0, now.value - props.receivedAt)) / 1000)))
 const results = computed(() => [...props.snapshot.players].sort((a, b) => points(b.id) - points(a.id)))
 const points = (id: string) => props.game.scores[id] ?? 0
+const maximumBid = computed(() => Math.max(points(props.snapshot.playerId ?? ''), props.game.event?.points ?? 0))
 const answered = computed(() => props.game.speaker === props.snapshot.playerId)
 let tick: number | undefined
 onMounted(() => { tick = window.setInterval(() => { now.value = performance.now() }, 100) })
@@ -23,7 +25,11 @@ function buzz() {
 </script>
 
 <template>
-  <div v-if="game.phase === 'round' || game.phase === 'themes'" class="round-wrap">
+  <section v-if="game.paused" class="panel upload">
+    <h1>Игра на паузе</h1>
+    <button v-if="host" class="primary" :disabled="!connected" @click="emit('command','game.pause')">Продолжить</button>
+  </section>
+  <div v-else-if="game.phase === 'round' || game.phase === 'themes'" class="round-wrap">
     <section class="panel announcement" :key="game.phaseId">
       <small>{{ game.phase === 'themes' ? 'Раунд ' + game.round + ' · Темы' : snapshot.packName }}</small>
       <h1>{{ game.phase === 'round' ? 'Раунд ' + game.round : 'Темы раунда' }}</h1>
@@ -41,13 +47,38 @@ function buzz() {
     </div>
     <div class="columns round-columns">
       <aside><h2>Игроки</h2><ol class="players round-roster"><li v-for="player in results" :key="player.id">{{ player.name }}<b>{{ points(player.id) }}</b></li></ol></aside>
-      <div v-if="game.phase === 'field'" class="game-board">
+      <section v-if="game.paused" class="panel upload">
+    <h1>Игра на паузе</h1>
+    <button v-if="host" class="primary" :disabled="!connected" @click="emit('command','game.pause')">Продолжить</button>
+  </section>
+  <div v-else-if="game.phase === 'field'" class="game-board">
         <div v-for="(row, i) in game.rows" :key="row.name" class="game-row">
           <strong>{{ row.name }}</strong>
           <button v-for="(cell, j) in row.cells" :key="j" :disabled="!connected || !game.canChoose || cell.used"
             :aria-label="row.name + ', ' + cell.points" @click="emit('command', 'board.choose', { row: i, column: j })">{{ cell.used ? '—' : cell.points }}</button>
         </div>
       </div>
+      <article v-else-if="game.event" class="live-question">
+        <div class="question-meta"><span>{{ game.event.topic }} · {{ game.event.points }} очков</span><span v-if="time !== null">{{ time }} с</span></div>
+        <h2>{{ game.phase === 'cat' ? 'Кот в мешке' : 'Аукцион' }}</h2>
+        <template v-if="game.phase === 'cat'">
+          <p>Передаёт {{ playerName(game.chooser) }}</p>
+          <div v-if="game.event.canAssign" class="host-actions">
+            <button v-for="player in snapshot.players.filter(item => item.id !== game.chooser)" :key="player.id" :disabled="!connected"
+              @click="emit('command','cat.assign',{ player: player.id })">{{ player.name }}</button>
+          </div>
+        </template>
+        <template v-else>
+          <p>{{ game.event.top ? playerName(game.event.top[0]) + ' · ' + game.event.top[1] + ' очков' : 'Ожидаем первую ставку' }}</p>
+          <form v-if="game.event.canBid && maximumBid >= (game.event.top ? game.event.top[1] + 1 : game.event.points)" class="edit"
+            @submit.prevent="emit('command','auction.bid',{ amount })">
+            <label>Ваша ставка<input v-model.number="amount" type="number" required
+              :min="game.event.top ? game.event.top[1] + 1 : game.event.points" :max="maximumBid"></label>
+            <button :disabled="!connected">Поставить</button>
+          </form>
+          <button v-if="host" class="primary" :disabled="!connected" @click="emit('command','phase.advance')">Закрыть торги</button>
+        </template>
+      </article>
       <article v-else-if="game.question" class="live-question">
         <div class="question-meta"><span>{{ game.question.points }} очков</span><span v-if="time !== null">{{ time }} с</span></div>
         <h2>{{ game.question.prompt }}</h2>
@@ -73,6 +104,10 @@ function buzz() {
           </li></ol>
         </section>
       </article>
+    </div>
+    <div v-if="error || (host && game.phase !== 'finished')" class="lobby-foot">
+      <p v-if="error" role="alert" class="error">{{ error }}</p>
+      <button v-if="host && game.phase !== 'finished'" :disabled="!connected" @click="emit('command','game.pause')">Ⅱ Пауза</button>
     </div>
   </section>
 </template>

@@ -35,9 +35,12 @@ export async function api<T>(path: string, body?: unknown, method = 'POST'): Pro
 }
 
 export interface GameView {
-  phase: 'lobby' | 'round' | 'themes' | 'field' | 'reading' | 'buzz' | 'answer' | 'review' | 'finished'
+  phase: 'lobby' | 'round' | 'themes' | 'field' | 'auction' | 'cat' | 'reading' | 'buzz' | 'answer' | 'review' | 'finished'
   phaseId: string
   remainingMs: number | null
+  paused: boolean
+  settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; first: string | null }
+  event: {topic: string; points: number; top: [string, number] | null; canBid: boolean; canAssign: boolean} | null
   round: number
   rounds: number
   rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
