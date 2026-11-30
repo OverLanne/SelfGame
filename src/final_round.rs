@@ -153,6 +153,21 @@ impl FinalRound {
         Ok((id, delta))
     }
 
+    pub fn allows_photo(&self, id: &str, host: bool) -> bool {
+        let Some(card) = self
+            .themes
+            .first()
+            .and_then(|(_, questions)| questions.first())
+        else {
+            return false;
+        };
+        (matches!(self.stage, Stage::Answers | Stage::Reveal)
+            && card.prompt_photo.as_deref() == Some(id))
+            || (self.stage == Stage::Reveal
+                && (host || self.decision.is_some())
+                && card.answer_photo.as_deref() == Some(id))
+    }
+
     pub fn view(&self, host: bool) -> Value {
         let stage = match self.stage {
             Stage::Themes => "themes",
@@ -185,6 +200,8 @@ impl FinalRound {
             "bets":(host && self.stage == Stage::Bets).then_some(&self.bets),
             "answers":(host && self.stage == Stage::Answers).then_some(&self.answers),
             "prompt":prompt,"solution":solution,"revealed":revealed,
+            "promptPhoto":prompt.and_then(|_| card.and_then(|q| q.prompt_photo.as_deref())),
+            "answerPhoto":solution.and_then(|_| card.and_then(|q| q.answer_photo.as_deref())),
             "canFinish":self.shown && self.decision.is_some() && self.index+1 == self.participants.len()
         })
     }

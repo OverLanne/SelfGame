@@ -18,6 +18,8 @@ const copied = ref(false)
 const receivedAt = ref(0)
 const packInput = ref<HTMLInputElement>()
 const settingsBox = ref(false)
+const checking = ref(false)
+const checkResult = ref<{ total: number; issues: { id?: string; code: string; cards?: string[] }[] }>()
 let lastLock: string | null = null
 const inviteOrigin = ref(location.origin)
 const invite = computed(() => snapshot.value ? inviteOrigin.value + '/join/' + snapshot.value.roomId : '')
@@ -116,12 +118,23 @@ async function uploadPack(file?: File) {
     if (!response.ok) {
       error.value = data.error?.code === 'PACK_INCOMPLETE'
         ? 'Не все данные пака заполнены. Откройте пак в конструкторе.'
-        : 'Не удалось открыть архив. Выберите ZIP текстового пака.'
+        : 'Не удалось открыть архив. Выберите ZIP пака из конструктора.'
       return
     }
+    checkResult.value = undefined
+    error.value = ''
     if (!snapshot.value || data.revision >= snapshot.value.revision) snapshot.value = data
   } catch { error.value = 'Ошибка загрузки архива.' }
   finally { busy.value = false }
+}
+
+async function checkPack() {
+  if (!snapshot.value || checking.value) return
+  checking.value = true
+  error.value = ''
+  try { checkResult.value = await api('/rooms/' + snapshot.value.roomId + '/check', {}) }
+  catch { error.value = 'Проверка пака не завершилась. Повторите попытку.' }
+  finally { checking.value = false }
 }
 
 async function copyInvite() {
@@ -141,13 +154,13 @@ async function copyInvite() {
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav></header>
   <main>
+    <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
     <Builder v-if="builderOpened" v-show="screen === 'builder'" />
     <Round v-if="screen === 'game' && snapshot?.game && snapshot.game.phase !== 'lobby'"
       :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt"  :connected="connected" :error="error" @command="send" />
     <section v-else-if="screen === 'game' && snapshot?.role === 'host' && !snapshot.packName" class="panel upload"
       @dragover.prevent @drop.prevent="uploadPack($event.dataTransfer?.files[0])">
       <h1>Загрузите пак для игры</h1><p>Перетащите ZIP из конструктора или выберите файл.</p>
-      <input ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
       <button class="primary" :disabled="busy" @click="packInput?.click()">{{ busy ? 'Проверяем пак…' : 'Выбрать ZIP…' }}</button>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
     </section>
@@ -173,10 +186,17 @@ async function copyInvite() {
       </div>
       <LobbySettings v-if="settingsBox && snapshot.role === 'host' && snapshot.game" :game="snapshot.game" :players="snapshot.players"
         @close="settingsBox = false" @save="send('room.settings', $event); settingsBox = false" />
+      <div v-if="settingsBox && snapshot.role === 'host'" class="lobby-settings">
+        <h2>Быстрая проверка пака</h2>
+        <button :disabled="checking" @click="checkPack">{{ checking ? 'Проверяем…' : 'Проверить' }}</button>
+        <p v-if="checkResult" role="status">{{ checkResult.issues.length ? 'Недоступные фото · ' + checkResult.issues.length : checkResult.total ? 'Проверено фото · ' + checkResult.total : 'Вложений нет' }}</p>
+        <ul v-if="checkResult?.issues.length"><li v-for="issue in checkResult.issues" :key="issue.id ?? issue.code">{{ issue.cards?.join(', ') ?? 'Проверка прервана' }}</li></ul>
+      </div>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <div v-if="snapshot.role === 'host' && snapshot.game" class="lobby-foot">
+        <button :disabled="busy || checking" @click="packInput?.click()">Заменить пак</button>
         <button :disabled="!connected" aria-label="Настройки лобби" title="Настройки лобби" @click="settingsBox = !settingsBox">⚙</button>
-        <button class="primary" :disabled="!connected || !snapshot.players.length" @click="send('room.start')">Начать игру →</button>
+        <button class="primary" :disabled="!connected || !snapshot.players.length || busy || checking || !!checkResult?.issues.length" @click="send('room.start')">Начать игру →</button>
       </div>
     </section>
     <section v-else-if="!snapshot" class="panel entry">

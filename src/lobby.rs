@@ -1,5 +1,5 @@
 use crate::{
-    archive,
+    archive, assets,
     game::{Board, Command, Game},
 };
 use axum::{
@@ -12,10 +12,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -24,6 +27,8 @@ use uuid::Uuid;
 pub struct Lobby {
     inner: Arc<Mutex<Room>>,
     changes: watch::Sender<u64>,
+    photos: PathBuf,
+    photo_workers: Arc<tokio::sync::Semaphore>,
 }
 
 struct Room {
@@ -33,6 +38,7 @@ struct Room {
     host_name: String,
     game: Option<Game>,
     pack_name: Option<String>,
+    pack_photos: HashMap<String, Vec<String>>,
     seats: HashMap<String, Player>,
     revision: u64,
     receipts: HashMap<(String, String), u64>,
@@ -85,7 +91,7 @@ fn token() -> String {
 }
 
 impl Lobby {
-    pub fn new() -> (Self, String) {
+    pub fn new(photos: PathBuf) -> (Self, String) {
         let secret = token();
         (
             Self {
@@ -96,12 +102,15 @@ impl Lobby {
                     host_name: "Ведущий".into(),
                     game: None,
                     pack_name: None,
+                    pack_photos: HashMap::new(),
                     seats: HashMap::new(),
                     revision: 0,
                     receipts: HashMap::new(),
                     receipt_order: std::collections::VecDeque::new(),
                 })),
                 changes: watch::channel(0).0,
+                photos,
+                photo_workers: Arc::new(tokio::sync::Semaphore::new(4)),
             },
             secret,
         )
@@ -431,9 +440,27 @@ pub async fn load_pack(
     content: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<Snapshot>), ApiError> {
     state.verify_host(&headers)?;
-    let (name, board) = tokio::task::spawn_blocking(move || {
-        let pack = archive::decode_game(&content)?;
-        Ok::<_, ApiError>((pack.title.clone(), Board::from_pack(pack)))
+    let photos = state.photos.clone();
+    let (name, board, ids) = tokio::task::spawn_blocking(move || {
+        let pack = archive::decode(&content, &photos, true)?;
+        let mut ids = HashMap::<String, Vec<String>>::new();
+        for topic in &pack.topics {
+            for (index, card) in topic.questions.iter().enumerate() {
+                for (side, photo) in [
+                    ("вопрос", &card.prompt_photo),
+                    ("ответ", &card.answer_photo),
+                ] {
+                    if let Some(id) = photo {
+                        ids.entry(id.clone()).or_default().push(format!(
+                            "{} · Карточка {} · {side}",
+                            topic.name,
+                            index + 1
+                        ));
+                    }
+                }
+            }
+        }
+        Ok::<_, ApiError>((pack.title.clone(), Board::from_pack(pack), ids))
     })
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED"))??;
@@ -441,10 +468,84 @@ pub async fn load_pack(
         let mut room = state.inner.lock().unwrap();
         room.game = Some(Game::new(board));
         room.pack_name = Some(name);
+        room.pack_photos = ids;
         room.revision += 1;
         state.changes.send_replace(room.revision);
         room.id.clone()
     };
     let view = state.view(&id, &Role::default().session(&headers)?)?;
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+pub async fn media(
+    State(state): State<Lobby>,
+    Path((room, id)): Path<(String, String)>,
+    Query(role): Query<Role>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let session = role.session(&headers)?;
+    let view = state.view(&room, &session)?;
+    {
+        let inner = state.inner.lock().unwrap();
+        if !inner
+            .game
+            .as_ref()
+            .is_some_and(|game| game.allows_photo(&id, view.role == "host"))
+        {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"));
+        }
+    }
+    let folder = state.photos.clone();
+    let mut response = tokio::task::spawn_blocking(move || {
+        crate::drafts::photo_response(&id, assets::get(&folder, &id)?)
+    })
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE_ERROR"))??;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    Ok(response)
+}
+
+pub async fn check_pack(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.verify_host(&headers)?;
+    let photos = {
+        let room = state.inner.lock().unwrap();
+        if room.id != id || room.pack_name.is_none() {
+            return Err(room_missing());
+        }
+        room.pack_photos.clone()
+    };
+    let total = photos.len();
+    let mut checks = tokio::task::JoinSet::new();
+    for (id, cards) in photos {
+        let folder = state.photos.clone();
+        let workers = state.photo_workers.clone();
+        checks.spawn(async move {
+            let permit = workers.acquire_owned().await.ok()?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let loaded = assets::get(&folder, &id).and_then(|bytes| assets::describe(&bytes));
+                Some((id, cards, loaded))
+            })
+            .await
+            .ok()
+            .flatten()
+        });
+    }
+    let mut issues = Vec::new();
+    while let Some(result) = checks.join_next().await {
+        match result {
+            Ok(Some((id, _, Ok(photo)))) if id == photo.id => (),
+            Ok(Some((id, cards, _))) => {
+                issues.push(serde_json::json!({"id":id,"cards":cards,"code":"PHOTO_UNREADABLE"}))
+            }
+            _ => issues.push(serde_json::json!({"code":"PACK_CHECK_FAILED"})),
+        }
+    }
+    Ok(Json(serde_json::json!({"total":total,"issues":issues})))
 }

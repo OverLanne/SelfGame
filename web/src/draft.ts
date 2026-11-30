@@ -4,6 +4,8 @@ export interface Question {
   id: string
   slot: number | null
   difficulty: Difficulty
+  promptPhoto: string | null
+  answerPhoto: string | null
   prompt: string
   answer: string
 }

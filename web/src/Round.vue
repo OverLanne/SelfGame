@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { GameView, Snapshot } from './api'
+import { mediaPath, type GameView, type Snapshot } from './api'
 import FinalRound from './FinalRound.vue'
 import Results from './Results.vue'
 
@@ -92,7 +92,9 @@ function buzz() {
       <article v-else-if="game.question" class="live-question">
         <div class="question-meta"><span>{{ game.question.points }} очков</span><span v-if="time !== null">{{ time }} с</span></div>
         <h2>{{ game.question.prompt }}</h2>
+        <img v-if="game.question.promptPhoto" :src="mediaPath(snapshot,game.question.promptPhoto)" alt="Фото вопроса" class="game-photo">
         <p v-if="game.question.answer">Ответ · {{ game.question.answer }}</p>
+        <img v-if="game.question.answerPhoto" :src="mediaPath(snapshot,game.question.answerPhoto)" alt="Фото ответа" class="game-photo">
         <p v-if="game.speaker && game.phase === 'answer'" class="speaker">{{ answered ? 'Ваш ответ' : 'Отвечает ' + playerName(game.speaker) }}</p>
         <div v-if="!host && ['reading','buzz','answer'].includes(game.phase)" class="buzz-wrap">
           <button class="buzz" :disabled="!connected || !game.canBuzz || sent === game.phaseId" @click="buzz">

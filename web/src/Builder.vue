@@ -183,6 +183,41 @@ function updateTopic(event: Event, item?: Topic) {
   })
 }
 
+function photoPath(id: string) {
+  return '/api/v1' + path.value + '/assets/' + id
+}
+
+async function attachPhoto(event: Event, side: 'prompt' | 'answer') {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !current.value || !topic.value || saving.value) return
+  if (!await saveQuestion()) return
+  if (!current.value.question) {
+    if (!await patch('upsertQuestion', { topicId: topic.value.id, questionId: newId(),
+      difficulty: current.value.difficulty, slot: current.value.slot })) return
+  }
+  const questionId = current.value.question?.id
+  if (!questionId) return
+  saving.value = true
+  error.value = ''
+  try {
+    if (file.size > 8 * 1024 * 1024) throw new Error('Size')
+    const bitmap = await createImageBitmap(file)
+    bitmap.close()
+    const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file })
+    if (!response.ok) throw new Error('Upload')
+    const photo = await response.json()
+    await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id })
+  } catch { error.value = 'Выберите читаемое фото PNG, JPEG, GIF или WebP до 8 МиБ.' }
+  finally { saving.value = false }
+}
+
+function removePhoto(side: 'prompt' | 'answer') {
+  const questionId = current.value?.question?.id
+  if (questionId) void patch('setPhoto', { questionId, answer: side === 'answer', photoId: null })
+}
+
 interface SaveHandle { createWritable(): Promise<{ write(blob: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> }
 const savePicker = (window as Window & { showSaveFilePicker?: (options: object) => Promise<SaveHandle> }).showSaveFilePicker
 
@@ -234,7 +269,7 @@ async function importArchive(event: Event) {
     const response = await fetch('/api/v1/drafts/import', { method: 'POST', body: file })
     if (response.status !== 201) throw new Error('Import')
     await open(undefined, await response.json() as DraftView)
-  } catch { error.value = 'Не удалось открыть архив. Выберите ZIP текстового пака из конструктора.' }
+  } catch { error.value = 'Не удалось открыть архив. Выберите ZIP пака из конструктора.' }
   finally { saving.value = false }
 }
 
@@ -313,7 +348,17 @@ async function close() {
         </div>
         <div>
           <label>Вопрос<textarea v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea></label>
+          <div class="photo-edit">
+            <img v-if="current.question?.promptPhoto" :src="photoPath(current.question.promptPhoto)" alt="Фото вопроса">
+            <label>Фото вопроса<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" :disabled="saving" @change="attachPhoto($event,'prompt')"></label>
+            <button v-if="current.question?.promptPhoto" :disabled="saving" @click="removePhoto('prompt')">Убрать фото вопроса</button>
+          </div>
           <label>Ответ<textarea v-model="answer" maxlength="4000" @input="scheduleSave"></textarea></label>
+          <div class="photo-edit">
+            <img v-if="current.question?.answerPhoto" :src="photoPath(current.question.answerPhoto)" alt="Фото ответа">
+            <label>Фото ответа<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" :disabled="saving" @change="attachPhoto($event,'answer')"></label>
+            <button v-if="current.question?.answerPhoto" :disabled="saving" @click="removePhoto('answer')">Убрать фото ответа</button>
+          </div>
           <button class="primary" :disabled="saving || slotIndex + 1 >= slots.length" @click="choose(topicId, slotIndex + 1)">Следующий вопрос →</button>
           <button v-if="dirty && error" :disabled="saving" @click="saveQuestion()">Повторить сохранение</button>
         </div>

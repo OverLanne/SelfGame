@@ -307,6 +307,8 @@ impl Game {
                 "prompt": self.current().question.prompt,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "points": self.value(self.selection.1),
+            "promptPhoto": self.current().question.prompt_photo,
+            "answerPhoto": (host || self.public_answer).then(|| self.current().question.answer_photo.as_deref()).flatten(),
             })
         });
         let race = self.race.as_ref();
@@ -661,6 +663,24 @@ impl Game {
             self.phase_id = self.final_round.as_ref().unwrap().id();
         }
         Ok(true)
+    }
+
+    pub fn allows_photo(&self, id: &str, host: bool) -> bool {
+        if self.phase == Phase::Final {
+            return self
+                .final_round
+                .as_ref()
+                .is_some_and(|round| round.allows_photo(id, host));
+        }
+        if !matches!(
+            self.phase,
+            Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Review
+        ) {
+            return false;
+        }
+        let question = &self.current().question;
+        question.prompt_photo.as_deref() == Some(id)
+            || ((host || self.public_answer) && question.answer_photo.as_deref() == Some(id))
     }
 
     pub fn accepting_players(&self) -> bool {

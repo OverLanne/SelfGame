@@ -1,5 +1,5 @@
 use crate::{
-    archive,
+    archive, assets,
     lobby::{ApiError, Lobby},
     pack::{Difficulty, Draft, Question, Topic, TopicMode},
 };
@@ -22,19 +22,26 @@ use uuid::Uuid;
 struct Store {
     lobby: Lobby,
     path: PathBuf,
+    photos: PathBuf,
     writer: Arc<Semaphore>,
 }
 
-pub fn routes(lobby: Lobby, path: PathBuf) -> Router {
+pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
     let store = Store {
         lobby,
         path,
+        photos,
         writer: Arc::new(Semaphore::new(1)),
     };
     Router::new()
         .route("/api/v1/drafts", post(create).get(list))
         .route("/api/v1/drafts/{id}", get(read).patch(update))
         .route("/api/v1/drafts/{id}/exports", post(export))
+        .route(
+            "/api/v1/drafts/{id}/assets",
+            post(upload_photo).layer(DefaultBodyLimit::max(assets::PHOTO_LIMIT)),
+        )
+        .route("/api/v1/drafts/{id}/assets/{photo}", get(preview_photo))
         .route(
             "/api/v1/drafts/import",
             post(import).layer(DefaultBodyLimit::max(archive::LIMIT + 65536)),
@@ -246,6 +253,11 @@ enum Edit {
         prompt: Option<String>,
         answer: Option<String>,
     },
+    SetPhoto {
+        question_id: Uuid,
+        answer: bool,
+        photo_id: Option<String>,
+    },
     RemoveQuestion {
         question_id: Uuid,
         #[serde(default)]
@@ -374,6 +386,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                         slot,
                         prompt: String::new(),
                         answer: String::new(),
+                        prompt_photo: None,
+                        answer_photo: None,
                     });
                     topic.questions.last_mut().unwrap()
                 };
@@ -388,6 +402,23 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 question.answer = trim_limit(answer, 4000)?;
             }
             draft.cursor = Some(question_id);
+        }
+        Edit::SetPhoto {
+            question_id,
+            answer,
+            photo_id,
+        } => {
+            let question = draft
+                .topics
+                .iter_mut()
+                .flat_map(|topic| &mut topic.questions)
+                .find(|question| question.id == question_id)
+                .ok_or_else(missing)?;
+            if answer {
+                question.answer_photo = photo_id;
+            } else {
+                question.prompt_photo = photo_id;
+            }
         }
         Edit::RemoveQuestion {
             question_id,
@@ -435,6 +466,7 @@ async fn update(
     headers: HeaderMap,
     Json(input): Json<Update>,
 ) -> Result<Json<Value>, ApiError> {
+    let photos = store.photos.clone();
     store
         .access(headers, true, move |mut db| {
             let tx = db
@@ -455,6 +487,13 @@ async fn update(
             }
             if draft.revision != input.base_revision {
                 return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
+            }
+            if let Edit::SetPhoto {
+                photo_id: Some(id), ..
+            } = &input.edit
+                && (!assets::valid_id(id) || !photos.join(id).is_file())
+            {
+                return Err(invalid());
             }
             edit(&mut draft, input.edit)?;
             draft.revision += 1;
@@ -493,13 +532,14 @@ async fn export(
     headers: HeaderMap,
     Json(input): Json<Export>,
 ) -> Result<([(axum::http::HeaderName, &'static str); 2], Vec<u8>), ApiError> {
+    let photos = store.photos.clone();
     let content = store
         .access(headers, false, move |db| {
             let draft = load(&db, id)?;
             if draft.revision != input.revision {
                 return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
             }
-            archive::encode(draft)
+            archive::encode(draft, &photos)
         })
         .await?;
     Ok((
@@ -519,8 +559,11 @@ async fn import(
     headers: HeaderMap,
     content: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let photos = store.photos.clone();
     let mut draft = store
-        .access(headers.clone(), false, move |_| archive::decode(&content))
+        .access(headers.clone(), false, move |_| {
+            archive::decode(&content, &photos, false)
+        })
         .await?;
     draft.id = Uuid::new_v4();
     draft.revision = 0;
@@ -538,4 +581,55 @@ async fn import(
         })
         .await?;
     Ok((StatusCode::CREATED, Json(result)))
+}
+
+async fn upload_photo(
+    State(store): State<Store>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    content: Bytes,
+) -> Result<(StatusCode, Json<assets::Photo>), ApiError> {
+    let photos = store.photos.clone();
+    let photo = store
+        .access(headers, false, move |db| {
+            load(&db, id)?;
+            let photo = assets::describe(&content)?;
+            assets::put(&photos, &photo, &content).map_err(database)?;
+            Ok(photo)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(photo)))
+}
+
+pub(crate) fn photo_response(
+    id: &str,
+    bytes: Vec<u8>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let photo = assets::describe(&bytes)?;
+    if photo.id != id {
+        return Err(invalid());
+    }
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, photo.mime),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn preview_photo(
+    State(store): State<Store>,
+    Path((id, photo)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    let photos = store.photos.clone();
+    store
+        .access(headers, false, move |db| {
+            load(&db, id)?;
+            photo_response(&photo, assets::get(&photos, &photo)?)
+        })
+        .await
 }

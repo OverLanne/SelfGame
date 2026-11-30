@@ -48,7 +48,7 @@ export interface GameView {
   round: number
   rounds: number
   rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
-  question: { prompt: string; answer: string | null; points: number } | null
+  question: { prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>
@@ -68,7 +68,13 @@ export interface FinalView {
   bets: Record<string, number> | null
   answers: Record<string, string | null> | null
   prompt: string | null
+  promptPhoto: string | null
+  answerPhoto: string | null
   solution: string | null
   revealed: { player: string; bet: number; answer: string | null; delta: number | null } | null
   canFinish: boolean
+}
+
+export function mediaPath(snapshot: Snapshot, id: string) {
+  return '/api/v1/rooms/' + snapshot.roomId + '/media/' + id + '?role=' + snapshot.role
 }

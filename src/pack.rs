@@ -59,6 +59,10 @@ pub struct Question {
     pub slot: Option<usize>,
     pub prompt: String,
     pub answer: String,
+    #[serde(default)]
+    pub prompt_photo: Option<String>,
+    #[serde(default)]
+    pub answer_photo: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -88,6 +92,20 @@ fn bank_quota(mut quota: [usize; 3]) -> [usize; 3] {
 }
 
 impl Draft {
+    pub fn photo_ids(&self) -> std::collections::HashSet<&str> {
+        self.topics
+            .iter()
+            .flat_map(|topic| &topic.questions)
+            .flat_map(|question| {
+                [
+                    question.prompt_photo.as_deref(),
+                    question.answer_photo.as_deref(),
+                ]
+            })
+            .flatten()
+            .collect()
+    }
+
     pub fn new(title: String) -> Self {
         Self {
             id: Uuid::new_v4(),

@@ -1,4 +1,5 @@
 mod archive;
+mod assets;
 mod drafts;
 mod final_round;
 mod game;
@@ -19,8 +20,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let data = PathBuf::from(std::env::var("SELFGAME_DATA").unwrap_or_else(|_| "data".into()));
     let database = data.join("selfgame.sqlite3");
+    let photos = data.join("photos");
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&data).map_err(|err| err.to_string())?;
+        std::fs::create_dir_all(data.join("photos")).map_err(|err| err.to_string())?;
         let mut db = rusqlite::Connection::open(data.join("selfgame.sqlite3"))
             .map_err(|err| err.to_string())?;
         db.pragma_update(None, "journal_mode", "WAL")
@@ -35,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await??;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let port = listener.local_addr()?.port();
-    let (state, secret) = lobby::Lobby::new();
+    let (state, secret) = lobby::Lobby::new(photos.clone());
     let browser_ip = if addr.ip().is_unspecified() {
         "127.0.0.1".into()
     } else {
@@ -57,10 +60,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/v1/rooms/{room}/join", post(lobby::join))
         .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
+        .route("/api/v1/rooms/{room}/media/{id}", get(lobby::media))
+        .route("/api/v1/rooms/{room}/check", post(lobby::check_pack))
         .route("/api/v1/rooms/{room}/live", get(lobby::live))
         .fallback_service(ServeDir::new("web/dist").fallback(ServeFile::new("web/dist/index.html")))
         .with_state(state.clone())
-        .merge(drafts::routes(state, database));
+        .merge(drafts::routes(state, database, photos));
     axum::serve(listener, app).await?;
     Ok(())
 }
