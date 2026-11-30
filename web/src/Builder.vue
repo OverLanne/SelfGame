@@ -17,6 +17,7 @@ const saving = ref(false)
 const round = ref(0)
 const title = ref('')
 const roundCount = ref(3)
+const customRounds = ref(false)
 const topicId = ref('')
 const slotIndex = ref(0)
 const prompt = ref('')
@@ -24,6 +25,7 @@ const answer = ref('')
 const dirty = ref(false)
 let timer: number | undefined
 let queue: Promise<boolean> = Promise.resolve(true)
+let topicSave: Promise<boolean> = Promise.resolve(true)
 
 const path = computed(() => '/drafts/' + draft.value?.draftId)
 const activeTopics = computed(() => draft.value?.draft.topics.filter(item =>
@@ -31,6 +33,23 @@ const activeTopics = computed(() => draft.value?.draft.topics.filter(item =>
 const topics = computed(() => activeTopics.value.filter(item =>
   draft.value?.draft.topicMode === 'sharedPool' || item.roundId === draft.value?.draft.rounds[round.value]))
 const minimumTopics = computed(() => draft.value?.draft.topicMode === 'sharedPool' ? draft.value.draft.rounds.length * 4 : 4)
+const topicSlots = computed(() => {
+  const pooled = draft.value?.draft.topicMode === 'sharedPool'
+  const ordered = new Map<number, Topic>()
+  const unplaced: Topic[] = []
+  for (const item of topics.value) {
+    const slot = pooled ? item.poolSlot : item.roundSlot
+    if (slot == null || ordered.has(slot)) unplaced.push(item)
+    else ordered.set(slot, item)
+  }
+  let next = 0
+  for (const item of unplaced) {
+    while (ordered.has(next)) next++
+    ordered.set(next, item)
+  }
+  const count = Math.max(minimumTopics.value, ...Array.from(ordered.keys(), slot => slot + 1))
+  return Array.from({ length: count }, (_, slot) => ordered.get(slot))
+})
 const topic = computed(() => activeTopics.value.find(item => item.id === topicId.value))
 const slots = computed(() => {
   if (!topic.value || !draft.value) return []
@@ -65,8 +84,10 @@ async function open(id?: string, imported?: DraftView) {
   error.value = ''
   try {
     draft.value = imported ?? (id ? await api<DraftView>('/drafts/' + id) : await api<DraftView>('/drafts', {}))
+    topicSave = Promise.resolve(true)
     title.value = draft.value.draft.title
     roundCount.value = draft.value.draft.rounds.length
+    customRounds.value = ![3, 4, 5].includes(roundCount.value)
     round.value = 0
     step.value = 0
     if (draft.value.themesReady && draft.value.draft.cursor) {
@@ -136,7 +157,8 @@ function scheduleSave() {
 }
 
 async function go(target: number) {
-  if (!draft.value || saving.value) return
+  if (!draft.value || (saving.value && step.value !== 1)) return
+  if (step.value === 1 && !await topicSave) return
   if (step.value === 0 && target > 0) {
     if (!title.value.trim() || !Number.isInteger(roundCount.value) || roundCount.value < 1 || roundCount.value > 20) {
       error.value = 'Введите название и количество раундов от 1 до 20.'
@@ -170,17 +192,24 @@ async function choose(topicKey: string, index: number) {
 }
 
 async function setMode(mode: Mode) {
-  if (await patch('setTopicMode', { mode })) round.value = 0
+  if (await topicSave && await patch('setTopicMode', { mode })) round.value = 0
 }
 
-function updateTopic(event: Event, item?: Topic) {
-  const input = event.target as HTMLInputElement
-  if (!draft.value || (!item && !input.value.trim())) return
-  void patch('upsertTopic', {
-    topicId: item?.id ?? newId(),
-    roundId: draft.value.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : item?.roundId ?? null,
-    name: input.value,
-  })
+async function chooseRound(index: number) {
+  if (await topicSave) round.value = index
+}
+
+function updateTopic(event: Event, slot: number, item?: Topic) {
+  const name = (event.target as HTMLInputElement).value
+  if (!draft.value || (!item && !name.trim())) return
+  const roundId = draft.value.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : item?.roundId ?? null
+  topicSave = topicSave.then(() => patch('upsertTopic', { topicId: item?.id ?? newId(), roundId, slot, name }))
+}
+
+async function addTopic() {
+  if (!await topicSave || !draft.value || saving.value) return
+  const roundId = draft.value.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : null
+  topicSave = patch('upsertTopic', { topicId: newId(), roundId, slot: topicSlots.value.length, name: '' })
 }
 
 function photoPath(id: string) {
@@ -222,7 +251,7 @@ interface SaveHandle { createWritable(): Promise<{ write(blob: Blob): Promise<vo
 const savePicker = (window as Window & { showSaveFilePicker?: (options: object) => Promise<SaveHandle> }).showSaveFilePicker
 
 async function saveArchive() {
-  if (!draft.value || saving.value) return
+  if (!draft.value || (saving.value && step.value !== 1)) return
   error.value = ''
   try {
     // Request the path while the browser still has the original click.
@@ -230,6 +259,7 @@ async function saveArchive() {
       suggestedName: (title.value.trim() || 'pack') + '.zip',
       types: [{ description: 'Архив пака', accept: { 'application/zip': ['.zip'] } }],
     })
+    if (step.value === 1 && !await topicSave) return
     if (!await saveQuestion()) return
     if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
         !await patch('setInfo', { title: title.value })) return
@@ -296,40 +326,48 @@ async function close() {
     <p v-if="error" role="alert" class="error">{{ error }}</p>
   </section>
   <section v-else class="panel builder">
-    <nav class="steps" aria-label="Шаги конструктора">
+    <nav class="steps wizard-steps" aria-label="Шаги конструктора">
       <button v-for="(label, index) in stages" :key="label" :class="{ current: index === step, done: index < step }"
         :aria-current="index === step ? 'step' : undefined"
-        :disabled="saving || (index >= 2 && !draft.themesReady) || (index >= 1 && !title.trim())" @click="go(index)">
+        :disabled="(saving && step !== 1) || (index >= 2 && step !== 1 && !draft.themesReady) || (index >= 1 && !title.trim())" @click="go(index)">
         {{ index < step ? '✓' : index + 1 }} {{ label }}
       </button>
     </nav>
-    <div class="builder-head"><button aria-label="Назад" :disabled="saving" @click="step ? go(step - 1) : close()">←</button><h1>{{ stages[step] }}</h1><small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : 'Сохранено' }}</small><button :disabled="saving" @click="saveArchive">Сохранить архив…</button></div>
+    <div class="builder-head"><button aria-label="Назад" :disabled="saving && step !== 1" @click="step ? go(step - 1) : close()">←</button><h1>{{ stages[step] }}</h1><small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : 'Сохранено' }}</small><button type="button" :disabled="saving && step !== 1" title="Сохранить архив…" aria-label="Сохранить архив…" @click="saveArchive">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg>
+    </button></div>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <form v-if="step === 0" class="edit" @submit.prevent="go(1)">
       <label>Название пака<input v-model="title" required maxlength="120"></label>
-      <div class="steps" aria-label="Число раундов">
-        <button v-for="n in [3, 4, 5]" :key="n" type="button" :class="{ current: n === roundCount }" @click="roundCount = n">{{ n }} раунда</button>
+      <div class="round-options" aria-label="Число раундов">
+        <button v-for="n in [3, 4, 5]" :key="n" type="button" :class="{ current: !customRounds && n === roundCount }"
+          :aria-pressed="!customRounds && n === roundCount" @click="roundCount = n; customRounds = false">
+          <strong>{{ n }} раунд{{ n === 5 ? 'ов' : 'а' }}</strong><small>{{ n * 4 }} тем · {{ n * 20 }} вопросов</small>
+        </button>
+        <button type="button" :class="{ current: customRounds }" :aria-pressed="customRounds" @click="customRounds = true">
+          <strong>Своё число</strong><small>От 1 до 20 раундов</small>
+        </button>
       </div>
-      <label>Число раундов<input v-model.number="roundCount" type="number" required min="1" max="20"></label>
-      <button class="primary" :disabled="saving">Перейти к темам →</button>
+      <label v-show="customRounds">Число раундов<input v-model.number="roundCount" type="number" required min="1" max="20"></label>
+      <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
     </form>
     <div v-else-if="step === 1" class="edit">
       <div class="steps">
-        <button :disabled="saving" :class="{ current: draft.draft.topicMode === 'perRound' }" @click="setMode('perRound')">По раундам</button>
-        <button :disabled="saving" :class="{ current: draft.draft.topicMode === 'sharedPool' }" @click="setMode('sharedPool')">Общий пул</button>
+        <button :class="{ current: draft.draft.topicMode === 'perRound' }" @click="setMode('perRound')">По раундам</button>
+        <button :class="{ current: draft.draft.topicMode === 'sharedPool' }" @click="setMode('sharedPool')">Общий пул</button>
       </div>
       <div class="topic-layout">
         <nav v-if="draft.draft.topicMode === 'perRound'" class="rounds" aria-label="Раунды">
-          <button v-for="(id, i) in draft.draft.rounds" :key="id" :disabled="saving" :class="{ current: i === round }" @click="round = i">Раунд {{ i + 1 }}</button>
+          <button v-for="(id, i) in draft.draft.rounds" :key="id"  :class="{ current: i === round }" @click="chooseRound(i)">Раунд {{ i + 1 }}</button>
         </nav>
         <div :key="round + draft.draft.topicMode" class="topic-grid" :class="{ pool: draft.draft.topicMode === 'sharedPool' }">
-          <label v-for="i in Math.max(minimumTopics, topics.length)" :key="topics[i-1]?.id ?? i">
-            Тема {{ i }}<input :value="topics[i-1]?.name ?? ''" :readonly="saving" maxlength="120" @change="updateTopic($event, topics[i-1])">
+          <label v-for="(item, slot) in topicSlots" :key="slot">
+            Тема {{ slot + 1 }}<input :value="item?.name ?? ''" maxlength="120" @change="updateTopic($event, slot, item)">
           </label>
-          <button :disabled="saving" @click="patch('upsertTopic', { topicId: newId(), roundId: draft.draft.topicMode === 'perRound' ? draft.draft.rounds[round] : null, name: '' })">Добавить тему</button>
+          <button @click="addTopic">Добавить тему</button>
         </div>
       </div>
-      <button class="primary" :disabled="saving" @click="go(2)">Перейти к вопросам →</button>
+      <button class="primary" @click="go(2)">Перейти к вопросам →</button>
     </div>
     <div v-else-if="step === 2" class="edit">
       <label>Тема<select :value="topicId" :disabled="saving" @change="choose(($event.target as HTMLSelectElement).value, 0)">

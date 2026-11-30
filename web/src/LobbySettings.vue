@@ -8,7 +8,7 @@ const form = ref({ ...props.game.settings })
 
 <template>
   <form class="lobby-settings" @submit.prevent="emit('save', form)">
-    <h2>Настройки лобби</h2>
+    <h2 id="settings-title">Настройки лобби</h2>
     <div class="settings-columns">
       <fieldset>
         <legend>Первый ход</legend>
@@ -28,6 +28,7 @@ const form = ref({ ...props.game.settings })
         <label>Аукционы<input v-model.number="form.auctions" type="number" min="0" :max="game.rounds * 20 - form.cats" required></label>
       </fieldset>
     </div>
+    <slot />
     <div class="host-actions"><button type="button" @click="emit('close')">Отмена</button><button class="primary">Сохранить</button></div>
   </form>
 </template>

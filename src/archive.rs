@@ -10,7 +10,7 @@ use std::{
     io::{Cursor, Read, Write},
     path::Path,
 };
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
@@ -45,7 +45,10 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<Vec<u8>, ApiError> {
             return Err(invalid());
         }
         writer
-            .start_file(format!("media/{id}"), SimpleFileOptions::default())
+            .start_file(
+                format!("media/{id}"),
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
             .map_err(|_| invalid())?;
         writer.write_all(&content).map_err(|_| invalid())?;
         photos.push(photo);
@@ -147,10 +150,21 @@ fn read(bytes: &[u8]) -> Result<Manifest, ApiError> {
         return Err(invalid());
     }
     let mut cursor_found = pack.cursor.is_none();
+    let mut pool_slots = HashSet::new();
+    let mut round_slots = HashSet::new();
     for topic in &pack.topics {
         if !ids.insert(topic.id)
             || topic.name.chars().count() > 120
             || topic.questions.len() > 100
+            || topic
+                .pool_slot
+                .is_some_and(|slot| slot >= 200 || !pool_slots.insert(slot))
+            || topic.round_slot.is_some_and(|slot| {
+                slot >= 200
+                    || topic
+                        .round_id
+                        .is_some_and(|id| !round_slots.insert((id, slot)))
+            })
             || topic.round_id.is_some_and(|id| !pack.rounds.contains(&id))
         {
             return Err(invalid());

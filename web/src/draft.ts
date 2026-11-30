@@ -12,6 +12,8 @@ export interface Question {
 export interface Topic {
   id: string
   roundId: string | null
+  roundSlot: number | null
+  poolSlot: number | null
   name: string
   questions: Question[]
 }

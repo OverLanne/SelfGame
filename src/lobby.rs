@@ -36,6 +36,8 @@ struct Room {
     startup_secret: Option<String>,
     host_session: Option<String>,
     host_name: String,
+    host_connections: usize,
+    player_connections: HashMap<String, usize>,
     game: Option<Game>,
     pack_name: Option<String>,
     pack_photos: HashMap<String, Vec<String>>,
@@ -45,11 +47,23 @@ struct Room {
     receipt_order: std::collections::VecDeque<(String, String)>,
 }
 
+impl Room {
+    fn check_offline_recipient(&mut self, now: Instant) {
+        let Room { game, seats, .. } = self;
+        if let Some(game) = game {
+            game.pause_if_recipient_offline(now, |id| {
+                seats.values().any(|p| p.id == id && p.connected)
+            });
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct Player {
     id: String,
     name: String,
     seat: usize,
+    connected: bool,
 }
 
 #[derive(Serialize)]
@@ -100,6 +114,8 @@ impl Lobby {
                     startup_secret: Some(secret.clone()),
                     host_session: None,
                     host_name: "Ведущий".into(),
+                    host_connections: 0,
+                    player_connections: HashMap::new(),
                     game: None,
                     pack_name: None,
                     pack_photos: HashMap::new(),
@@ -147,17 +163,55 @@ impl Lobby {
         })
     }
 
+    fn socket_presence(&self, session: &Session, online: bool) {
+        let mut room = self.inner.lock().unwrap();
+        let changed = match session {
+            Session::Host(_) => {
+                if online {
+                    room.host_connections += 1;
+                    false
+                } else {
+                    room.host_connections -= 1;
+                    room.host_connections == 0
+                        && room
+                            .game
+                            .as_mut()
+                            .is_some_and(|game| game.pause_for_host_disconnect(Instant::now()))
+                }
+            }
+            Session::Player(key) => {
+                let count = room.player_connections.entry(key.clone()).or_default();
+                let was_online = *count > 0;
+                if online {
+                    *count += 1;
+                } else {
+                    *count -= 1;
+                }
+                let is_online = *count > 0;
+                if let Some(player) = room.seats.get_mut(key) {
+                    player.connected = is_online;
+                }
+                if !is_online {
+                    room.check_offline_recipient(Instant::now());
+                }
+                was_online != is_online
+            }
+        };
+        if changed {
+            room.revision += 1;
+            self.changes.send_replace(room.revision);
+        }
+    }
+
     pub async fn run_clock(self) {
         let mut clock = tokio::time::interval(Duration::from_millis(50));
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             clock.tick().await;
             let mut room = self.inner.lock().unwrap();
-            if room
-                .game
-                .as_mut()
-                .is_some_and(|game| game.tick(Instant::now()))
-            {
+            let now = Instant::now();
+            if room.game.as_mut().is_some_and(|game| game.tick(now)) {
+                room.check_offline_recipient(now);
                 room.revision += 1;
                 self.changes.send_replace(room.revision);
             }
@@ -192,6 +246,7 @@ impl Lobby {
         let advanced = game.tick(now);
         let result = game.apply(command, host, player.as_deref(), &players, now);
         if advanced || matches!(result, Ok(true)) {
+            room.check_offline_recipient(now);
             room.revision += 1;
             self.changes.send_replace(room.revision);
         }
@@ -334,6 +389,7 @@ pub async fn join(
         id: token(),
         name: name.to_owned(),
         seat: room.seats.len(),
+        connected: false,
     };
     let key = token();
     room.seats.insert(key.clone(), player.clone());
@@ -385,14 +441,20 @@ pub async fn live(
     let session = role.session(&headers)?;
     state.view(&id, &session)?;
     Ok(ws
-        .max_message_size(4096)
-        .max_frame_size(4096)
+        .max_message_size(32 * 1024)
+        .max_frame_size(32 * 1024)
         .on_upgrade(move |socket| stream(socket, state, id, session)))
 }
 
 async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Session) {
+    state.socket_presence(&session, true);
     let mut changes = state.changes.subscribe();
     let mut pending = true;
+    let mut last_seen = Instant::now();
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
     loop {
         if pending {
             let Ok(view) = state.view(&id, &session) else {
@@ -413,7 +475,13 @@ async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Sessio
                 if change.is_err() { break; }
                 pending = true;
             },
-            frame = socket.recv() => match frame {
+            _ = heartbeat.tick() => {
+                if last_seen.elapsed() >= Duration::from_secs(15)
+                    || socket.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
+            },
+            frame = socket.recv() => {
+                last_seen = Instant::now();
+                match frame {
                 Some(Ok(Message::Text(text))) => {
                     let response = match serde_json::from_str::<Command>(&text) {
                         Ok(command) => {
@@ -429,9 +497,11 @@ async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Sessio
                 },
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 _ => (),
+                }
             },
         }
     }
+    state.socket_presence(&session, false);
 }
 
 pub async fn load_pack(
@@ -484,27 +554,44 @@ pub async fn media(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let session = role.session(&headers)?;
-    let view = state.view(&room, &session)?;
     {
         let inner = state.inner.lock().unwrap();
+        if inner.id != room {
+            return Err(room_missing());
+        }
+        let is_host = match &session {
+            Session::Host(key) if inner.host_session.as_ref() == Some(key) => true,
+            Session::Player(key) if inner.seats.contains_key(key) => false,
+            _ => return Err(unauthorized()),
+        };
         if !inner
             .game
             .as_ref()
-            .is_some_and(|game| game.allows_photo(&id, view.role == "host"))
+            .is_some_and(|game| game.allows_photo(&id, is_host))
         {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"));
         }
     }
-    let folder = state.photos.clone();
-    let mut response = tokio::task::spawn_blocking(move || {
-        crate::drafts::photo_response(&id, assets::get(&folder, &id)?)
-    })
-    .await
-    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE_ERROR"))??;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
-    Ok(response)
+    assets::stream_photo(&state.photos, &id).await
+}
+
+pub async fn journal(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    state.verify_host(&headers)?;
+    let room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    Ok(Json(
+        room.game
+            .as_ref()
+            .ok_or_else(room_missing)?
+            .journal()
+            .to_vec(),
+    ))
 }
 
 pub async fn check_pack(

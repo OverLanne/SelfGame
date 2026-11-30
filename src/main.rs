@@ -31,8 +31,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tx = db.transaction().map_err(|err| err.to_string())?;
         tx.execute_batch(include_str!("../migrations/001.sql"))
             .map_err(|err| err.to_string())?;
-        tx.execute_batch(include_str!("../migrations/002.sql"))
+        let version: u32 = tx
+            .query_row("SELECT max(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
             .map_err(|err| err.to_string())?;
+        if version < 2 {
+            tx.execute_batch(include_str!("../migrations/002.sql"))
+                .map_err(|err| err.to_string())?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("../migrations/003.sql"))
+                .map_err(|err| err.to_string())?;
+        }
         tx.commit().map_err(|err| err.to_string())
     })
     .await??;
@@ -60,6 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/v1/rooms/{room}/join", post(lobby::join))
         .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
+        .route("/api/v1/rooms/{room}/journal", get(lobby::journal))
         .route("/api/v1/rooms/{room}/media/{id}", get(lobby::media))
         .route("/api/v1/rooms/{room}/check", post(lobby::check_pack))
         .route("/api/v1/rooms/{room}/live", get(lobby::live))

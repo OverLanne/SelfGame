@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Builder from './Builder.vue'
 import Round from './Round.vue'
 import LobbySettings from './LobbySettings.vue'
@@ -18,6 +18,22 @@ const copied = ref(false)
 const receivedAt = ref(0)
 const packInput = ref<HTMLInputElement>()
 const settingsBox = ref(false)
+const settingsDialog = ref<HTMLDialogElement>()
+const startConfirmation = ref(false)
+const starting = ref(false)
+async function showSettings() {
+  settingsBox.value = true
+  await nextTick()
+  settingsDialog.value?.showModal()
+}
+function hideSettings() {
+  settingsDialog.value?.close()
+  settingsBox.value = false
+}
+function startGame() {
+  starting.value = true
+  send('room.start')
+}
 const checking = ref(false)
 const checkResult = ref<{ total: number; issues: { id?: string; code: string; cards?: string[] }[] }>()
 let lastLock: string | null = null
@@ -36,6 +52,7 @@ function connect(view: Snapshot) {
   channel = new WebSocket(url)
   channel.onmessage = event => {
     const message = JSON.parse(event.data)
+    if (message.kind === 'error') starting.value = false
     if (message.kind === 'error' && message.code !== 'SIGNAL_CLOSED' && message.code !== 'STALE_PHASE') {
       error.value = message.code === 'INVALID_BID' ? 'Ставка недоступна. Проверьте ставку и свой предел.' : 'Действие не принято. Проверьте текущее состояние игры.'
     }
@@ -43,6 +60,10 @@ function connect(view: Snapshot) {
       connected.value = true
       receivedAt.value = performance.now()
       snapshot.value = message.payload
+      if (message.payload.game?.phase !== 'lobby') {
+        startConfirmation.value = false
+        starting.value = false
+      }
       const incoming = message.payload as Snapshot
       const lock = incoming.game?.signalWindow
       if (incoming.role === 'player' && lock && lock !== lastLock) {
@@ -53,6 +74,7 @@ function connect(view: Snapshot) {
   }
   channel.onclose = () => {
     connected.value = false
+    starting.value = false
     if (!stopped) retry = window.setTimeout(() => connect(snapshot.value!), 1500)
   }
 }
@@ -149,7 +171,7 @@ async function copyInvite() {
 </script>
 
 <template>
-  <header class="app-header"><strong>Своя игра</strong><nav v-if="snapshot?.role === 'host'" class="mode-control" aria-label="Раздел приложения">
+  <header class="app-header"><strong class="brand"><img src="/icon-packs.png" alt="">Своя игра</strong><nav v-if="snapshot?.role === 'host'" class="mode-control" aria-label="Раздел приложения">
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav></header>
@@ -164,6 +186,22 @@ async function copyInvite() {
       <button class="primary" :disabled="busy" @click="packInput?.click()">{{ busy ? 'Проверяем пак…' : 'Выбрать ZIP…' }}</button>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
     </section>
+    <div v-else-if="screen === 'game' && startConfirmation && snapshot?.game" class="round-wrap">
+      <section class="panel announcement">
+        <small>Сверка перед стартом</small>
+        <h1>{{ snapshot.packName }}</h1>
+        <div class="start-facts">
+          <span>Раундов · {{ snapshot.game.rounds }}</span><span>Игроков · {{ snapshot.players.filter(player => player.connected).length }}</span>
+          <span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span>
+        </div>
+        <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.answer }} с</p>
+        <p v-if="error" role="alert" class="error">{{ error }}</p>
+        <div class="start-actions">
+          <button :disabled="starting" @click="startConfirmation = false">В лобби</button>
+          <button class="primary" :disabled="!connected || starting || !snapshot.players.some(player => player.connected)" @click="startGame">Подтвердить и начать →</button>
+        </div>
+      </section>
+    </div>
     <section v-else-if="snapshot && screen === 'game'" class="panel">
       <div class="panel-head">
         <div><small>Ведущий · {{ snapshot.hostName }}</small><h1>{{ snapshot.packName || 'Лобби' }}</h1></div>
@@ -179,24 +217,29 @@ async function copyInvite() {
         <div>
           <h2>Игроки <small>{{ snapshot.players.length }} / 8</small></h2>
           <ul class="players">
-            <li v-for="player in snapshot.players" :key="player.id">{{ player.name }}<small v-if="snapshot.playerId === player.id">Вы</small></li>
+            <li v-for="player in snapshot.players" :key="player.id"><span>{{ player.name }}</span><small v-if="snapshot.playerId === player.id">Вы</small><small v-else-if="!player.connected">Нет связи</small></li>
             <li v-for="place in 8 - snapshot.players.length" :key="place" class="empty">Место {{ snapshot.players.length + place }}</li>
           </ul>
         </div>
       </div>
-      <LobbySettings v-if="settingsBox && snapshot.role === 'host' && snapshot.game" :game="snapshot.game" :players="snapshot.players"
-        @close="settingsBox = false" @save="send('room.settings', $event); settingsBox = false" />
-      <div v-if="settingsBox && snapshot.role === 'host'" class="lobby-settings">
-        <h2>Быстрая проверка пака</h2>
-        <button :disabled="checking" @click="checkPack">{{ checking ? 'Проверяем…' : 'Проверить' }}</button>
-        <p v-if="checkResult" role="status">{{ checkResult.issues.length ? 'Недоступные фото · ' + checkResult.issues.length : checkResult.total ? 'Проверено фото · ' + checkResult.total : 'Вложений нет' }}</p>
-        <ul v-if="checkResult?.issues.length"><li v-for="issue in checkResult.issues" :key="issue.id ?? issue.code">{{ issue.cards?.join(', ') ?? 'Проверка прервана' }}</li></ul>
-      </div>
+      <dialog v-if="settingsBox && snapshot.role === 'host' && snapshot.game" ref="settingsDialog" class="settings-dialog"
+        aria-labelledby="settings-title" @close="settingsBox = false">
+        <LobbySettings :game="snapshot.game" :players="snapshot.players"
+          @close="hideSettings" @save="send('room.settings', $event); hideSettings()">
+          <div class="pack-preflight">
+            <h3>Быстрая проверка пака</h3>
+            <button type="button" :disabled="checking" @click="checkPack">{{ checking ? 'Проверяем…' : 'Проверить' }}</button>
+            <p v-if="checkResult" role="status">{{ checkResult.issues.length ? 'Недоступные фото · ' + checkResult.issues.length : checkResult.total ? 'Проверено фото · ' + checkResult.total : 'Вложений нет' }}</p>
+            <ul v-if="checkResult?.issues.length"><li v-for="issue in checkResult.issues" :key="issue.id ?? issue.code">{{ issue.cards?.join(', ') ?? 'Проверка прервана' }}</li></ul>
+            <p v-if="error" role="alert" class="error">{{ error }}</p>
+          </div>
+        </LobbySettings>
+      </dialog>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <div v-if="snapshot.role === 'host' && snapshot.game" class="lobby-foot">
         <button :disabled="busy || checking" @click="packInput?.click()">Заменить пак</button>
-        <button :disabled="!connected" aria-label="Настройки лобби" title="Настройки лобби" @click="settingsBox = !settingsBox">⚙</button>
-        <button class="primary" :disabled="!connected || !snapshot.players.length || busy || checking || !!checkResult?.issues.length" @click="send('room.start')">Начать игру →</button>
+        <button :disabled="!connected" aria-label="Настройки лобби" title="Настройки лобби" @click="showSettings">⚙</button>
+        <button class="primary" :disabled="!connected || !snapshot.players.some(player => player.connected) || busy || checking || !!checkResult?.issues.length" @click="startConfirmation = true">Начать игру →</button>
       </div>
     </section>
     <section v-else-if="!snapshot" class="panel entry">

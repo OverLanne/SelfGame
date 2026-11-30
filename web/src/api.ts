@@ -1,6 +1,7 @@
 export interface Player {
   id: string
   name: string
+  connected: boolean
 }
 
 export interface Snapshot {
@@ -42,9 +43,9 @@ export interface GameView {
   publicAnswer: boolean
   finalRound: FinalView | null
   finalScores: Record<string, number> | null
-  journal: {player: string; delta: number; reason: string}[] | null
+  journalCount: number | null
   settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; first: string | null }
-  event: {topic: string; points: number; top: [string, number] | null; canBid: boolean; canAssign: boolean} | null
+  event: {topic: string; points: number; top: [string, number] | null; canBid: boolean; bidLimit: number | null; canAssign: boolean} | null
   round: number
   rounds: number
   rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
@@ -79,3 +80,5 @@ export interface FinalView {
 export function mediaPath(snapshot: Snapshot, id: string) {
   return '/api/v1/rooms/' + snapshot.roomId + '/media/' + id + '?role=' + snapshot.role
 }
+
+export interface JournalEntry { player: string; delta: number; reason: string }

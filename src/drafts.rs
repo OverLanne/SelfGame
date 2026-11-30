@@ -24,6 +24,7 @@ struct Store {
     path: PathBuf,
     photos: PathBuf,
     writer: Arc<Semaphore>,
+    readers: Arc<Semaphore>,
 }
 
 pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
@@ -32,6 +33,7 @@ pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
         path,
         photos,
         writer: Arc::new(Semaphore::new(1)),
+        readers: Arc::new(Semaphore::new(4)),
     };
     Router::new()
         .route("/api/v1/drafts", post(create).get(list))
@@ -72,17 +74,8 @@ impl Store {
         operation: impl FnOnce(Connection) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
         self.lobby.verify_host(&headers)?;
-        let permit = if write {
-            Some(
-                self.writer
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(database)?,
-            )
-        } else {
-            None
-        };
+        let pool = if write { &self.writer } else { &self.readers };
+        let permit = pool.clone().acquire_owned().await.map_err(database)?;
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -237,6 +230,7 @@ enum Edit {
     },
     UpsertTopic {
         topic_id: Uuid,
+        slot: Option<usize>,
         round_id: Option<Uuid>,
         name: String,
     },
@@ -311,6 +305,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
         Edit::SetTopicMode { mode } => draft.topic_mode = mode,
         Edit::UpsertTopic {
             topic_id,
+            slot,
             round_id,
             name,
         } => {
@@ -318,7 +313,30 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             if round_id.is_some_and(|id| !draft.rounds.contains(&id)) {
                 return Err(invalid());
             }
+            let pooled = draft.topic_mode == TopicMode::SharedPool;
+            if let Some(position) = slot
+                && (position >= 200
+                    || draft.topics.iter().any(|topic| {
+                        topic.id != topic_id
+                            && if pooled {
+                                topic.pool_slot == slot
+                            } else {
+                                topic.round_id == round_id && topic.round_slot == slot
+                            }
+                    }))
+            {
+                return Err(invalid());
+            }
             if let Some(topic) = draft.topics.iter_mut().find(|topic| topic.id == topic_id) {
+                if slot.is_some() {
+                    if pooled {
+                        topic.pool_slot = slot;
+                    } else {
+                        topic.round_slot = slot;
+                    }
+                } else if !pooled && topic.round_id != round_id {
+                    topic.round_slot = None;
+                }
                 topic.name = name;
                 if round_id.is_some() || draft.topic_mode == TopicMode::PerRound {
                     topic.round_id = round_id;
@@ -330,6 +348,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 draft.topics.push(Topic {
                     id: topic_id,
                     round_id,
+                    round_slot: if pooled { None } else { slot },
+                    pool_slot: if pooled { slot } else { None },
                     name,
                     questions: Vec::new(),
                 });
@@ -474,16 +494,18 @@ async fn update(
                 .map_err(database)?;
             let mut draft = load(&tx, id)?;
             let key = params![id.to_string(), input.operation_id.to_string()];
-            let previous: Option<String> = tx
+            let previous: Option<i64> = tx
                 .query_row(
-                    "SELECT response FROM draft_operations WHERE draft_id=? AND operation_id=?",
+                    "SELECT applied_revision FROM draft_receipts WHERE draft_id=? AND operation_id=?",
                     key,
                     |row| row.get(0),
                 )
                 .optional()
                 .map_err(database)?;
             if let Some(previous) = previous {
-                return Ok(Json(serde_json::from_str(&previous).map_err(database)?));
+                let mut result = view(draft);
+                result["appliedRevision"] = json!(previous);
+                return Ok(Json(result));
             }
             if draft.revision != input.base_revision {
                 return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
@@ -505,18 +527,13 @@ async fn update(
                 ],
             )
             .map_err(database)?;
-            let result = view(draft);
             tx.execute(
-                "INSERT INTO draft_operations VALUES (?, ?, ?)",
-                params![
-                    id.to_string(),
-                    input.operation_id.to_string(),
-                    result.to_string()
-                ],
+                "INSERT INTO draft_receipts VALUES (?, ?, ?)",
+                params![id.to_string(), input.operation_id.to_string(), i64::try_from(draft.revision).map_err(database)?],
             )
             .map_err(database)?;
             tx.commit().map_err(database)?;
-            Ok(Json(result))
+            Ok(Json(view(draft)))
         })
         .await
 }
@@ -601,35 +618,23 @@ async fn upload_photo(
     Ok((StatusCode::CREATED, Json(photo)))
 }
 
-pub(crate) fn photo_response(
-    id: &str,
-    bytes: Vec<u8>,
-) -> Result<axum::response::Response, ApiError> {
-    use axum::response::IntoResponse;
-    let photo = assets::describe(&bytes)?;
-    if photo.id != id {
-        return Err(invalid());
-    }
-    Ok((
-        [
-            (axum::http::header::CONTENT_TYPE, photo.mime),
-            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
-        ],
-        bytes,
-    )
-        .into_response())
-}
-
 async fn preview_photo(
     State(store): State<Store>,
     Path((id, photo)): Path<(Uuid, String)>,
     headers: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
-    let photos = store.photos.clone();
     store
         .access(headers, false, move |db| {
-            load(&db, id)?;
-            photo_response(&photo, assets::get(&photos, &photo)?)
+            let exists = db
+                .query_row(
+                    "SELECT 1 FROM drafts WHERE id = ?",
+                    [id.to_string()],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(database)?;
+            exists.ok_or_else(missing)
         })
-        .await
+        .await?;
+    assets::stream_photo(&store.photos, &photo).await
 }

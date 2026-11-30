@@ -231,6 +231,7 @@ pub struct Game {
     paused_at: Option<Instant>,
     exclusive: Option<String>,
     top_bid: Option<(String, i64)>,
+    auction_limits: HashMap<String, i64>,
     public_answer: bool,
     journal: Vec<Value>,
     final_round: Option<FinalRound>,
@@ -256,6 +257,7 @@ impl Game {
             paused_at: None,
             exclusive: None,
             top_bid: None,
+            auction_limits: HashMap::new(),
             public_answer: false,
             journal: Vec::new(),
             final_round: None,
@@ -308,7 +310,7 @@ impl Game {
             json!({
                 "prompt": self.current().question.prompt,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
-                "points": self.value(self.selection.1),
+                "points": self.top_bid.as_ref().map_or_else(|| self.value(self.selection.1), |(_, value)| *value),
             "promptPhoto": self.current().question.prompt_photo,
             "answerPhoto": (host || self.public_answer).then(|| self.current().question.answer_photo.as_deref()).flatten(),
             })
@@ -318,6 +320,7 @@ impl Game {
             "topic": self.board.rounds[self.round][self.selection.0].name,
             "points": self.value(self.selection.1), "top": self.top_bid,
             "canBid": self.phase == Phase::Auction && player.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
+            "bidLimit": player.and_then(|id| self.auction_limits.get(id)),
             "canAssign": self.phase == Phase::Cat && (host || player == self.chooser.as_deref())
         }));
         let signal_missing = (host)
@@ -338,7 +341,7 @@ impl Game {
         json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
             "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),
-            "journal":host.then_some(&self.journal), "publicAnswer":self.public_answer,
+            "journalCount":host.then_some(self.journal.len()), "publicAnswer":self.public_answer,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
@@ -377,7 +380,8 @@ impl Game {
                 self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
             }
             Phase::Reading => self.set_phase(Phase::Buzz, Some(self.settings.buzz * 1000), now),
-            Phase::Buzz | Phase::Answer => self.set_phase(Phase::Review, None, now),
+            Phase::Buzz => self.set_phase(Phase::Review, None, now),
+            Phase::Answer => self.deadline = None,
             Phase::Review => {
                 self.race = None;
                 if self.board.rounds[self.round]
@@ -450,6 +454,11 @@ impl Game {
                     *self.scores.entry(player.clone()).or_default() += delta;
                     self.journal
                         .push(json!({"player":player,"delta":delta,"reason":reason}));
+                    return Ok(true);
+                }
+                Action::Skip {} if self.paused_at.is_some() && self.phase == Phase::Reading => {
+                    self.paused_at = None;
+                    self.set_phase(Phase::Review, None, now);
                     return Ok(true);
                 }
                 Action::Finish {} => {
@@ -584,7 +593,7 @@ impl Game {
             Action::Bid { amount } if self.phase == Phase::Auction && player.is_some() => {
                 let id = player.unwrap();
                 let nominal = self.value(self.selection.1);
-                let limit = nominal.max(self.scores.get(id).copied().unwrap_or(0));
+                let limit = *self.auction_limits.get(id).ok_or("INVALID_BID")?;
                 if amount < nominal
                     || amount > limit
                     || self
@@ -629,6 +638,16 @@ impl Game {
                 match event {
                     Some(Event::Cat) if players.len() > 1 => self.set_phase(Phase::Cat, None, now),
                     Some(Event::Auction) => {
+                        let nominal = self.value(column);
+                        self.auction_limits = players
+                            .iter()
+                            .map(|id| {
+                                (
+                                    id.clone(),
+                                    nominal.max(self.scores.get(id).copied().unwrap_or(0)),
+                                )
+                            })
+                            .collect();
                         self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now)
                     }
                     _ => self.set_phase(Phase::Reading, Some(self.settings.read * 1000), now),
@@ -717,6 +736,30 @@ impl Game {
         let question = &self.current().question;
         question.prompt_photo.as_deref() == Some(id)
             || ((host || self.public_answer) && question.answer_photo.as_deref() == Some(id))
+    }
+
+    pub fn pause_if_recipient_offline(
+        &mut self,
+        now: Instant,
+        is_online: impl FnOnce(&str) -> bool,
+    ) {
+        if self.phase == Phase::Reading
+            && self.exclusive.as_deref().is_some_and(|id| !is_online(id))
+        {
+            self.pause_for_host_disconnect(now);
+        }
+    }
+
+    pub fn pause_for_host_disconnect(&mut self, now: Instant) -> bool {
+        if self.paused_at.is_some() || matches!(self.phase, Phase::Lobby | Phase::Finished) {
+            return false;
+        }
+        self.paused_at = Some(now);
+        true
+    }
+
+    pub fn journal(&self) -> &[Value] {
+        &self.journal
     }
 
     pub fn accepting_players(&self) -> bool {

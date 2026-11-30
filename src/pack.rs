@@ -46,6 +46,10 @@ pub struct Draft {
 pub struct Topic {
     pub id: Uuid,
     pub round_id: Option<Uuid>,
+    #[serde(default)]
+    pub round_slot: Option<usize>,
+    #[serde(default)]
+    pub pool_slot: Option<usize>,
     pub name: String,
     pub questions: Vec<Question>,
 }
