@@ -81,6 +81,7 @@ pub struct Snapshot {
     players: Vec<Player>,
 }
 
+#[derive(Debug)]
 pub struct ApiError(StatusCode, &'static str);
 
 impl ApiError {
@@ -408,6 +409,7 @@ pub async fn join(
 #[derive(Default, Deserialize)]
 pub struct Role {
     role: Option<String>,
+    preflight: Option<bool>,
 }
 
 impl Role {
@@ -573,15 +575,20 @@ pub async fn media(
             Session::Player(key) if inner.seats.contains_key(key) => false,
             _ => return Err(unauthorized()),
         };
-        if !inner
-            .game
-            .as_ref()
-            .is_some_and(|game| game.allows_photo(&id, is_host))
+        let preflight = is_host
+            && role.preflight == Some(true)
+            && inner.game.as_ref().is_some_and(Game::accepting_players)
+            && inner.pack_photos.contains_key(&id);
+        if !preflight
+            && !inner
+                .game
+                .as_ref()
+                .is_some_and(|game| game.allows_photo(&id, is_host))
         {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"));
         }
     }
-    assets::stream_photo(&state.photos, &id).await
+    assets::serve(&state.photos, &id, &headers).await
 }
 
 pub async fn journal(
@@ -603,9 +610,15 @@ pub async fn journal(
     ))
 }
 
+#[derive(Default, Deserialize)]
+pub struct CheckQuery {
+    probe: Option<bool>,
+}
+
 pub async fn check_pack(
     State(state): State<Lobby>,
     Path(id): Path<String>,
+    Query(query): Query<CheckQuery>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.verify_host(&headers)?;
@@ -625,7 +638,7 @@ pub async fn check_pack(
             let permit = workers.acquire_owned().await.ok()?;
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                let loaded = assets::get(&folder, &id).and_then(|bytes| assets::describe(&bytes));
+                let loaded = assets::inspect(&folder, &id);
                 Some((id, cards, loaded))
             })
             .await
@@ -634,14 +647,23 @@ pub async fn check_pack(
         });
     }
     let mut issues = Vec::new();
+    let mut media = Vec::new();
     while let Some(result) = checks.join_next().await {
         match result {
-            Ok(Some((id, _, Ok(photo)))) if id == photo.id => (),
+            Ok(Some((id, cards, Ok(asset)))) if id == asset.id => {
+                if query.probe == Some(true) {
+                    media.push(serde_json::json!({"id":id,"mime":asset.mime,"cards":cards}));
+                }
+            }
             Ok(Some((id, cards, _))) => {
-                issues.push(serde_json::json!({"id":id,"cards":cards,"code":"PHOTO_UNREADABLE"}))
+                issues.push(serde_json::json!({"id":id,"cards":cards,"code":"MEDIA_UNREADABLE"}))
             }
             _ => issues.push(serde_json::json!({"code":"PACK_CHECK_FAILED"})),
         }
     }
-    Ok(Json(serde_json::json!({"total":total,"issues":issues})))
+    let mut result = serde_json::json!({"total":total,"issues":issues});
+    if query.probe == Some(true) {
+        result["media"] = serde_json::json!(media);
+    }
+    Ok(Json(result))
 }

@@ -44,12 +44,12 @@ export interface GameView {
   finalRound: FinalView | null
   finalScores: Record<string, number> | null
   journalCount: number | null
-  settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; first: string | null }
+  settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; autoplay: boolean; first: string | null }
   event: {topic: string; points: number; top: [string, number] | null; canBid: boolean; bidLimit: number | null; canAssign: boolean} | null
   round: number
   rounds: number
   rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
-  question: { prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null } | null
+  question: { prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>
@@ -72,6 +72,8 @@ export interface FinalView {
   prompt: string | null
   promptPhoto: string | null
   answerPhoto: string | null
+  promptMime: string | null
+  answerMime: string | null
   solution: string | null
   revealed: { player: string; bet: number; answer: string | null; delta: number | null } | null
   canFinish: boolean

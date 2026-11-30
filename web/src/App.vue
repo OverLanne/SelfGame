@@ -4,7 +4,7 @@ import Builder from './Builder.vue'
 import Round from './Round.vue'
 import LobbySettings from './LobbySettings.vue'
 import { newId } from './draft'
-import { api, ApiError, type Snapshot } from './api'
+import { api, ApiError, mediaPath, type Snapshot } from './api'
 
 const screen = ref<'game' | 'builder'>('game')
 const builderOpened = ref(false)
@@ -35,7 +35,10 @@ function startGame() {
   send('room.start')
 }
 const checking = ref(false)
-const checkResult = ref<{ total: number; issues: { id?: string; code: string; cards?: string[] }[] }>()
+type CheckIssue = { id?: string; code: string; cards?: string[] }
+type CheckAsset = { id: string; mime: string; cards: string[] }
+const checkResult = ref<{ total: number; issues: CheckIssue[] }>()
+const checkProgress = ref<{ done: number; total: number }>()
 let lastLock: string | null = null
 const inviteOrigin = ref(location.origin)
 const invite = computed(() => snapshot.value ? inviteOrigin.value + '/join/' + snapshot.value.roomId : '')
@@ -150,13 +153,52 @@ async function uploadPack(file?: File) {
   finally { busy.value = false }
 }
 
+function probeMedia(asset: CheckAsset, source: string): Promise<boolean> {
+  return new Promise(resolve => {
+    const picture = asset.mime.startsWith('image/')
+    const element = picture ? new Image() : document.createElement(asset.mime.startsWith('audio/') ? 'audio' : 'video')
+    const timer = window.setTimeout(() => finish(false), 10000)
+    function finish(ok: boolean) {
+      window.clearTimeout(timer)
+      element.onerror = element.onload = null
+      if (element instanceof HTMLMediaElement) {
+        element.onloadeddata = null
+        element.removeAttribute('src')
+        element.load()
+      } else element.removeAttribute('src')
+      resolve(ok)
+    }
+    if (element instanceof HTMLMediaElement) {
+      element.preload = 'auto'
+      element.onloadeddata = () => finish(true)
+    } else element.onload = () => finish(true)
+    element.onerror = () => finish(false)
+    element.src = source
+  })
+}
+
 async function checkPack() {
-  if (!snapshot.value || checking.value) return
+  const roomView = snapshot.value
+  if (!roomView || checking.value) return
   checking.value = true
+  checkResult.value = undefined
   error.value = ''
-  try { checkResult.value = await api('/rooms/' + snapshot.value.roomId + '/check', {}) }
-  catch { error.value = 'Проверка пака не завершилась. Повторите попытку.' }
-  finally { checking.value = false }
+  try {
+    const result = await api<{total: number; issues: CheckIssue[]; media: CheckAsset[]}>
+      ('/rooms/' + roomView.roomId + '/check?probe=true', {})
+    checkProgress.value = { done: result.total - result.media.length, total: result.total }
+    const queue = [...result.media]
+    await Promise.all(Array.from({length: Math.min(4, queue.length)}, async () => {
+      for (let asset = queue.shift(); asset; asset = queue.shift()) {
+        if (!await probeMedia(asset, mediaPath(roomView, asset.id) + '&preflight=true')) {
+          result.issues.push({ id: asset.id, cards: asset.cards, code: 'BROWSER_MEDIA_UNREADABLE' })
+        }
+        if (checkProgress.value) checkProgress.value.done++
+      }
+    }))
+    checkResult.value = result
+  } catch { error.value = 'Проверка пака не завершилась. Повторите попытку.' }
+  finally { checking.value = false; checkProgress.value = undefined }
 }
 
 async function copyInvite() {
@@ -228,9 +270,9 @@ async function copyInvite() {
           @close="hideSettings" @save="send('room.settings', $event); hideSettings()">
           <div class="pack-preflight">
             <h3>Быстрая проверка пака</h3>
-            <button type="button" :disabled="checking" @click="checkPack">{{ checking ? 'Проверяем…' : 'Проверить' }}</button>
-            <p v-if="checkResult" role="status">{{ checkResult.issues.length ? 'Недоступные фото · ' + checkResult.issues.length : checkResult.total ? 'Проверено фото · ' + checkResult.total : 'Вложений нет' }}</p>
-            <ul v-if="checkResult?.issues.length"><li v-for="issue in checkResult.issues" :key="issue.id ?? issue.code">{{ issue.cards?.join(', ') ?? 'Проверка прервана' }}</li></ul>
+            <button type="button" :disabled="checking" @click="checkPack">{{ checkProgress ? checkProgress.done + ' / ' + checkProgress.total : checking ? 'Проверяем…' : 'Проверить' }}</button>
+            <p v-if="checkResult" role="status">{{ checkResult.issues.length ? 'Недоступные вложения · ' + checkResult.issues.length : checkResult.total ? 'Проверено вложений · ' + checkResult.total : 'Вложений нет' }}</p>
+            <ul v-if="checkResult?.issues.length"><li v-for="issue in checkResult.issues" :key="issue.id ?? issue.code">{{ issue.cards?.join(', ') ?? 'Проверка прервана' }}{{ issue.code === 'BROWSER_MEDIA_UNREADABLE' ? ' — браузер не смог открыть файл' : '' }}</li></ul>
             <p v-if="error" role="alert" class="error">{{ error }}</p>
           </div>
         </LobbySettings>

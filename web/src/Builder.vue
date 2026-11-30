@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import MediaView from './MediaView.vue'
 import { api, ApiError } from './api'
 import { newId, type Difficulty, type DraftView, type Mode, type Topic } from './draft'
 
@@ -10,6 +11,8 @@ const difficultyLabel = { easy: 'Лёгкие', medium: 'Средние', hard: 
 const library = ref<{id: string; title: string}[]>([])
 const showLibrary = ref(false)
 const archiveInput = ref<HTMLInputElement>()
+const duration = ref<number>()
+const fileTypes = 'image/png,image/jpeg,image/gif,image/webp,audio/wav,audio/mpeg,audio/ogg,video/mp4,video/webm,.wav,.mp3,.ogg,.mp4,.webm'
 const draft = ref<DraftView>()
 const step = ref(0)
 const error = ref('')
@@ -131,6 +134,7 @@ function loadFields() {
   prompt.value = current.value?.question?.prompt ?? ''
   answer.value = current.value?.question?.answer ?? ''
   dirty.value = false
+  duration.value = undefined
 }
 
 function saveQuestion() {
@@ -212,8 +216,50 @@ async function addTopic() {
   topicSave = patch('upsertTopic', { topicId: newId(), roundId, slot: topicSlots.value.length, name: '' })
 }
 
+async function removeTopic(item: Topic) {
+  if (!await topicSave || saving.value) return
+  topicSave = patch('removeTopic', { topicId: item.id })
+}
+
 function photoPath(id: string) {
   return '/api/v1' + path.value + '/assets/' + id
+}
+
+async function readMedia(file: File) {
+  if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
+    if (file.size > 8 * 1024 * 1024) throw new Error('Image size')
+    const bitmap = await createImageBitmap(file)
+    bitmap.close()
+    return
+  }
+  if (file.size > 250 * 1024 * 1024) throw new Error('Media size')
+  const element = document.createElement('video')
+  const source = URL.createObjectURL(file)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(reject, 8000)
+      element.onloadedmetadata = () => {
+        window.clearTimeout(timer)
+        if (Number.isFinite(element.duration) && element.duration > 0) resolve()
+        else reject()
+      }
+      element.onerror = () => { window.clearTimeout(timer); reject() }
+      element.preload = 'metadata'
+      element.src = source
+    })
+  } finally { element.removeAttribute('src'); element.load(); URL.revokeObjectURL(source) }
+}
+
+function changeCutoff(event: Event) {
+  const raw = (event.target as HTMLInputElement).value
+  const cutoffMs = raw === '' ? null : Math.round(Number(raw) * 1000)
+  const questionId = current.value?.question?.id
+  if (!questionId) return
+  if (cutoffMs !== null && (cutoffMs <= 0 || (duration.value && cutoffMs > duration.value * 1000))) {
+    error.value = 'Укажите время остановки в пределах записи.'
+    return
+  }
+  void patch('setCutoff', { questionId, cutoffMs })
 }
 
 async function attachPhoto(event: Event, side: 'prompt' | 'answer') {
@@ -231,14 +277,12 @@ async function attachPhoto(event: Event, side: 'prompt' | 'answer') {
   saving.value = true
   error.value = ''
   try {
-    if (file.size > 8 * 1024 * 1024) throw new Error('Size')
-    const bitmap = await createImageBitmap(file)
-    bitmap.close()
+    await readMedia(file)
     const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file })
     if (!response.ok) throw new Error('Upload')
     const photo = await response.json()
     await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id })
-  } catch { error.value = 'Выберите читаемое фото PNG, JPEG, GIF или WebP до 8 МиБ.' }
+  } catch { error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.' }
   finally { saving.value = false }
 }
 
@@ -360,9 +404,10 @@ async function close() {
           <button v-for="(id, i) in draft.draft.rounds" :key="id"  :class="{ current: i === round }" @click="chooseRound(i)">Раунд {{ i + 1 }}</button>
         </nav>
         <div :key="round + draft.draft.topicMode" class="topic-grid" :class="{ pool: draft.draft.topicMode === 'sharedPool' }">
-          <label v-for="(item, slot) in topicSlots" :key="slot">
-            Тема {{ slot + 1 }}<input :value="item?.name ?? ''" maxlength="120" @change="updateTopic($event, slot, item)">
-          </label>
+          <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot">
+            <label>Тема {{ slot + 1 }}<input :value="item?.name ?? ''" maxlength="120" @change="updateTopic($event, slot, item)"></label>
+            <button v-if="item" type="button" :aria-label="'Удалить тему ' + (slot + 1)" title="Удалить тему" @click="removeTopic(item)">×</button>
+          </div>
           <button @click="addTopic">Добавить тему</button>
         </div>
       </div>
@@ -386,15 +431,18 @@ async function close() {
         <div>
           <label>Вопрос<textarea v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea></label>
           <div class="photo-edit">
-            <img v-if="current.question?.promptPhoto" :src="photoPath(current.question.promptPhoto)" alt="Фото вопроса">
-            <label>Фото вопроса<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" :disabled="saving" @change="attachPhoto($event,'prompt')"></label>
-            <button v-if="current.question?.promptPhoto" :disabled="saving" @click="removePhoto('prompt')">Убрать фото вопроса</button>
+            <MediaView v-if="current.question?.promptPhoto" :src="photoPath(current.question.promptPhoto)" :mime="current.question.promptMime" label="Медиа вопроса" @duration="duration = $event" />
+            <label v-if="current.question?.promptMime && !current.question.promptMime.startsWith('image/')">
+              Остановить на (секунды)<input type="number" :value="current.question.cutoffMs ? current.question.cutoffMs / 1000 : ''" min="0.001" :max="duration" step="0.001" @change="changeCutoff">
+            </label>
+            <label>Медиа вопроса<input type="file" :accept="fileTypes" :disabled="saving" @change="attachPhoto($event,'prompt')"></label>
+            <button v-if="current.question?.promptPhoto" :disabled="saving" @click="removePhoto('prompt')">Убрать вложение вопроса</button>
           </div>
           <label>Ответ<textarea v-model="answer" maxlength="4000" @input="scheduleSave"></textarea></label>
           <div class="photo-edit">
-            <img v-if="current.question?.answerPhoto" :src="photoPath(current.question.answerPhoto)" alt="Фото ответа">
-            <label>Фото ответа<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" :disabled="saving" @change="attachPhoto($event,'answer')"></label>
-            <button v-if="current.question?.answerPhoto" :disabled="saving" @click="removePhoto('answer')">Убрать фото ответа</button>
+            <MediaView v-if="current.question?.answerPhoto" :src="photoPath(current.question.answerPhoto)" :mime="current.question.answerMime" label="Медиа ответа" />
+            <label>Медиа ответа<input type="file" :accept="fileTypes" :disabled="saving" @change="attachPhoto($event,'answer')"></label>
+            <button v-if="current.question?.answerPhoto" :disabled="saving" @click="removePhoto('answer')">Убрать вложение ответа</button>
           </div>
           <button class="primary" :disabled="saving || slotIndex + 1 >= slots.length" @click="choose(topicId, slotIndex + 1)">Следующий вопрос →</button>
           <button v-if="dirty && error" :disabled="saving" @click="saveQuestion()">Повторить сохранение</button>

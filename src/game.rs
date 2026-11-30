@@ -133,6 +133,8 @@ pub struct Settings {
     cats: usize,
     auctions: usize,
     penalty: bool,
+    #[serde(default)]
+    autoplay: bool,
     first: Option<String>,
 }
 
@@ -145,6 +147,7 @@ impl Default for Settings {
             cats: 0,
             auctions: 0,
             penalty: true,
+            autoplay: false,
             first: None,
         }
     }
@@ -272,6 +275,20 @@ impl Game {
         self.deadline = duration_ms.map(|ms| now + Duration::from_millis(ms));
     }
 
+    fn begin_reading(&mut self, now: Instant) {
+        let clip = self
+            .current()
+            .question
+            .prompt_mime
+            .as_deref()
+            .is_some_and(|mime| !crate::assets::is_picture(mime));
+        self.set_phase(
+            Phase::Reading,
+            (!clip).then_some(self.settings.read * 1000),
+            now,
+        );
+    }
+
     fn current(&self) -> &Cell {
         &self.board.rounds[self.round][self.selection.0].cells[self.selection.1]
     }
@@ -311,8 +328,11 @@ impl Game {
                 "prompt": self.current().question.prompt,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "points": self.top_bid.as_ref().map_or_else(|| self.value(self.selection.1), |(_, value)| *value),
-            "promptPhoto": self.current().question.prompt_photo,
-            "answerPhoto": (host || self.public_answer).then(|| self.current().question.answer_photo.as_deref()).flatten(),
+            "promptPhoto": (host || self.current().question.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.prompt_photo.as_deref()).flatten(),
+            "promptMime": self.current().question.prompt_mime,
+            "cutoffMs": self.current().question.cutoff_ms,
+            "answerMime": (host || self.public_answer).then(|| self.current().question.answer_mime.as_deref()).flatten(),
+            "answerPhoto": (host || self.public_answer && self.current().question.answer_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.answer_photo.as_deref()).flatten(),
             })
         });
         let race = self.race.as_ref();
@@ -373,7 +393,7 @@ impl Game {
             Phase::Themes => self.set_phase(Phase::Field, None, now),
             Phase::Auction => {
                 self.exclusive = self.top_bid.as_ref().map(|(id, _)| id.clone());
-                self.set_phase(Phase::Reading, Some(self.settings.read * 1000), now);
+                self.begin_reading(now);
             }
             Phase::Reading if self.exclusive.is_some() => {
                 self.speaker = self.exclusive.clone();
@@ -588,7 +608,7 @@ impl Game {
                     return Err("INVALID_RECIPIENT");
                 }
                 self.exclusive = Some(target);
-                self.set_phase(Phase::Reading, Some(self.settings.read * 1000), now);
+                self.begin_reading(now);
             }
             Action::Bid { amount } if self.phase == Phase::Auction && player.is_some() => {
                 let id = player.unwrap();
@@ -650,7 +670,7 @@ impl Game {
                             .collect();
                         self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now)
                     }
-                    _ => self.set_phase(Phase::Reading, Some(self.settings.read * 1000), now),
+                    _ => self.begin_reading(now),
                 }
             }
             Action::Buzz {} if self.phase == Phase::Buzz => {
@@ -734,8 +754,19 @@ impl Game {
             return false;
         }
         let question = &self.current().question;
-        question.prompt_photo.as_deref() == Some(id)
-            || ((host || self.public_answer) && question.answer_photo.as_deref() == Some(id))
+        (question.prompt_photo.as_deref() == Some(id)
+            && (host
+                || question
+                    .prompt_mime
+                    .as_deref()
+                    .is_none_or(crate::assets::is_picture)))
+            || (question.answer_photo.as_deref() == Some(id)
+                && (host
+                    || self.public_answer
+                        && question
+                            .answer_mime
+                            .as_deref()
+                            .is_none_or(crate::assets::is_picture)))
     }
 
     pub fn pause_if_recipient_offline(

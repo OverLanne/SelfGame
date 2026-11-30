@@ -67,6 +67,12 @@ pub struct Question {
     pub prompt_photo: Option<String>,
     #[serde(default)]
     pub answer_photo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutoff_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

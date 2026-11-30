@@ -1,54 +1,116 @@
 use crate::lobby::ApiError;
 use axum::{
     body::Body,
-    http::{StatusCode, header},
+    http::{HeaderMap, Request, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{io, path::Path};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio_util::io::ReaderStream;
-use uuid::Uuid;
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
+use tokio::io::AsyncReadExt;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
 
 pub const PHOTO_LIMIT: usize = 8 * 1024 * 1024;
+pub const MEDIA_LIMIT: usize = 250 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Photo {
+pub struct Media {
     pub id: String,
     pub mime: String,
     pub bytes: usize,
 }
 
 fn unsupported() -> ApiError {
-    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "UNSUPPORTED_PHOTO")
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "UNSUPPORTED_MEDIA")
+}
+
+fn missing() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND")
+}
+
+pub fn storage() -> ApiError {
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE_ERROR")
 }
 
 fn mime(data: &[u8]) -> Result<&'static str, ApiError> {
-    let detected = match data {
-        bytes if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
-        bytes if bytes.starts_with(b"\xff\xd8\xff") => "image/jpeg",
-        bytes if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => "image/gif",
-        bytes if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => "image/webp",
-        _ => return Err(unsupported()),
-    };
-    Ok(detected)
+    match data {
+        bytes if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok("image/png"),
+        bytes if bytes.starts_with(b"\xff\xd8\xff") => Ok("image/jpeg"),
+        bytes if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => Ok("image/gif"),
+        bytes if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
+            Ok("image/webp")
+        }
+        bytes if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") => Ok("audio/wav"),
+        bytes if bytes.starts_with(b"OggS") => Ok("audio/ogg"),
+        bytes
+            if bytes.starts_with(b"ID3")
+                || (bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0) =>
+        {
+            Ok("audio/mpeg")
+        }
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => Ok("video/webm"),
+        bytes if bytes.get(4..8) == Some(b"ftyp") => Ok("video/mp4"),
+        _ => Err(unsupported()),
+    }
 }
 
-pub fn describe(data: &[u8]) -> Result<Photo, ApiError> {
-    if data.len() > PHOTO_LIMIT {
+pub fn is_picture(mime: &str) -> bool {
+    mime.starts_with("image/")
+}
+
+pub fn copy_and_hash(
+    mut input: impl Read,
+    mut output: impl Write,
+    max_bytes: usize,
+) -> Result<Media, ApiError> {
+    let mut prefix = Vec::with_capacity(12);
+    input
+        .by_ref()
+        .take(12)
+        .read_to_end(&mut prefix)
+        .map_err(|_| unsupported())?;
+    let mime = mime(&prefix)?;
+    let limit = max_bytes.min(if is_picture(mime) {
+        PHOTO_LIMIT
+    } else {
+        MEDIA_LIMIT
+    });
+    let mut hash = Sha256::new();
+    hash.update(&prefix);
+    output.write_all(&prefix).map_err(|_| storage())?;
+    let mut bytes = prefix.len();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let n = input.read(&mut buffer).map_err(|_| unsupported())?;
+        if n == 0 {
+            break;
+        }
+        bytes += n;
+        if bytes > limit {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "MEDIA_TOO_LARGE",
+            ));
+        }
+        hash.update(&buffer[..n]);
+        output.write_all(&buffer[..n]).map_err(|_| storage())?;
+    }
+    if bytes > limit {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "PHOTO_TOO_LARGE",
+            "MEDIA_TOO_LARGE",
         ));
     }
-    let mime = mime(data)?;
-    let id = format!("{:x}", Sha256::digest(data));
-    Ok(Photo {
-        id,
+    Ok(Media {
+        id: format!("{:x}", hash.finalize()),
         mime: mime.into(),
-        bytes: data.len(),
+        bytes,
     })
 }
 
@@ -59,76 +121,68 @@ pub fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-pub fn same_file(folder: &Path, id: &str, content: &[u8]) -> bool {
-    folder.join(id).is_file() && get(folder, id).is_ok_and(|bytes| bytes == content)
+pub fn open(folder: &Path, id: &str) -> Result<File, ApiError> {
+    if !valid_id(id) {
+        return Err(missing());
+    }
+    File::open(folder.join(id)).map_err(|_| missing())
 }
 
-pub fn put(folder: &Path, photo: &Photo, content: &[u8]) -> io::Result<()> {
-    let target = folder.join(&photo.id);
+pub fn inspect(folder: &Path, id: &str) -> Result<Media, ApiError> {
+    copy_and_hash(open(folder, id)?, std::io::sink(), MEDIA_LIMIT)
+}
 
-    if same_file(folder, &photo.id, content) {
+pub fn media_type(folder: &Path, id: &str) -> Result<&'static str, ApiError> {
+    let mut prefix = Vec::with_capacity(12);
+    open(folder, id)?
+        .take(12)
+        .read_to_end(&mut prefix)
+        .map_err(|_| missing())?;
+    mime(&prefix)
+}
+
+pub fn install(
+    incoming: tempfile::NamedTempFile,
+    media: &Media,
+    folder: &Path,
+) -> Result<(), ApiError> {
+    let target = folder.join(&media.id);
+    if inspect(folder, &media.id).is_ok_and(|existing| existing == *media) {
         return Ok(());
     }
-    let temporary = folder.join(format!(".{}", Uuid::new_v4()));
-    let result =
-        std::fs::write(&temporary, content).and_then(|_| std::fs::rename(&temporary, target));
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
-    }
-    result
+    incoming.persist(target).map_err(|_| storage())?;
+    Ok(())
 }
 
-pub fn get(folder: &Path, id: &str) -> Result<Vec<u8>, ApiError> {
-    if !valid_id(id) {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"));
-    }
-    use std::io::Read;
-    let file = std::fs::File::open(folder.join(id))
-        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"))?;
-    let mut bytes = Vec::new();
-    file.take((PHOTO_LIMIT + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_PHOTO"))?;
-    if bytes.len() > PHOTO_LIMIT {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "INVALID_PHOTO",
-        ));
-    }
-    Ok(bytes)
-}
-
-pub async fn stream_photo(folder: &Path, id: &str) -> Result<Response, ApiError> {
-    let missing = || ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND");
+pub async fn serve(folder: &Path, id: &str, headers: &HeaderMap) -> Result<Response, ApiError> {
     if !valid_id(id) {
         return Err(missing());
     }
-    let mut file = tokio::fs::File::open(folder.join(id))
+    let path = folder.join(id);
+    let file = tokio::fs::File::open(&path).await.map_err(|_| missing())?;
+    let mut signature = Vec::with_capacity(12);
+    file.take(12)
+        .read_to_end(&mut signature)
         .await
         .map_err(|_| missing())?;
-    let metadata = file.metadata().await.map_err(|_| missing())?;
-    if !metadata.is_file() || metadata.len() > PHOTO_LIMIT as u64 {
-        return Err(missing());
+    let content_type = mime(&signature)?.parse().map_err(|_| unsupported())?;
+    let request = Request::builder()
+        .body(Body::empty())
+        .map_err(|_| storage())?;
+    let mut request = request;
+    if let Some(range) = headers.get(header::RANGE) {
+        request.headers_mut().insert(header::RANGE, range.clone());
     }
-    let mut signature = [0; 12];
-    let header_len = metadata.len().min(signature.len() as u64) as usize;
-    file.read_exact(&mut signature[..header_len])
+    let mut response = ServeFile::new_with_mime(path, &content_type)
+        .oneshot(request)
         .await
-        .map_err(|_| missing())?;
-    let content_type = mime(&signature[..header_len])?;
-    file.rewind().await.map_err(|_| missing())?;
-    let body = Body::from_stream(ReaderStream::with_capacity(
-        file.take(metadata.len()),
-        64 * 1024,
-    ));
-    Ok((
-        [
-            (header::CONTENT_TYPE, content_type.to_owned()),
-            (header::CONTENT_LENGTH, metadata.len().to_string()),
-            (header::CACHE_CONTROL, "private, no-store".into()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
-        ],
-        body,
-    )
-        .into_response())
+        .map_err(|_| storage())?
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    response
+        .headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    Ok(response)
 }

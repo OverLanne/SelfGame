@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import MediaView from './MediaView.vue'
 import { mediaPath, type FinalView, type Snapshot } from './api'
 
 const props = defineProps<{ final: FinalView; snapshot: Snapshot; connected: boolean }>()
@@ -29,7 +30,8 @@ watch(() => props.final.stage, () => { showList.value = false })
     <template v-else>
       <p>{{ final.themes[0] }}</p>
       <h3 v-if="final.prompt">{{ final.prompt }}</h3>
-      <img v-if="final.promptPhoto" :src="mediaPath(snapshot,final.promptPhoto)" alt="Фото вопроса" class="game-photo">
+      <MediaView v-if="final.promptPhoto && (host || !final.promptMime || final.promptMime.startsWith('image/'))"
+        :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" />
       <div v-if="final.stage === 'bets' || final.stage === 'answers'" class="question-meta">
         <span>Готовы · {{ ready.length }} / {{ final.participants.length }}</span>
         <button v-if="host" title="Открыть список" aria-label="Открыть список" :aria-expanded="showList" @click="showList = !showList">☷</button>
@@ -52,7 +54,8 @@ watch(() => props.final.stage, () => { showList.value = false })
       </form>
       <template v-if="final.stage === 'reveal'">
         <p v-if="final.solution">Ответ · {{ final.solution }}</p>
-        <img v-if="final.answerPhoto" :src="mediaPath(snapshot,final.answerPhoto)" alt="Фото ответа" class="game-photo">
+        <MediaView v-if="final.answerPhoto && (host || !final.answerMime || final.answerMime.startsWith('image/'))"
+          :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" />
         <div v-if="final.revealed" class="revealed">
           <h3>{{ name(final.revealed.player) }}</h3>
           <p>{{ final.revealed.answer ?? 'Пропуск' }}</p>

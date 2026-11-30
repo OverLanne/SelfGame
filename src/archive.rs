@@ -1,5 +1,5 @@
 use crate::{
-    assets::{self, Photo},
+    assets::{self, Media},
     lobby::ApiError,
     pack::Draft,
 };
@@ -16,7 +16,7 @@ use std::{
     io::{Read, Seek, Write},
     path::Path,
 };
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio_util::io::ReaderStream;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -31,7 +31,7 @@ struct Manifest {
     draft: bool,
     pack: Draft,
     #[serde(default)]
-    media: Vec<Photo>,
+    media: Vec<Media>,
 }
 
 fn invalid() -> ApiError {
@@ -47,25 +47,29 @@ fn too_large() -> ApiError {
 }
 
 pub async fn receive(body: Body, folder: &Path) -> Result<File, ApiError> {
+    receive_limited(body, folder, UPLOAD_LIMIT).await
+}
+
+pub async fn receive_limited(body: Body, folder: &Path, limit: usize) -> Result<File, ApiError> {
     let folder = folder.to_owned();
     let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(folder))
         .await
         .map_err(|_| storage())?
         .map_err(|_| storage())?;
-    let mut file = tokio::fs::File::from_std(file);
+    let mut file = BufWriter::with_capacity(256 * 1024, tokio::fs::File::from_std(file));
     let mut stream = body.into_data_stream();
     let mut size = 0usize;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| invalid())?;
         size = size
             .checked_add(chunk.len())
-            .filter(|size| *size <= UPLOAD_LIMIT)
+            .filter(|size| *size <= limit)
             .ok_or_else(too_large)?;
         file.write_all(&chunk).await.map_err(|_| storage())?;
     }
     file.flush().await.map_err(|_| storage())?;
     file.rewind().await.map_err(|_| storage())?;
-    Ok(file.into_std().await)
+    Ok(file.into_inner().into_std().await)
 }
 
 pub async fn response(file: File) -> Result<Response, ApiError> {
@@ -95,22 +99,21 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
     let mut bytes = 0;
     let mut writer = ZipWriter::new(tempfile::tempfile_in(folder).map_err(|_| storage())?);
     for id in ids {
-        let content = assets::get(folder, id)?;
-        let photo = assets::describe(&content)?;
-        if photo.id != id {
-            return Err(invalid());
-        }
-        bytes += content.len();
-        if bytes > UNPACKED_LIMIT {
-            return Err(too_large());
-        }
         writer
             .start_file(
                 format!("media/{id}"),
                 SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
             )
-            .map_err(|_| invalid())?;
-        writer.write_all(&content).map_err(|_| invalid())?;
+            .map_err(|_| storage())?;
+        let photo = assets::copy_and_hash(
+            assets::open(folder, id)?,
+            &mut writer,
+            UNPACKED_LIMIT - bytes,
+        )?;
+        if photo.id != id {
+            return Err(invalid());
+        }
+        bytes += photo.bytes;
         photos.push(photo);
     }
     let body = serde_json::to_vec(&Manifest {
@@ -124,7 +127,10 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
         return Err(too_large());
     }
     writer
-        .start_file("manifest.json", SimpleFileOptions::default())
+        .start_file(
+            "manifest.json",
+            SimpleFileOptions::default().compression_level(Some(1)),
+        )
         .map_err(|_| invalid())?;
     writer.write_all(&body).map_err(|_| invalid())?;
     writer.finish().map_err(|_| storage())
@@ -146,36 +152,82 @@ pub fn decode(file: File, folder: &Path, play: bool) -> Result<Draft, ApiError> 
     let mut declared = HashSet::new();
     let required = manifest.pack.photo_ids();
     let mut unpacked = body.len();
-    let staging = tempfile::tempdir_in(folder).map_err(|_| storage())?;
     let mut staged = Vec::new();
-    for photo in &manifest.media {
-        if !assets::valid_id(&photo.id)
-            || !declared.insert(photo.id.as_str())
-            || !required.contains(photo.id.as_str())
+    for media in &manifest.media {
+        if !assets::valid_id(&media.id)
+            || !declared.insert(media.id.as_str())
+            || !required.contains(media.id.as_str())
         {
             return Err(invalid());
         }
-        let content = entry(
-            &mut archive,
-            &format!("media/{}", photo.id),
-            assets::PHOTO_LIMIT.min(UNPACKED_LIMIT - unpacked),
-        )?;
-        unpacked += content.len();
-        if assets::describe(&content)? != *photo {
+        let file = archive
+            .by_name(&format!("media/{}", media.id))
+            .map_err(|_| invalid())?;
+        let limit = assets::MEDIA_LIMIT.min(UNPACKED_LIMIT - unpacked);
+        if !file.is_file() || file.size() > limit as u64 {
+            return Err(too_large());
+        }
+        let existing = assets::inspect(folder, &media.id).is_ok_and(|current| current == *media);
+        let mut staging = if existing {
+            None
+        } else {
+            Some(tempfile::NamedTempFile::new_in(folder).map_err(|_| storage())?)
+        };
+        let actual = match &mut staging {
+            Some(file_out) => assets::copy_and_hash(file, file_out.as_file_mut(), limit)?,
+            None => assets::copy_and_hash(file, std::io::sink(), limit)?,
+        };
+        if actual != *media {
             return Err(invalid());
         }
-        if !assets::same_file(folder, &photo.id, &content) {
-            std::fs::write(staging.path().join(&photo.id), content).map_err(|_| storage())?;
-            staged.push(&photo.id);
+        unpacked += actual.bytes;
+        if let Some(staging) = staging {
+            staged.push((staging, media));
         }
     }
     if declared != required {
         return Err(invalid());
     }
-    for id in staged {
-        std::fs::rename(staging.path().join(id), folder.join(id)).map_err(|_| storage())?;
+    let types = manifest
+        .media
+        .iter()
+        .map(|media| (media.id.as_str(), media.mime.as_str()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut pack = manifest.pack;
+    for card in pack
+        .topics
+        .iter_mut()
+        .flat_map(|topic| &mut topic.questions)
+    {
+        card.prompt_mime = card
+            .prompt_photo
+            .as_deref()
+            .and_then(|id| types.get(id))
+            .map(|mime| (*mime).to_owned());
+        card.answer_mime = card
+            .answer_photo
+            .as_deref()
+            .and_then(|id| types.get(id))
+            .map(|mime| (*mime).to_owned());
     }
-    Ok(manifest.pack)
+    if pack
+        .topics
+        .iter()
+        .flat_map(|topic| &topic.questions)
+        .any(|card| {
+            card.cutoff_ms.is_some_and(|ms| {
+                ms == 0
+                    || ms > 24 * 60 * 60 * 1000
+                    || card.prompt_mime.as_deref().is_none_or(assets::is_picture)
+            })
+        })
+    {
+        return Err(invalid());
+    }
+    for (staging, media) in staged {
+        assets::install(staging, media, folder)?;
+    }
+    Ok(pack)
 }
 
 fn entry<R: Read + Seek>(
@@ -247,4 +299,59 @@ fn read(bytes: &[u8]) -> Result<Manifest, ApiError> {
         return Err(invalid());
     }
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::{Difficulty, Question, Topic};
+    use uuid::Uuid;
+
+    #[test]
+    fn zip_stores_shared_media_once_and_restores_playback_metadata() {
+        let folder = tempfile::tempdir().unwrap();
+        let audio = include_bytes!("../mockups/question-motif.wav");
+        let mut staging = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
+        let asset =
+            assets::copy_and_hash(&audio[..], staging.as_file_mut(), assets::MEDIA_LIMIT).unwrap();
+        assets::install(staging, &asset, folder.path()).unwrap();
+
+        let mut draft = Draft::new("Медиа".into());
+        draft.topics.push(Topic {
+            id: Uuid::new_v4(),
+            round_id: Some(draft.rounds[0]),
+            round_slot: Some(0),
+            pool_slot: None,
+            name: "Музыка".into(),
+            questions: vec![Question {
+                id: Uuid::new_v4(),
+                difficulty: Difficulty::Easy,
+                slot: Some(0),
+                prompt: "Что звучит?".into(),
+                answer: String::new(),
+                prompt_photo: Some(asset.id.clone()),
+                answer_photo: Some(asset.id.clone()),
+                prompt_mime: Some(asset.mime.clone()),
+                answer_mime: Some(asset.mime.clone()),
+                cutoff_ms: Some(800),
+            }],
+        });
+        let mut file = encode(draft, folder.path()).unwrap();
+        {
+            let mut archive = ZipArchive::new(&mut file).unwrap();
+            assert_eq!(archive.len(), 2);
+            let attachment = archive.by_name(&format!("media/{}", asset.id)).unwrap();
+            assert_eq!(attachment.compression(), CompressionMethod::Stored);
+        }
+        let imported = tempfile::tempdir().unwrap();
+        let result = decode(file, imported.path(), false).unwrap();
+        let card = &result.topics[0].questions[0];
+        assert_eq!(card.cutoff_ms, Some(800));
+        assert_eq!(card.prompt_photo, card.answer_photo);
+        assert_eq!(card.prompt_mime.as_deref(), Some("audio/wav"));
+        assert_eq!(
+            assets::inspect(imported.path(), &asset.id).unwrap().bytes,
+            audio.len()
+        );
+    }
 }

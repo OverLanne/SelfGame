@@ -18,6 +18,7 @@ const form = ref({ ...props.game.settings })
           </select>
         </label>
         <label><input v-model="form.penalty" type="checkbox"> Штраф за неверный ответ</label>
+        <label><input v-model="form.autoplay" type="checkbox"> Автовоспроизведение</label>
       </fieldset>
       <fieldset>
         <legend>Таймеры и события</legend>

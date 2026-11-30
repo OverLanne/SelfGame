@@ -162,10 +162,20 @@ impl FinalRound {
             return false;
         };
         (matches!(self.stage, Stage::Answers | Stage::Reveal)
-            && card.prompt_photo.as_deref() == Some(id))
+            && card.prompt_photo.as_deref() == Some(id)
+            && (host
+                || card
+                    .prompt_mime
+                    .as_deref()
+                    .is_none_or(crate::assets::is_picture)))
             || (self.stage == Stage::Reveal
                 && (host || self.decision.is_some())
-                && card.answer_photo.as_deref() == Some(id))
+                && card.answer_photo.as_deref() == Some(id)
+                && (host
+                    || card
+                        .answer_mime
+                        .as_deref()
+                        .is_none_or(crate::assets::is_picture)))
     }
 
     pub fn view(&self, host: bool) -> Value {
@@ -200,8 +210,9 @@ impl FinalRound {
             "bets":(host && self.stage == Stage::Bets).then_some(&self.bets),
             "answers":(host && self.stage == Stage::Answers).then_some(&self.answers),
             "prompt":prompt,"solution":solution,"revealed":revealed,
-            "promptPhoto":prompt.and_then(|_| card.and_then(|q| q.prompt_photo.as_deref())),
-            "answerPhoto":solution.and_then(|_| card.and_then(|q| q.answer_photo.as_deref())),
+            "promptPhoto":prompt.and_then(|_| card.filter(|q| host || q.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.prompt_photo.as_deref())),
+            "promptMime":prompt.and_then(|_| card.and_then(|q| q.prompt_mime.as_deref())),"answerMime":solution.and_then(|_| card.and_then(|q| q.answer_mime.as_deref())),
+            "answerPhoto":solution.and_then(|_| card.filter(|q| host || q.answer_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.answer_photo.as_deref())),
             "canFinish":self.shown && self.decision.is_some() && self.index+1 == self.participants.len()
         })
     }

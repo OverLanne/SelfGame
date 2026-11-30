@@ -6,6 +6,9 @@ export interface Question {
   difficulty: Difficulty
   promptPhoto: string | null
   answerPhoto: string | null
+  promptMime?: string
+  answerMime?: string
+  cutoffMs?: number
   prompt: string
   answer: string
 }

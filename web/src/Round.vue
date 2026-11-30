@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, mediaPath, type GameView, type JournalEntry, type Snapshot } from './api'
 import FinalRound from './FinalRound.vue'
 import Results from './Results.vue'
+import MediaView from './MediaView.vue'
 
 const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number; error: string }>()
 const emit = defineEmits<{ command: [type: string, payload?: object] }>()
@@ -11,6 +12,9 @@ const wideScreen = matchMedia('(min-width: 641px)').matches
 const now = ref(performance.now())
 const sent = ref('')
 const amount = ref<number>()
+const mediaPosition = ref(0)
+watch(() => props.game.phaseId, () => { mediaPosition.value = 0 })
+const playableQuestion = computed(() => !!props.game.question?.promptMime && !props.game.question.promptMime.startsWith('image/'))
 const showJournal = ref(false)
 const journal = ref<JournalEntry[]>()
 const journalFailed = ref(false)
@@ -137,11 +141,16 @@ function buzz() {
             </button>
           </div>
         </div>
-        <div v-if="game.question.promptPhoto || game.question.answer || game.question.answerPhoto" class="question-content">
-          <img v-if="game.question.promptPhoto" :src="mediaPath(snapshot,game.question.promptPhoto)" alt="Фото вопроса" class="game-photo">
+        <div v-if="game.question.promptPhoto || game.question.answer || game.question.answerPhoto || (playableQuestion && game.phase === 'reading')" class="question-content">
+          <MediaView v-if="game.question.promptPhoto && (!playableQuestion || host && game.phase === 'reading')"
+            :src="mediaPath(snapshot,game.question.promptPhoto)" :mime="game.question.promptMime" label="Медиа вопроса"
+            :autoplay="game.settings.autoplay && playableQuestion" :position="mediaPosition" :cutoff-ms="game.question.cutoffMs"
+            @position="mediaPosition = $event" @ended="game.phase === 'reading' && emit('command','phase.advance')" />
+          <p v-else-if="playableQuestion && game.phase === 'reading'">Запись воспроизводится у ведущего.</p>
           <div v-if="game.question.answer || game.question.answerPhoto" class="question-answer">
             <p v-if="game.question.answer">Ответ · {{ game.question.answer }}</p>
-            <img v-if="game.question.answerPhoto" :src="mediaPath(snapshot,game.question.answerPhoto)" alt="Фото ответа" class="game-photo">
+            <MediaView v-if="game.question.answerPhoto && (host || !game.question.answerMime || game.question.answerMime.startsWith('image/'))"
+              :src="mediaPath(snapshot,game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" />
           </div>
         </div>
         <div v-if="host" class="host-actions">
