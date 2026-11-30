@@ -1,5 +1,6 @@
 mod archive;
 mod drafts;
+mod final_round;
 mod game;
 mod lobby;
 mod pack;

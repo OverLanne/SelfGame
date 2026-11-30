@@ -43,6 +43,7 @@ struct Room {
 struct Player {
     id: String,
     name: String,
+    seat: usize,
 }
 
 #[derive(Serialize)]
@@ -120,7 +121,7 @@ impl Lobby {
             _ => return Err(unauthorized()),
         };
         let mut players: Vec<_> = room.seats.values().cloned().collect();
-        players.sort_by(|a, b| a.name.cmp(&b.name));
+        players.sort_by_key(|player| player.seat);
         Ok(Snapshot {
             room_id: room.id.clone(),
             host_name: room.host_name.clone(),
@@ -164,9 +165,10 @@ impl Lobby {
             ),
             _ => return Err("SESSION_REQUIRED"),
         };
-        let players = room
-            .seats
-            .values()
+        let mut players = room.seats.values().collect::<Vec<_>>();
+        players.sort_by_key(|p| p.seat);
+        let players = players
+            .into_iter()
             .map(|p| p.id.clone())
             .collect::<Vec<_>>();
         if command.id.is_empty() || command.id.len() > 80 {
@@ -298,6 +300,13 @@ pub async fn join(
     if let Some(player) = cookie(&headers, "sg_player").and_then(|key| room.seats.get(key)) {
         return Ok(Json(player).into_response());
     }
+    if room
+        .game
+        .as_ref()
+        .is_some_and(|game| !game.accepting_players())
+    {
+        return Err(ApiError::new(StatusCode::CONFLICT, "GAME_STARTED"));
+    }
     let name = input.name.trim();
     if name.is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
         return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_NAME"));
@@ -315,6 +324,7 @@ pub async fn join(
     let player = Player {
         id: token(),
         name: name.to_owned(),
+        seat: room.seats.len(),
     };
     let key = token();
     room.seats.insert(key.clone(), player.clone());

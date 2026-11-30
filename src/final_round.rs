@@ -1,0 +1,191 @@
+use crate::pack::Question;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Themes,
+    Bets,
+    Answers,
+    Reveal,
+}
+
+pub struct FinalRound {
+    stage: Stage,
+    phase_id: Uuid,
+    themes: Vec<(String, Vec<Question>)>,
+    participants: Vec<String>,
+    index: usize,
+    bets: HashMap<String, i64>,
+    answers: HashMap<String, Option<String>>,
+    shown: bool,
+    decision: Option<i64>,
+}
+
+impl FinalRound {
+    pub fn new(
+        mut themes: Vec<(String, Vec<Question>)>,
+        mut participants: Vec<String>,
+        scores: &HashMap<String, i64>,
+    ) -> Self {
+        themes.sort_by_cached_key(|_| Uuid::new_v4());
+        let mut seen = HashSet::new();
+        themes.retain(|(name, cards)| cards.len() >= 2 && seen.insert(name.trim().to_lowercase()));
+        themes.truncate((participants.len() + 1).min(5));
+        participants.sort_by_key(|id| scores.get(id).copied().unwrap_or(0));
+        for (_, cards) in &mut themes {
+            cards.sort_by_cached_key(|_| Uuid::new_v4());
+        }
+        let stage = if themes.len() > 1 {
+            Stage::Themes
+        } else {
+            Stage::Bets
+        };
+        Self {
+            stage,
+            phase_id: Uuid::new_v4(),
+            themes,
+            participants,
+            index: 0,
+            bets: HashMap::new(),
+            answers: HashMap::new(),
+            shown: false,
+            decision: None,
+        }
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.phase_id
+    }
+
+    fn change(&mut self, stage: Stage) {
+        self.stage = stage;
+        self.phase_id = Uuid::new_v4();
+    }
+
+    pub fn exclude(&mut self, player: Option<&str>, index: usize) -> Result<(), &'static str> {
+        if self.stage != Stage::Themes
+            || self.participants.get(self.index).map(String::as_str) != player
+            || index >= self.themes.len()
+        {
+            return Err("CANNOT_EXCLUDE");
+        }
+        self.themes.remove(index);
+        self.index += 1;
+        if self.themes.len() == 1 {
+            self.index = 0;
+            self.change(Stage::Bets);
+        } else {
+            self.change(Stage::Themes);
+        }
+        Ok(())
+    }
+
+    pub fn bet(
+        &mut self,
+        id: Option<&str>,
+        amount: i64,
+        scores: &HashMap<String, i64>,
+    ) -> Result<(), &'static str> {
+        let id = id.ok_or("FORBIDDEN")?;
+        if self.stage != Stage::Bets
+            || !self.participants.iter().any(|player| player == id)
+            || !((0..=scores.get(id).copied().unwrap_or(0).max(0)).contains(&amount))
+            || self.bets.contains_key(id)
+        {
+            return Err("INVALID_FINAL_BET");
+        }
+        self.bets.insert(id.to_owned(), amount);
+        if self.bets.len() == self.participants.len() {
+            self.change(Stage::Answers);
+        }
+        Ok(())
+    }
+
+    pub fn answer(&mut self, id: Option<&str>, answer: Option<String>) -> Result<(), &'static str> {
+        let id = id.ok_or("FORBIDDEN")?;
+        let answer = answer.map(|text| text.trim().to_owned());
+        if self.stage != Stage::Answers
+            || !self.bets.contains_key(id)
+            || self.answers.contains_key(id)
+            || answer
+                .as_ref()
+                .is_some_and(|text| text.is_empty() || text.chars().count() > 4000)
+        {
+            return Err("INVALID_FINAL_ANSWER");
+        }
+        self.answers.insert(id.to_owned(), answer);
+        if self.answers.len() == self.participants.len() {
+            self.change(Stage::Reveal);
+        }
+        Ok(())
+    }
+
+    pub fn next(&mut self) -> Result<bool, &'static str> {
+        if self.stage != Stage::Reveal || (self.shown && self.decision.is_none()) {
+            return Err("FINISH_CURRENT_REVIEW");
+        }
+        if self.shown {
+            self.index += 1;
+        }
+        if self.index == self.participants.len() {
+            return Ok(true);
+        }
+        self.shown = true;
+        self.decision = None;
+        self.change(Stage::Reveal);
+        Ok(false)
+    }
+
+    pub fn judge(&mut self, correct: bool) -> Result<(String, i64), &'static str> {
+        if self.stage != Stage::Reveal || !self.shown || self.decision.is_some() {
+            return Err("FINISH_CURRENT_REVIEW");
+        }
+        let id = self.participants[self.index].clone();
+        let delta = if correct && self.answers[&id].is_some() {
+            self.bets[&id]
+        } else {
+            -self.bets[&id]
+        };
+        self.decision = Some(delta);
+        self.change(Stage::Reveal);
+        Ok((id, delta))
+    }
+
+    pub fn view(&self, host: bool) -> Value {
+        let stage = match self.stage {
+            Stage::Themes => "themes",
+            Stage::Bets => "bets",
+            Stage::Answers => "answers",
+            Stage::Reveal => "reveal",
+        };
+        let card = self
+            .themes
+            .first()
+            .and_then(|(_, questions)| questions.first());
+        let prompt = if matches!(self.stage, Stage::Answers | Stage::Reveal) {
+            card.map(|q| &q.prompt)
+        } else {
+            None
+        };
+        let solution = if self.stage == Stage::Reveal && (host || self.decision.is_some()) {
+            card.map(|q| &q.answer)
+        } else {
+            None
+        };
+        let revealed = self.shown.then(|| {
+            let id = &self.participants[self.index];
+            json!({"player":id,"bet":self.bets[id],"answer":self.answers[id],"delta":self.decision})
+        });
+        json!({
+            "stage":stage, "themes":self.themes.iter().map(|(name,_)| name).collect::<Vec<_>>(),
+            "turn":self.participants.get(self.index), "participants":self.participants,
+            "betReady":self.bets.keys().collect::<Vec<_>>(), "answerReady":self.answers.keys().collect::<Vec<_>>(),
+            "bets":(host && self.stage == Stage::Bets).then_some(&self.bets),
+            "answers":(host && self.stage == Stage::Answers).then_some(&self.answers),
+            "prompt":prompt,"solution":solution,"revealed":revealed,
+            "canFinish":self.shown && self.decision.is_some() && self.index+1 == self.participants.len()
+        })
+    }
+}

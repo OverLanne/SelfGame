@@ -1,3 +1,4 @@
+use crate::final_round::FinalRound;
 use crate::pack::{Difficulty, Draft, Question, TopicMode, field_quota};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ struct Row {
 
 pub struct Board {
     rounds: Vec<Vec<Row>>,
+    reserve: Vec<(String, Vec<Question>)>,
 }
 
 impl Board {
@@ -27,6 +29,7 @@ impl Board {
         let mut topics = pack.topics;
         topics.sort_by_cached_key(|_| Uuid::new_v4());
         let mut rounds = Vec::with_capacity(round_count);
+        let mut reserve = Vec::new();
         for (index, round) in pack.rounds.into_iter().enumerate() {
             let mut rows = Vec::new();
             for _ in 0..4 {
@@ -59,6 +62,14 @@ impl Board {
                         });
                     }
                 }
+                reserve.push((
+                    topic.name.clone(),
+                    topic
+                        .questions
+                        .into_iter()
+                        .filter(|question| question.difficulty == Difficulty::Hard)
+                        .collect(),
+                ));
                 rows.push(Row {
                     name: topic.name,
                     cells,
@@ -66,7 +77,28 @@ impl Board {
             }
             rounds.push(rows);
         }
-        Self { rounds }
+        reserve.extend(
+            topics
+                .into_iter()
+                .filter(|topic| {
+                    pack.topic_mode == TopicMode::SharedPool || topic.round_id.is_some()
+                })
+                .map(|topic| {
+                    (
+                        topic.name,
+                        topic
+                            .questions
+                            .into_iter()
+                            .filter(|q| {
+                                q.difficulty == Difficulty::Hard
+                                    && !q.prompt.trim().is_empty()
+                                    && !q.answer.trim().is_empty()
+                            })
+                            .collect(),
+                    )
+                }),
+        );
+        Self { rounds, reserve }
     }
 }
 
@@ -82,6 +114,7 @@ enum Phase {
     Buzz,
     Answer,
     Review,
+    Final,
     Finished,
 }
 
@@ -152,6 +185,16 @@ enum Action {
     },
     #[serde(rename = "game.finish")]
     Finish {},
+    #[serde(rename = "final.exclude")]
+    Exclude { index: usize },
+    #[serde(rename = "final.bet")]
+    FinalBet { amount: i64 },
+    #[serde(rename = "final.answer")]
+    FinalAnswer { answer: Option<String> },
+    #[serde(rename = "final.next")]
+    FinalNext {},
+    #[serde(rename = "final.judge")]
+    FinalJudge { correct: bool },
 }
 
 #[derive(Deserialize)]
@@ -188,6 +231,9 @@ pub struct Game {
     top_bid: Option<(String, i64)>,
     public_answer: bool,
     journal: Vec<Value>,
+    final_round: Option<FinalRound>,
+    final_scores: HashMap<String, i64>,
+    participants: Vec<String>,
 }
 
 impl Game {
@@ -210,6 +256,9 @@ impl Game {
             top_bid: None,
             public_answer: false,
             journal: Vec::new(),
+            final_round: None,
+            final_scores: HashMap::new(),
+            participants: Vec::new(),
         }
     }
 
@@ -239,6 +288,7 @@ impl Game {
             Phase::Buzz => "buzz",
             Phase::Answer => "answer",
             Phase::Review => "review",
+            Phase::Final => "final",
             Phase::Finished => "finished",
         };
         let visible = matches!(
@@ -275,6 +325,8 @@ impl Game {
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
             "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),
             "journal":host.then_some(&self.journal), "publicAnswer":self.public_answer,
+            "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
+            "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
             "chooser":self.chooser,"speaker":self.speaker,"scores":self.scores,
             "canChoose":self.phase == Phase::Field && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())),
@@ -311,7 +363,14 @@ impl Game {
                     .all(|row| row.cells.iter().all(|cell| cell.used))
                 {
                     if self.round + 1 == self.board.rounds.len() {
-                        self.set_phase(Phase::Finished, None, now);
+                        let final_round = FinalRound::new(
+                            std::mem::take(&mut self.board.reserve),
+                            self.participants.clone(),
+                            &self.scores,
+                        );
+                        self.set_phase(Phase::Final, None, now);
+                        self.phase_id = final_round.id();
+                        self.final_round = Some(final_round);
                     } else {
                         self.round += 1;
                         self.set_phase(Phase::Round, Some(2000), now);
@@ -415,7 +474,32 @@ impl Game {
             return Err("STALE_PHASE");
         }
         match command.action {
+            Action::Exclude { index } if self.phase == Phase::Final => {
+                self.final_round.as_mut().unwrap().exclude(player, index)?;
+            }
+            Action::FinalBet { amount } if self.phase == Phase::Final => {
+                self.final_round
+                    .as_mut()
+                    .unwrap()
+                    .bet(player, amount, &self.scores)?;
+            }
+            Action::FinalAnswer { answer } if self.phase == Phase::Final => {
+                self.final_round.as_mut().unwrap().answer(player, answer)?;
+            }
+            Action::FinalNext {} if host && self.phase == Phase::Final => {
+                if self.final_round.as_mut().unwrap().next()? {
+                    self.set_phase(Phase::Finished, None, now);
+                }
+            }
+            Action::FinalJudge { correct } if host && self.phase == Phase::Final => {
+                let (player, delta) = self.final_round.as_mut().unwrap().judge(correct)?;
+                *self.scores.entry(player.clone()).or_default() += delta;
+                self.final_scores.insert(player.clone(), delta);
+                self.journal
+                    .push(json!({"player":player,"delta":delta,"reason":"Финальный вопрос"}));
+            }
             Action::Start {} if host && self.phase == Phase::Lobby && !players.is_empty() => {
+                self.participants = players.to_vec();
                 self.chooser = self
                     .settings
                     .first
@@ -573,6 +657,13 @@ impl Game {
             }
             _ => return Err("COMMAND_UNAVAILABLE"),
         }
+        if self.phase == Phase::Final {
+            self.phase_id = self.final_round.as_ref().unwrap().id();
+        }
         Ok(true)
+    }
+
+    pub fn accepting_players(&self) -> bool {
+        self.phase == Phase::Lobby
     }
 }

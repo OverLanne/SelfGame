@@ -35,11 +35,13 @@ export async function api<T>(path: string, body?: unknown, method = 'POST'): Pro
 }
 
 export interface GameView {
-  phase: 'lobby' | 'round' | 'themes' | 'field' | 'auction' | 'cat' | 'reading' | 'buzz' | 'answer' | 'review' | 'finished'
+  phase: 'lobby' | 'round' | 'themes' | 'field' | 'auction' | 'cat' | 'reading' | 'buzz' | 'answer' | 'review' | 'final' | 'finished'
   phaseId: string
   remainingMs: number | null
   paused: boolean
   publicAnswer: boolean
+  finalRound: FinalView | null
+  finalScores: Record<string, number> | null
   journal: {player: string; delta: number; reason: string}[] | null
   settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; first: string | null }
   event: {topic: string; points: number; top: [string, number] | null; canBid: boolean; canAssign: boolean} | null
@@ -54,4 +56,19 @@ export interface GameView {
   canBuzz: boolean
   signalOrder: [string, number][] | null
   signalWindow: string | null
+}
+
+export interface FinalView {
+  stage: 'themes' | 'bets' | 'answers' | 'reveal'
+  themes: string[]
+  turn: string | null
+  participants: string[]
+  betReady: string[]
+  answerReady: string[]
+  bets: Record<string, number> | null
+  answers: Record<string, string | null> | null
+  prompt: string | null
+  solution: string | null
+  revealed: { player: string; bet: number; answer: string | null; delta: number | null } | null
+  canFinish: boolean
 }

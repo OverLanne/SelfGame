@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { GameView, Snapshot } from './api'
+import FinalRound from './FinalRound.vue'
+import Results from './Results.vue'
 
 const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number; error: string }>()
 const emit = defineEmits<{ command: [type: string, payload?: object] }>()
@@ -47,12 +49,14 @@ function buzz() {
     </div>
   </div>
   <section v-else class="panel round-game">
-    <div class="panel-head"><div><small>{{ snapshot.packName }}</small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
+    <div class="panel-head"><div><small>{{ snapshot.packName }}</small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
       <span v-if="!connected" class="status">Соединение восстанавливается…</span>
       <span v-else-if="game.phase === 'field'" class="status">Выбирает {{ playerName(game.chooser) }}</span>
     </div>
-    <div class="columns round-columns">
-      <aside><h2>Игроки</h2><ol class="players round-roster"><li v-for="player in results" :key="player.id">{{ player.name }}<b>{{ points(player.id) }}</b></li></ol></aside>
+    <Results v-if="game.phase === 'finished'" :players="snapshot.players" :game="game" />
+    <div v-else class="columns round-columns">
+      <aside><h2>Игроки</h2><ol class="players round-roster"><li v-for="player in results" :key="player.id">
+        <span><span v-if="game.finalRound?.betReady.includes(player.id) && game.finalRound.stage === 'bets' || game.finalRound?.answerReady.includes(player.id) && game.finalRound.stage === 'answers'" class="ready-check" aria-label="Готово">✓</span> {{ player.name }}</span><b>{{ points(player.id) }}</b></li></ol></aside>
       <section v-if="game.paused" class="panel upload">
     <h1>Игра на паузе</h1>
     <button v-if="host" class="primary" :disabled="!connected" @click="emit('command','game.pause')">Продолжить</button>
