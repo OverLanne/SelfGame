@@ -1,0 +1,52 @@
+mod lobby;
+
+use axum::{
+    Router,
+    routing::{get, post},
+};
+use std::{net::SocketAddr, path::PathBuf};
+use tower_http::services::{ServeDir, ServeFile};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let addr: SocketAddr = std::env::var("SELFGAME_BIND")
+        .unwrap_or_else(|_| "0.0.0.0:8080".into())
+        .parse()?;
+    let data = PathBuf::from(std::env::var("SELFGAME_DATA").unwrap_or_else(|_| "data".into()));
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        std::fs::create_dir_all(&data).map_err(|err| err.to_string())?;
+        let mut db = rusqlite::Connection::open(data.join("selfgame.sqlite3"))
+            .map_err(|err| err.to_string())?;
+        db.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|err| err.to_string())?;
+        let tx = db.transaction().map_err(|err| err.to_string())?;
+        tx.execute_batch(include_str!("../migrations/001.sql"))
+            .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())
+    })
+    .await??;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let port = listener.local_addr()?.port();
+    let (state, secret) = lobby::Lobby::new();
+    let browser_ip = if addr.ip().is_unspecified() {
+        "127.0.0.1".into()
+    } else {
+        addr.ip().to_string()
+    };
+    println!(
+        "Ведущий: http://{}/{}",
+        SocketAddr::new(browser_ip.parse()?, port),
+        format!("#host={secret}")
+    );
+    println!("Укажите LAN-адрес компьютера в ссылке приглашения для телефона.");
+    let app = Router::new()
+        .route("/api/v1/host/session", post(lobby::host_session))
+        .route("/api/v1/host/home", get(lobby::home))
+        .route("/api/v1/rooms/{room}/join", post(lobby::join))
+        .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
+        .route("/api/v1/rooms/{room}/live", get(lobby::live))
+        .fallback_service(ServeDir::new("web/dist").fallback(ServeFile::new("web/dist/index.html")))
+        .with_state(state);
+    axum::serve(listener, app).await?;
+    Ok(())
+}

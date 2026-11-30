@@ -1,0 +1,321 @@
+use axum::{
+    Json,
+    extract::{
+        Path, Query, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct Lobby {
+    inner: Arc<Mutex<Room>>,
+    changes: watch::Sender<u64>,
+}
+
+struct Room {
+    id: String,
+    startup_secret: Option<String>,
+    host_session: Option<String>,
+    host_name: String,
+    seats: HashMap<String, Player>,
+    revision: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct Player {
+    id: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    room_id: String,
+    host_name: String,
+    phase: &'static str,
+    revision: u64,
+    role: &'static str,
+    player_id: Option<String>,
+    players: Vec<Player>,
+}
+
+pub struct ApiError(StatusCode, &'static str);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({"error": {"code": self.1}}))).into_response()
+    }
+}
+
+fn unauthorized() -> ApiError {
+    ApiError(StatusCode::UNAUTHORIZED, "SESSION_REQUIRED")
+}
+fn room_missing() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "ROOM_NOT_FOUND")
+}
+fn token() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+impl Lobby {
+    pub fn new() -> (Self, String) {
+        let secret = token();
+        (
+            Self {
+                inner: Arc::new(Mutex::new(Room {
+                    id: token(),
+                    startup_secret: Some(secret.clone()),
+                    host_session: None,
+                    host_name: "Ведущий".into(),
+                    seats: HashMap::new(),
+                    revision: 0,
+                })),
+                changes: watch::channel(0).0,
+            },
+            secret,
+        )
+    }
+
+    fn view(&self, id: &str, session: &Session) -> Result<Snapshot, ApiError> {
+        let room = self.inner.lock().unwrap();
+        if room.id != id {
+            return Err(room_missing());
+        }
+        let (role, player_id) = match session {
+            Session::Host(key) if room.host_session.as_ref() == Some(key) => ("host", None),
+            Session::Player(key) => (
+                "player",
+                Some(room.seats.get(key).ok_or_else(unauthorized)?.id.clone()),
+            ),
+            _ => return Err(unauthorized()),
+        };
+        let mut players: Vec<_> = room.seats.values().cloned().collect();
+        players.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Snapshot {
+            room_id: room.id.clone(),
+            host_name: room.host_name.clone(),
+            phase: "lobby",
+            revision: room.revision,
+            role,
+            player_id,
+            players,
+        })
+    }
+
+    pub fn verify_host(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        check_origin(headers)?;
+        let session = cookie(headers, "sg_host").ok_or_else(unauthorized)?;
+        if self.inner.lock().unwrap().host_session.as_deref() != Some(session) {
+            return Err(unauthorized());
+        }
+        Ok(())
+    }
+}
+
+enum Session {
+    Host(String),
+    Player(String),
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|entry| {
+            let (key, value) = entry.trim().split_once('=')?;
+            (key == name).then_some(value)
+        })
+}
+
+fn set_cookie(name: &str, key: &str, path: &str) -> [(header::HeaderName, String); 1] {
+    [(
+        header::SET_COOKIE,
+        format!("{name}={key}; Path={path}; HttpOnly; SameSite=Strict"),
+    )]
+}
+
+fn check_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let allowed = headers
+            .get(header::HOST)
+            .and_then(|host| host.to_str().ok())
+            .is_some_and(|host| origin == format!("http://{host}").as_str());
+        if !allowed {
+            return Err(ApiError(StatusCode::FORBIDDEN, "ORIGIN_DENIED"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct Start {
+    secret: String,
+}
+
+pub async fn host_session(
+    State(state): State<Lobby>,
+    headers: HeaderMap,
+    Json(input): Json<Start>,
+) -> Result<Response, ApiError> {
+    check_origin(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.startup_secret.as_deref() != Some(input.secret.as_str()) {
+        return Err(unauthorized());
+    }
+    room.startup_secret = None;
+    let key = token();
+    room.host_session = Some(key.clone());
+    Ok((
+        StatusCode::CREATED,
+        set_cookie("sg_host", &key, "/api/v1"),
+        Json(serde_json::json!({"roomId": room.id})),
+    )
+        .into_response())
+}
+
+pub async fn home(
+    State(state): State<Lobby>,
+    headers: HeaderMap,
+) -> Result<Json<Snapshot>, ApiError> {
+    state.verify_host(&headers)?;
+    let id = state.inner.lock().unwrap().id.clone();
+    snapshot(State(state), Path(id), Query(Role::default()), headers).await
+}
+
+#[derive(Deserialize)]
+pub struct Join {
+    name: String,
+}
+
+pub async fn join(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Join>,
+) -> Result<Response, ApiError> {
+    check_origin(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    if let Some(player) = cookie(&headers, "sg_player").and_then(|key| room.seats.get(key)) {
+        return Ok(Json(player).into_response());
+    }
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
+        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_NAME"));
+    }
+    if room
+        .seats
+        .values()
+        .any(|player| player.name.to_lowercase() == name.to_lowercase())
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "NAME_TAKEN"));
+    }
+    if room.seats.len() >= 8 {
+        return Err(ApiError(StatusCode::CONFLICT, "ROOM_FULL"));
+    }
+    let player = Player {
+        id: token(),
+        name: name.to_owned(),
+    };
+    let key = token();
+    room.seats.insert(key.clone(), player.clone());
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok((
+        StatusCode::CREATED,
+        set_cookie("sg_player", &key, &format!("/api/v1/rooms/{id}")),
+        Json(player),
+    )
+        .into_response())
+}
+
+#[derive(Default, Deserialize)]
+pub struct Role {
+    role: Option<String>,
+}
+
+impl Role {
+    fn session(&self, headers: &HeaderMap) -> Result<Session, ApiError> {
+        if self.role.as_deref() != Some("player")
+            && let Some(key) = cookie(headers, "sg_host")
+        {
+            return Ok(Session::Host(key.to_owned()));
+        }
+        cookie(headers, "sg_player")
+            .map(|key| Session::Player(key.to_owned()))
+            .ok_or_else(unauthorized)
+    }
+}
+
+pub async fn snapshot(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    Query(role): Query<Role>,
+    headers: HeaderMap,
+) -> Result<Json<Snapshot>, ApiError> {
+    Ok(Json(state.view(&id, &role.session(&headers)?)?))
+}
+
+pub async fn live(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    Query(role): Query<Role>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    check_origin(&headers)?;
+    let session = role.session(&headers)?;
+    state.view(&id, &session)?;
+    Ok(ws
+        .max_message_size(4096)
+        .max_frame_size(4096)
+        .on_upgrade(move |socket| stream(socket, state, id, session)))
+}
+
+async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Session) {
+    let mut changes = state.changes.subscribe();
+    let mut pending = true;
+    loop {
+        if pending {
+            let Ok(view) = state.view(&id, &session) else {
+                break;
+            };
+            let message = serde_json::json!({"v":1,"kind":"snapshot","revision":view.revision,"payload":view});
+            if socket
+                .send(Message::Text(message.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            pending = false;
+        }
+        tokio::select! {
+            change = changes.changed() => {
+                if change.is_err() { break; }
+                pending = true;
+            },
+            frame = socket.recv() => match frame {
+                Some(Ok(Message::Text(_))) => {
+                    let error = r#"{"v":1,"kind":"error","code":"COMMAND_UNAVAILABLE"}"#;
+                    if socket.send(Message::Text(error.into())).await.is_err() { break; }
+                },
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => (),
+            },
+        }
+    }
+}

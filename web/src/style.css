@@ -1,0 +1,32 @@
+:root { color-scheme: dark; background: #09090e; color: #f3f3f7; font: 15px/1.45 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { background: #111115; border-bottom: 1px solid #30303a; padding: 16px 4%; font-size: 18px; }
+main { min-height: calc(100svh - 60px); display: grid; place-items: center; padding: 22px 15px; background: radial-gradient(ellipse at 0 0,#1d2047,transparent 38%), radial-gradient(ellipse at 100% 100%,#1a1d40,transparent 38%); }
+.panel { width: min(950px, 100%); background: #17171d; border: 1px solid #34343e; border-radius: 16px; box-shadow: 0 20px 55px #0006; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; padding: 20px 25px; border-bottom: 1px solid #30303a; gap: 15px; }
+h1,h2,p { margin: 0; }
+h1 { font-size: 27px; letter-spacing: -.045em; }
+h2 { font-size: 17px; margin-bottom: 12px; }
+small,label,.status { color: #b8b8c5; }
+.status { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 13px; }
+.status i { width: 7px; height: 7px; border-radius: 50%; background: #8b8ba0; }
+.status .ready { background: #a3adff; }
+.columns { display: grid; gap: 16px; padding: 24px; }
+.columns:has(.invite) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+.invite { background: #121217; border-radius: 10px; padding: 14px; }
+label { display: block; font-size: 13px; margin-bottom: 5px; }
+input,button { font: inherit; color: inherit; border: 1px solid #3d3d4a; border-radius: 8px; background: #202027; padding: 9px 11px; }
+input { width: 100%; min-width: 0; }
+button { cursor: pointer; }
+button:disabled { opacity: .65; cursor: default; }
+:focus-visible { outline: 2px solid #a2adff; outline-offset: 2px; }
+.copy { display: flex; gap: 6px; margin-top: 10px; }
+.players { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; padding: 0; margin: 0; list-style: none; }
+.players li { display: flex; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid #383844; border-radius: 8px; }
+.players .empty { color: #a5a5b6; border-style: dashed; justify-content: center; }
+.entry { width: min(410px, 100%); padding: 24px; }
+.entry form { margin-top: 16px; }
+.primary { margin-top: 13px; background: #3548ed; border-color: #6677ff; }
+.error { margin-top: 10px; color: #ffb7bf; }
+@media(max-width: 680px) { .columns:has(.invite) { grid-template-columns: 1fr; } .panel-head,.columns { padding: 15px; } }
