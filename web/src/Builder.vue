@@ -247,7 +247,7 @@ function removePhoto(side: 'prompt' | 'answer') {
   if (questionId) void patch('setPhoto', { questionId, answer: side === 'answer', photoId: null })
 }
 
-interface SaveHandle { createWritable(): Promise<{ write(blob: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> }
+interface SaveHandle { createWritable(): Promise<WritableStream<Uint8Array<ArrayBuffer>>> }
 const savePicker = (window as Window & { showSaveFilePicker?: (options: object) => Promise<SaveHandle> }).showSaveFilePicker
 
 async function saveArchive() {
@@ -271,12 +271,11 @@ async function saveArchive() {
       body: JSON.stringify({ revision: draft.value.revision }),
     })
     if (!response.ok) throw new Error('Export')
-    const file = await response.blob()
-    if (handle) {
+    if (handle && response.body) {
       const writer = await handle.createWritable()
-      try { await writer.write(file); await writer.close() }
-      catch (failure) { await writer.abort().catch(() => {}); throw failure }
+      await response.body.pipeTo(writer)
     } else {
+      const file = await response.blob()
       const link = document.createElement('a')
       link.href = URL.createObjectURL(file)
       link.download = (title.value.trim() || 'pack') + '.zip'

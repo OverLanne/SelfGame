@@ -29,6 +29,7 @@ pub struct Lobby {
     changes: watch::Sender<u64>,
     photos: PathBuf,
     photo_workers: Arc<tokio::sync::Semaphore>,
+    pack_import: Arc<tokio::sync::Semaphore>,
 }
 
 struct Room {
@@ -127,6 +128,7 @@ impl Lobby {
                 changes: watch::channel(0).0,
                 photos,
                 photo_workers: Arc::new(tokio::sync::Semaphore::new(4)),
+                pack_import: Arc::new(tokio::sync::Semaphore::new(1)),
             },
             secret,
         )
@@ -507,12 +509,19 @@ async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Sessio
 pub async fn load_pack(
     State(state): State<Lobby>,
     headers: HeaderMap,
-    content: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> Result<(StatusCode, Json<Snapshot>), ApiError> {
     state.verify_host(&headers)?;
     let photos = state.photos.clone();
+    let _import = state
+        .pack_import
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "PACK_CHECK_FAILED"))?;
+    let file = archive::receive(body, &photos).await?;
     let (name, board, ids) = tokio::task::spawn_blocking(move || {
-        let pack = archive::decode(&content, &photos, true)?;
+        let pack = archive::decode(file, &photos, true)?;
         let mut ids = HashMap::<String, Vec<String>>::new();
         for topic in &pack.topics {
             for (index, card) in topic.questions.iter().enumerate() {

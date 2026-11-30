@@ -5,7 +5,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::DefaultBodyLimit,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -44,10 +44,7 @@ pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
             post(upload_photo).layer(DefaultBodyLimit::max(assets::PHOTO_LIMIT)),
         )
         .route("/api/v1/drafts/{id}/assets/{photo}", get(preview_photo))
-        .route(
-            "/api/v1/drafts/import",
-            post(import).layer(DefaultBodyLimit::max(archive::LIMIT + 65536)),
-        )
+        .route("/api/v1/drafts/import", post(import))
         .route(
             "/api/v1/drafts/{id}/questions/{question}",
             get(read_question),
@@ -548,7 +545,7 @@ async fn export(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     Json(input): Json<Export>,
-) -> Result<([(axum::http::HeaderName, &'static str); 2], Vec<u8>), ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let photos = store.photos.clone();
     let content = store
         .access(headers, false, move |db| {
@@ -559,27 +556,20 @@ async fn export(
             archive::encode(draft, &photos)
         })
         .await?;
-    Ok((
-        [
-            (axum::http::header::CONTENT_TYPE, "application/zip"),
-            (
-                axum::http::header::CONTENT_DISPOSITION,
-                "attachment; filename=pack.zip",
-            ),
-        ],
-        content,
-    ))
+    archive::response(content).await
 }
 
 async fn import(
     State(store): State<Store>,
     headers: HeaderMap,
-    content: Bytes,
+    body: Body,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    store.lobby.verify_host(&headers)?;
     let photos = store.photos.clone();
+    let file = archive::receive(body, &photos).await?;
     let mut draft = store
         .access(headers.clone(), false, move |_| {
-            archive::decode(&content, &photos, false)
+            archive::decode(file, &photos, false)
         })
         .await?;
     draft.id = Uuid::new_v4();

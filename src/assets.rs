@@ -59,10 +59,14 @@ pub fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+pub fn same_file(folder: &Path, id: &str, content: &[u8]) -> bool {
+    folder.join(id).is_file() && get(folder, id).is_ok_and(|bytes| bytes == content)
+}
+
 pub fn put(folder: &Path, photo: &Photo, content: &[u8]) -> io::Result<()> {
     let target = folder.join(&photo.id);
 
-    if target.is_file() && get(folder, &photo.id).is_ok_and(|bytes| bytes == content) {
+    if same_file(folder, &photo.id, content) {
         return Ok(());
     }
     let temporary = folder.join(format!(".{}", Uuid::new_v4()));

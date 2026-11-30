@@ -64,11 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/api/v1/host/session", post(lobby::host_session))
         .route("/api/v1/host/home", get(lobby::home))
-        .route(
-            "/api/v1/rooms",
-            post(lobby::load_pack)
-                .layer(axum::extract::DefaultBodyLimit::max(archive::LIMIT + 65536)),
-        )
+        .route("/api/v1/rooms", post(lobby::load_pack))
         .route("/api/v1/rooms/{room}/join", post(lobby::join))
         .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
         .route("/api/v1/rooms/{room}/journal", get(lobby::journal))

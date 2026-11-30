@@ -3,16 +3,26 @@ use crate::{
     lobby::ApiError,
     pack::Draft,
 };
-use axum::http::StatusCode;
+use axum::{
+    body::Body,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    io::{Cursor, Read, Write},
+    fs::File,
+    io::{Read, Seek, Write},
     path::Path,
 };
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-pub const LIMIT: usize = 16 * 1024 * 1024;
+const MANIFEST_LIMIT: usize = 16 * 1024 * 1024;
+const UNPACKED_LIMIT: usize = 2 * 1024 * 1024 * 1024;
+const UPLOAD_LIMIT: usize = UNPACKED_LIMIT + 4 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -28,12 +38,62 @@ fn invalid() -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_ARCHIVE")
 }
 
-pub fn encode(pack: Draft, folder: &Path) -> Result<Vec<u8>, ApiError> {
+fn storage() -> ApiError {
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE_ERROR")
+}
+
+fn too_large() -> ApiError {
+    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "ARCHIVE_TOO_LARGE")
+}
+
+pub async fn receive(body: Body, folder: &Path) -> Result<File, ApiError> {
+    let folder = folder.to_owned();
+    let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(folder))
+        .await
+        .map_err(|_| storage())?
+        .map_err(|_| storage())?;
+    let mut file = tokio::fs::File::from_std(file);
+    let mut stream = body.into_data_stream();
+    let mut size = 0usize;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| invalid())?;
+        size = size
+            .checked_add(chunk.len())
+            .filter(|size| *size <= UPLOAD_LIMIT)
+            .ok_or_else(too_large)?;
+        file.write_all(&chunk).await.map_err(|_| storage())?;
+    }
+    file.flush().await.map_err(|_| storage())?;
+    file.rewind().await.map_err(|_| storage())?;
+    Ok(file.into_std().await)
+}
+
+pub async fn response(file: File) -> Result<Response, ApiError> {
+    let size = file.metadata().map_err(|_| storage())?.len();
+    let mut file = tokio::fs::File::from_std(file);
+    file.rewind().await.map_err(|_| storage())?;
+    let body = Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=pack.zip".to_owned(),
+            ),
+            (header::CONTENT_LENGTH, size.to_string()),
+            (header::CACHE_CONTROL, "private, no-store".to_owned()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
     let mut ids: Vec<_> = pack.photo_ids().into_iter().collect();
     ids.sort_unstable();
     let mut photos = Vec::new();
     let mut bytes = 0;
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut writer = ZipWriter::new(tempfile::tempfile_in(folder).map_err(|_| storage())?);
     for id in ids {
         let content = assets::get(folder, id)?;
         let photo = assets::describe(&content)?;
@@ -41,8 +101,8 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<Vec<u8>, ApiError> {
             return Err(invalid());
         }
         bytes += content.len();
-        if bytes > LIMIT {
-            return Err(invalid());
+        if bytes > UNPACKED_LIMIT {
+            return Err(too_large());
         }
         writer
             .start_file(
@@ -60,22 +120,19 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<Vec<u8>, ApiError> {
         media: photos,
     })
     .map_err(|_| invalid())?;
-    if body.len() + bytes > LIMIT {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "ARCHIVE_TOO_LARGE",
-        ));
+    if body.len() > MANIFEST_LIMIT || body.len() + bytes > UNPACKED_LIMIT {
+        return Err(too_large());
     }
     writer
         .start_file("manifest.json", SimpleFileOptions::default())
         .map_err(|_| invalid())?;
     writer.write_all(&body).map_err(|_| invalid())?;
-    Ok(writer.finish().map_err(|_| invalid())?.into_inner())
+    writer.finish().map_err(|_| storage())
 }
 
-pub fn decode(bytes: &[u8], folder: &Path, play: bool) -> Result<Draft, ApiError> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
-    let body = entry(&mut archive, "manifest.json", LIMIT)?;
+pub fn decode(file: File, folder: &Path, play: bool) -> Result<Draft, ApiError> {
+    let mut archive = ZipArchive::new(file).map_err(|_| invalid())?;
+    let body = entry(&mut archive, "manifest.json", MANIFEST_LIMIT)?;
     let manifest = read(&body)?;
     if play && (manifest.draft || !manifest.pack.ready()) {
         return Err(ApiError::new(
@@ -89,7 +146,8 @@ pub fn decode(bytes: &[u8], folder: &Path, play: bool) -> Result<Draft, ApiError
     let mut declared = HashSet::new();
     let required = manifest.pack.photo_ids();
     let mut unpacked = body.len();
-    let mut checked = Vec::new();
+    let staging = tempfile::tempdir_in(folder).map_err(|_| storage())?;
+    let mut staged = Vec::new();
     for photo in &manifest.media {
         if !assets::valid_id(&photo.id)
             || !declared.insert(photo.id.as_str())
@@ -100,26 +158,28 @@ pub fn decode(bytes: &[u8], folder: &Path, play: bool) -> Result<Draft, ApiError
         let content = entry(
             &mut archive,
             &format!("media/{}", photo.id),
-            assets::PHOTO_LIMIT.min(LIMIT - unpacked),
+            assets::PHOTO_LIMIT.min(UNPACKED_LIMIT - unpacked),
         )?;
         unpacked += content.len();
         if assets::describe(&content)? != *photo {
             return Err(invalid());
         }
-        checked.push((photo, content));
+        if !assets::same_file(folder, &photo.id, &content) {
+            std::fs::write(staging.path().join(&photo.id), content).map_err(|_| storage())?;
+            staged.push(&photo.id);
+        }
     }
     if declared != required {
         return Err(invalid());
     }
-    for (photo, content) in checked {
-        assets::put(folder, photo, &content)
-            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE_ERROR"))?;
+    for id in staged {
+        std::fs::rename(staging.path().join(id), folder.join(id)).map_err(|_| storage())?;
     }
     Ok(manifest.pack)
 }
 
-fn entry(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+fn entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     name: &str,
     limit: usize,
 ) -> Result<Vec<u8>, ApiError> {
