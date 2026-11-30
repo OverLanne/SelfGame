@@ -234,6 +234,7 @@ enum Edit {
         topic_id: Uuid,
         question_id: Uuid,
         difficulty: Difficulty,
+        slot: Option<usize>,
         prompt: Option<String>,
         answer: Option<String>,
     },
@@ -330,6 +331,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             topic_id,
             question_id,
             difficulty,
+            slot,
             prompt,
             answer,
         } => {
@@ -343,6 +345,14 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .iter_mut()
                 .find(|topic| topic.id == topic_id)
                 .ok_or_else(missing)?;
+            if slot.is_some_and(|index| {
+                index >= 100
+                    || topic.questions.iter().any(|q| {
+                        q.id != question_id && q.difficulty == difficulty && q.slot == Some(index)
+                    })
+            }) {
+                return Err(invalid());
+            }
             let question =
                 if let Some(index) = topic.questions.iter().position(|q| q.id == question_id) {
                     &mut topic.questions[index]
@@ -353,18 +363,23 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     topic.questions.push(Question {
                         id: question_id,
                         difficulty,
+                        slot,
                         prompt: String::new(),
                         answer: String::new(),
                     });
                     topic.questions.last_mut().unwrap()
                 };
             question.difficulty = difficulty;
+            if slot.is_some() {
+                question.slot = slot;
+            }
             if let Some(prompt) = prompt {
                 question.prompt = trim_limit(prompt, 4000)?;
             }
             if let Some(answer) = answer {
                 question.answer = trim_limit(answer, 4000)?;
             }
+            draft.cursor = Some(question_id);
         }
         Edit::RemoveQuestion {
             question_id,

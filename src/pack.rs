@@ -56,6 +56,8 @@ pub struct Topic {
 pub struct Question {
     pub id: Uuid,
     pub difficulty: Difficulty,
+    #[serde(default)]
+    pub slot: Option<usize>,
     pub prompt: String,
     pub answer: String,
 }

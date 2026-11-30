@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import Builder from './Builder.vue'
 import { api, ApiError, type Snapshot } from './api'
 
+const screen = ref<'game' | 'builder'>('game')
+const builderOpened = ref(false)
 const room = /^\/join\/([a-f0-9]+)\/?$/.exec(location.pathname)?.[1]
 const snapshot = ref<Snapshot>()
 const name = ref('')
@@ -92,9 +95,13 @@ async function copyInvite() {
 </script>
 
 <template>
-  <header><strong>Своя игра</strong></header>
+  <header class="app-header"><strong>Своя игра</strong><nav v-if="snapshot?.role === 'host'" class="mode-control" aria-label="Раздел приложения">
+    <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
+    <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
+  </nav></header>
   <main>
-    <section v-if="snapshot" class="panel">
+    <Builder v-if="builderOpened" v-show="screen === 'builder'" />
+    <section v-if="snapshot && screen === 'game'" class="panel">
       <div class="panel-head">
         <div><small>Ведущий · {{ snapshot.hostName }}</small><h1>Лобби</h1></div>
         <span class="status"><i :class="{ ready: connected }"></i>{{ connected ? 'Ожидаем старта' : 'Подключаемся…' }}</span>
@@ -115,7 +122,7 @@ async function copyInvite() {
         </div>
       </div>
     </section>
-    <section v-else class="panel entry">
+    <section v-else-if="!snapshot" class="panel entry">
       <h1>{{ room ? 'Вход в игру' : 'Ведущий' }}</h1>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <form v-if="room" @submit.prevent="join">

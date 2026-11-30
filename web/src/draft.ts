@@ -1,0 +1,32 @@
+export type Mode = 'perRound' | 'sharedPool'
+export type Difficulty = 'easy' | 'medium' | 'hard'
+export interface Question {
+  id: string
+  slot: number | null
+  difficulty: Difficulty
+  prompt: string
+  answer: string
+}
+export interface Topic {
+  id: string
+  roundId: string | null
+  name: string
+  questions: Question[]
+}
+export interface DraftView {
+  draftId: string
+  revision: number
+  progress: { ready: number; required: number }
+  themesReady: boolean
+  ready: boolean
+  roundQuotas: number[][]
+  poolQuota: number[]
+  draft: { id: string; title: string; rounds: string[]; topicMode: Mode; topics: Topic[]; cursor: string | null }
+}
+export function newId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
