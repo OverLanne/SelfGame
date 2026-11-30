@@ -56,6 +56,7 @@ export interface GameView {
   canBuzz: boolean
   signalOrder: [string, number][] | null
   signalWindow: string | null
+  signalMissing: string[] | null
 }
 
 export interface FinalView {

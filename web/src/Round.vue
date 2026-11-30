@@ -116,6 +116,8 @@ function buzz() {
           <ol><li v-for="([id, delay], index) in game.signalOrder" :key="id">
             <span>{{ playerName(id) }}</span><b>{{ index === 0 ? 'Первый сигнал' : '+' + (delay / 1000).toLocaleString('ru-RU', { minimumFractionDigits: 3 }) + ' с' }}</b>
           </li></ol>
+          <small v-if="game.signalMissing?.length">Без сигнала · {{ game.signalMissing.map(playerName).join(', ') }}</small>
+          <small v-else-if="game.signalMissing === null">Принимаем сигналы, отправленные до блокировки…</small>
         </section>
       </article>
     </div>

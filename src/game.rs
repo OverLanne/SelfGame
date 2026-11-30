@@ -211,6 +211,8 @@ struct Race {
     start: Instant,
     entries: Vec<(String, u128)>,
     locked: HashSet<String>,
+    eligible: Vec<String>,
+    closed: bool,
 }
 
 pub struct Game {
@@ -318,6 +320,16 @@ impl Game {
             "canBid": self.phase == Phase::Auction && player.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
             "canAssign": self.phase == Phase::Cat && (host || player == self.chooser.as_deref())
         }));
+        let signal_missing = (host)
+            .then(|| {
+                race.filter(|race| race.closed).map(|race| {
+                    race.eligible
+                        .iter()
+                        .filter(|id| !race.entries.iter().any(|(author, _)| author == *id))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .flatten();
         let signal_order = if host {
             race.map(|race| &race.entries)
         } else {
@@ -333,15 +345,23 @@ impl Game {
             "chooser":self.chooser,"speaker":self.speaker,"scores":self.scores,
             "canChoose":self.phase == Phase::Field && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())),
             "canBuzz":self.phase == Phase::Buzz && player.is_some_and(|id| !self.attempted.contains(id)),
-            "signalOrder":signal_order,"signalWindow":race.map(|race| race.id)
+            "signalOrder":signal_order,"signalWindow":race.map(|race| race.id),"signalMissing":signal_missing
         })
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        if self.paused_at.is_some() || self.deadline.is_none_or(|end| end > now) {
-            return false;
+        let mut changed = false;
+        if let Some(race) = &mut self.race
+            && !race.closed
+            && now.saturating_duration_since(race.start) >= Duration::from_millis(500)
+        {
+            race.closed = true;
+            changed = true;
         }
-        self.advance(now)
+        if self.paused_at.is_some() || self.deadline.is_none_or(|end| end > now) {
+            return changed;
+        }
+        self.advance(now) || changed
     }
 
     fn advance(&mut self, now: Instant) -> bool {
@@ -457,9 +477,19 @@ impl Game {
             let id = player.unwrap();
             if matches!(command.action, Action::LockAck {}) {
                 race.locked.insert(id.to_owned());
+                if !race.closed
+                    && race
+                        .eligible
+                        .iter()
+                        .all(|player| race.locked.contains(player))
+                {
+                    race.closed = true;
+                    return Ok(true);
+                }
                 return Ok(false);
             }
-            if now.saturating_duration_since(race.start) <= Duration::from_millis(500)
+            if !race.closed
+                && now.saturating_duration_since(race.start) < Duration::from_millis(500)
                 && !race.locked.contains(id)
                 && !self.attempted.contains(id)
                 && !race.entries.iter().any(|(key, _)| key == id)
@@ -613,7 +643,13 @@ impl Game {
                     id: self.phase_id,
                     start: now,
                     entries: vec![(id.to_owned(), 0)],
-                    locked: HashSet::new(),
+                    locked: HashSet::from([id.to_owned()]),
+                    eligible: players
+                        .iter()
+                        .filter(|player| !self.attempted.contains(*player))
+                        .cloned()
+                        .collect(),
+                    closed: players.len() == 1,
                 });
                 self.speaker = Some(id.to_owned());
                 self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
