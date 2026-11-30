@@ -42,24 +42,54 @@ const checkProgress = ref<{ done: number; total: number }>()
 let lastLock: string | null = null
 const inviteOrigin = ref(location.origin)
 const invite = computed(() => snapshot.value ? inviteOrigin.value + '/join/' + snapshot.value.roomId : '')
+const reconnectDelays = [1500, 3000, 6000, 12000]
+const reconnectExhausted = ref(false)
+let reconnectAttempt = 0
 let channel: WebSocket | undefined
 let retry: number | undefined
-let stopped = false
+let pageActive = true
+
+function cancelRetry() {
+  window.clearTimeout(retry)
+  retry = undefined
+}
+
+function scheduleReconnect() {
+  if (!pageActive || document.hidden || retry !== undefined || channel || !snapshot.value) return
+  const delay = reconnectDelays[reconnectAttempt]
+  if (delay === undefined) {
+    reconnectExhausted.value = true
+    return
+  }
+  retry = window.setTimeout(() => {
+    retry = undefined
+    if (!pageActive || document.hidden || !snapshot.value) return
+    reconnectAttempt++
+    connect(snapshot.value)
+  }, delay)
+}
 
 function connect(view: Snapshot) {
-  receivedAt.value = performance.now()
+  if (channel) return
   snapshot.value = view
+  if (!pageActive) return
+  cancelRetry()
+  receivedAt.value = performance.now()
   const url = new URL('/api/v1/rooms/' + view.roomId + '/live', location.origin)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('role', view.role)
-  channel = new WebSocket(url)
-  channel.onmessage = event => {
+  const socket = new WebSocket(url)
+  channel = socket
+  socket.onmessage = event => {
+    if (channel !== socket) return
     const message = JSON.parse(event.data)
     if (message.kind === 'error') starting.value = false
     if (message.kind === 'error' && message.code !== 'SIGNAL_CLOSED' && message.code !== 'STALE_PHASE') {
       error.value = message.code === 'INVALID_BID' ? 'Ставка недоступна. Проверьте ставку и свой предел.' : 'Действие не принято. Проверьте текущее состояние игры.'
     }
     if (message.kind === 'snapshot') {
+      reconnectAttempt = 0
+      reconnectExhausted.value = false
       connected.value = true
       receivedAt.value = performance.now()
       snapshot.value = message.payload
@@ -75,14 +105,46 @@ function connect(view: Snapshot) {
       }
     }
   }
-  channel.onclose = () => {
+  socket.onclose = () => {
+    if (channel !== socket) return
+    channel = undefined
     connected.value = false
     starting.value = false
-    if (!stopped) retry = window.setTimeout(() => connect(snapshot.value!), 1500)
+    scheduleReconnect()
   }
 }
 
+function reconnectManually() {
+  if (!snapshot.value || channel) return
+  reconnectAttempt = 0
+  reconnectExhausted.value = false
+  connect(snapshot.value)
+}
+
+function suspendConnection() {
+  pageActive = false
+  cancelRetry()
+  const socket = channel
+  channel = undefined
+  connected.value = false
+  starting.value = false
+  socket?.close()
+}
+
+function resumeConnection() {
+  pageActive = true
+  scheduleReconnect()
+}
+
+function syncVisibility() {
+  if (document.hidden) cancelRetry()
+  else scheduleReconnect()
+}
+
 onMounted(async () => {
+  window.addEventListener('pagehide', suspendConnection)
+  window.addEventListener('pageshow', resumeConnection)
+  document.addEventListener('visibilitychange', syncVisibility)
   try {
     if (room) {
       connect(await api<Snapshot>('/rooms/' + room + '/state?role=player'))
@@ -104,9 +166,10 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  stopped = true
-  window.clearTimeout(retry)
-  channel?.close()
+  window.removeEventListener('pagehide', suspendConnection)
+  window.removeEventListener('pageshow', resumeConnection)
+  document.removeEventListener('visibilitychange', syncVisibility)
+  suspendConnection()
 })
 
 async function join() {
@@ -217,6 +280,10 @@ async function copyInvite() {
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav></header>
+  <aside v-if="reconnectExhausted" class="connection-notice">
+    <p role="status">Соединение с сервером потеряно. После перезапуска сервера понадобится новая ссылка.</p>
+    <button type="button" @click="reconnectManually">Повторить подключение</button>
+  </aside>
   <main>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
     <Builder v-if="builderOpened" v-show="screen === 'builder'" />
