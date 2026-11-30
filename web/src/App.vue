@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import Builder from './Builder.vue'
+import Round from './Round.vue'
+import { newId } from './draft'
 import { api, ApiError, type Snapshot } from './api'
 
 const screen = ref<'game' | 'builder'>('game')
@@ -12,6 +14,9 @@ const error = ref('')
 const busy = ref(true)
 const connected = ref(false)
 const copied = ref(false)
+const receivedAt = ref(0)
+const packInput = ref<HTMLInputElement>()
+let lastLock: string | null = null
 const inviteOrigin = ref(location.origin)
 const invite = computed(() => snapshot.value ? inviteOrigin.value + '/join/' + snapshot.value.roomId : '')
 let channel: WebSocket | undefined
@@ -19,6 +24,7 @@ let retry: number | undefined
 let stopped = false
 
 function connect(view: Snapshot) {
+  receivedAt.value = performance.now()
   snapshot.value = view
   const url = new URL('/api/v1/rooms/' + view.roomId + '/live', location.origin)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -28,7 +34,14 @@ function connect(view: Snapshot) {
     const message = JSON.parse(event.data)
     if (message.kind === 'snapshot') {
       connected.value = true
+      receivedAt.value = performance.now()
       snapshot.value = message.payload
+      const incoming = message.payload as Snapshot
+      const lock = incoming.game?.signalWindow
+      if (incoming.role === 'player' && lock && lock !== lastLock) {
+        lastLock = lock
+        send('buzz.lockAck', {}, lock)
+      }
     }
   }
   channel.onclose = () => {
@@ -83,6 +96,28 @@ async function join() {
   }
 }
 
+function send(type: string, payload: object = {}, phaseId = snapshot.value?.game?.phaseId) {
+  if (!phaseId || channel?.readyState !== WebSocket.OPEN) return
+  channel.send(JSON.stringify({ id: newId(), type, phaseId, payload }))
+}
+async function uploadPack(file?: File) {
+  if (!file || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const response = await fetch('/api/v1/rooms', { method: 'POST', body: file })
+    const data = await response.json()
+    if (!response.ok) {
+      error.value = data.error?.code === 'PACK_INCOMPLETE'
+        ? 'Не все данные пака заполнены. Откройте пак в конструкторе.'
+        : 'Не удалось открыть архив. Выберите ZIP текстового пака.'
+      return
+    }
+    if (!snapshot.value || data.revision >= snapshot.value.revision) snapshot.value = data
+  } catch { error.value = 'Ошибка загрузки архива.' }
+  finally { busy.value = false }
+}
+
 async function copyInvite() {
   const field = document.querySelector<HTMLInputElement>('#invite')
   try {
@@ -101,9 +136,18 @@ async function copyInvite() {
   </nav></header>
   <main>
     <Builder v-if="builderOpened" v-show="screen === 'builder'" />
-    <section v-if="snapshot && screen === 'game'" class="panel">
+    <Round v-if="screen === 'game' && snapshot?.game && snapshot.game.phase !== 'lobby'"
+      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" @command="send" />
+    <section v-else-if="screen === 'game' && snapshot?.role === 'host' && !snapshot.packName" class="panel upload"
+      @dragover.prevent @drop.prevent="uploadPack($event.dataTransfer?.files[0])">
+      <h1>Загрузите пак для игры</h1><p>Перетащите ZIP из конструктора или выберите файл.</p>
+      <input ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
+      <button class="primary" :disabled="busy" @click="packInput?.click()">{{ busy ? 'Проверяем пак…' : 'Выбрать ZIP…' }}</button>
+      <p v-if="error" role="alert" class="error">{{ error }}</p>
+    </section>
+    <section v-else-if="snapshot && screen === 'game'" class="panel">
       <div class="panel-head">
-        <div><small>Ведущий · {{ snapshot.hostName }}</small><h1>Лобби</h1></div>
+        <div><small>Ведущий · {{ snapshot.hostName }}</small><h1>{{ snapshot.packName || 'Лобби' }}</h1></div>
         <span class="status"><i :class="{ ready: connected }"></i>{{ connected ? 'Ожидаем старта' : 'Подключаемся…' }}</span>
       </div>
       <div class="columns">
@@ -120,6 +164,9 @@ async function copyInvite() {
             <li v-for="place in 8 - snapshot.players.length" :key="place" class="empty">Место {{ snapshot.players.length + place }}</li>
           </ul>
         </div>
+      </div>
+      <div v-if="snapshot.role === 'host' && snapshot.game" class="lobby-foot">
+        <button class="primary" :disabled="!connected || !snapshot.players.length" @click="send('room.start')">Начать игру →</button>
       </div>
     </section>
     <section v-else-if="!snapshot" class="panel entry">
