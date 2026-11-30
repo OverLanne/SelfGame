@@ -1,0 +1,153 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Своя игра · Загрузка пака</title>
+<style>
+:root{color-scheme:dark;--bg:#09090b;--card:#151519;--line:#323239;--muted:#a7a7b3;--blue:#475aff;--light:#a5afff}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f2f2f5;font:15px/1.45 system-ui}header{height:62px;border-bottom:1px solid #29292e;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:0 4%;background:#101013}.brand{display:flex;align-items:center;gap:10px;font-size:18px}.brand img{width:32px}.tabs{display:flex;align-items:center;border-radius:9px;border:1px solid #35353c;background:#1b1b20;padding:3px}.tabs span{padding:5px 15px;color:#b3b3be}.tabs b{font-weight:500;background:#282e53;border:1px solid #525fae;border-radius:6px;padding:4px 19px}
+main{min-height:calc(100vh - 62px);display:grid;place-items:center;padding:32px 20px;background:radial-gradient(ellipse at 50% 44%,#111323 0%,#09090b 62%)}.shell{width:min(680px,100%);background:linear-gradient(135deg,#191a21,#121215 72%);border:1px solid #33343e;border-radius:16px;box-shadow:0 24px 64px #0005;overflow:hidden}.cap,.bottom{padding:20px 26px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:14px}.bottom{border:0;border-top:1px solid var(--line);padding-block:15px}.cap h1{font-size:23px;margin:0;letter-spacing:-.6px}small,p,.quiet{color:var(--muted)}p{margin:6px 0 14px}button{font:inherit;color:inherit;background:#222228;border:1px solid #414149;border-radius:8px;padding:8px 15px;cursor:pointer}button:focus-visible{outline:2px solid var(--light)}.primary{background:#3548ed;border-color:#5869ff;font-weight:600}.drop{margin:22px;padding:30px 18px;text-align:center;border:1px dashed #505570;border-radius:11px;background:radial-gradient(ellipse at top,#20243b55,transparent 70%)}.drag{background:#292e4c}.drop img{width:68px;height:68px}.drop h2{margin:12px 0 0;font-size:20px}.drop button{margin-top:5px}.meterbody{display:grid;grid-template-columns:200px 1fr;align-items:center;padding:28px 26px;gap:22px}.ring{position:relative;width:176px;height:176px;display:grid;place-items:center;text-align:center}.ring svg{position:absolute;inset:0;transform:rotate(-90deg)}circle{fill:none;stroke-width:7}.track{stroke:#2a2b33}.fill{stroke:#6979ff;stroke-linecap:round;transition:stroke-dashoffset .42s ease-out}.num{font-size:38px;line-height:1.15;font-weight:670;font-variant-numeric:tabular-nums}.ring small{font-size:12px}.steps{display:grid;gap:6px}.step{display:flex;gap:12px;padding:8px 13px;border:1px solid transparent;border-radius:8px;align-items:center;color:#92929e}.step i{font-style:normal;font-size:16px}.active{background:#202337;border-color:#3e456d;color:#f1f1f6}.active i{color:#a1adff}.done i{color:#94d5ad}.detail{display:block;font-size:12px;color:#b9bfdc}.lobby{padding:22px 26px}.invite{display:flex;gap:10px;align-items:center}.invite code{background:#202026;padding:10px;border-radius:8px;flex:1}.seats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.seat{border:1px dashed #393940;border-radius:7px;padding:12px;color:#a0a0ab;text-align:center}.fadeOut{animation:out .19s ease-in both}.fadeIn{animation:enter .32s ease-out both}@keyframes out{to{opacity:0;transform:translateY(-5px)}}@keyframes enter{from{opacity:0;transform:translateY(7px)}}@media(max-width:600px){.brand strong{display:none}.meterbody{grid-template-columns:1fr;justify-items:center}.steps{width:100%}.seats{grid-template-columns:1fr 1fr}.invite{flex-wrap:wrap}}@media(prefers-reduced-motion:reduce){*,*::before{animation-duration:.001ms!important;transition:none!important}}
+
+main{position:relative;isolation:isolate;overflow:hidden}.ambient{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden;opacity:0;transition:opacity 1.1s ease;background:#080a13}.ambient.live{opacity:1}
+.ambient i{position:absolute;display:block;filter:blur(27px);border-radius:50%;animation:float 24s ease-in-out infinite alternate;transform-origin:50% 50%}
+.ambient i:nth-child(1){width:78%;height:58%;left:-28%;top:-3%;border:clamp(25px,5vw,78px) solid #333fc49c;transform:rotate(-30deg);--turn:-19deg}
+.ambient i:nth-child(2){width:68%;height:48%;right:-25%;bottom:-2%;border:clamp(28px,6vw,84px) solid #4658d98c;transform:rotate(-40deg);--turn:-30deg;animation-duration:31s;animation-delay:-9s}
+.ambient i:nth-child(3){width:40%;height:38%;right:-4%;top:-12%;background:radial-gradient(ellipse,#45468b94,transparent 72%);animation-duration:29s;animation-delay:-11s;--turn:19deg}
+.ambient:after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at center,#0809118c,transparent 74%)}.shell{position:relative}
+@keyframes float{to{transform:translate(5%,6%) rotate(var(--turn)) scale(1.16,.90)}}
+@media(prefers-reduced-motion:reduce){.ambient i{animation:none!important}.ambient{transition:none}}
+
+.host{width:min(840px,100%)}.host[data-layout="1"],.host[data-layout="3"]{width:min(950px,100%)}.host h3{margin:12px 0 10px}.host h3 small{font-weight:400}.host .cap small{display:block;margin-bottom:3px}
+.hostline,.row,.ruleline{display:flex;align-items:center;justify-content:space-between;gap:8px}.hostline{margin-top:18px}.hostline b{color:#dbddeb}.person,.seat{min-height:51px}.person{display:flex;align-items:center;text-align:left;gap:8px;min-width:0;background:#191a20;border-color:#393a44}.person small{display:block;font-size:11px}.avatar{background:#292e52;color:#c1c9ff;border-radius:8px;width:29px;height:29px;display:grid;place-items:center}.dots{margin-left:auto;color:#b9bbc8}.columns{padding:18px 25px;display:grid;grid-template-columns:1fr 1.15fr;gap:24px}.columns aside{padding:0 16px;background:#121216;border-radius:9px}.columns .invite{flex-wrap:wrap}.listseats{display:grid;grid-template-columns:1fr 1fr;gap:7px}.themecard{margin:12px 0;padding:16px;background:radial-gradient(ellipse at right,#29325e,#181922 80%);border:1px solid #373d55;border-radius:9px}.themecard strong{display:block;font-size:24px}.ruleline{padding:7px 0;border-bottom:1px solid #33333a}.columns aside>button{margin:12px 0}.tabline{justify-content:flex-start;margin:0;border-bottom:1px solid #33333b;padding-bottom:12px}.selected{background:#272c50;border-color:#5866aa}.stagecol{grid-template-columns:1fr 1.2fr}.stagecol .themecard{padding:30px 20px}.stagecol .themecard strong{font-size:36px}.stagecol .seats{grid-template-columns:1fr 1fr}.stagecol .seats+button{margin-top:12px}.row{justify-content:flex-end;flex-wrap:wrap}.danger{background:#662e3e}dialog{background:#19191e;color:#f1f1f6;border:1px solid #41414a;border-radius:13px;padding:23px;width:min(480px,94vw)}dialog::backdrop{background:#050509bb;backdrop-filter:blur(4px)}dialog h2{margin:0 0 14px}.inputs{display:grid;grid-template-columns:1fr 1fr;gap:8px}dialog label{display:block;margin:8px 0;color:#c5c5d0}dialog input:not([type=checkbox]){display:block;width:100%;border:1px solid #414149;border-radius:6px;padding:8px;background:#202026;color:white;font:inherit}.host button:disabled{opacity:.45}.board>div{display:grid;grid-template-columns:1.4fr repeat(5,1fr);gap:5px;margin:6px}.board span{background:#202332;border-radius:6px;text-align:center;padding:8px}.invite code{overflow-wrap:anywhere}
+@media(max-width:720px){.columns{grid-template-columns:1fr}.seats{grid-template-columns:1fr 1fr}.hostline,.cap,.bottom{flex-wrap:wrap}}
+ .host[data-layout="4"]{width:min(950px,100%)}.merged{padding:18px 26px}.feature{display:grid;grid-template-columns:.85fr 1.5fr;gap:20px;align-items:stretch}.feature .themecard{display:flex;flex-direction:column;justify-content:center;padding:22px;margin:0;background:radial-gradient(ellipse at 0% 0%,#313766,#14151d 85%)}.feature .themecard strong{font-size:32px}.merged .invite{flex-wrap:nowrap}.merged .invite code{white-space:nowrap;overflow:auto}.summary{display:flex;align-items:center;flex-wrap:nowrap;overflow-x:auto;gap:15px;margin-top:11px;color:#aaabb6;font-size:13px}.summary span{white-space:nowrap}.summary b{color:#dddde5}.footactions{display:flex;align-items:center;gap:8px}.gear{width:42px;height:42px;display:grid;place-items:center;padding:0;font-size:19px}.editname{border:0;background:transparent;color:#adb6fb;padding:0 4px}.host .feature h3{margin-top:0}.feature .person{padding:6px}.feature .avatar{display:none}dialog select{display:block;width:100%;padding:9px;background:#202026;border:1px solid #414149;color:white;border-radius:7px;font:inherit}dialog form>.row{margin-top:18px}@media(max-width:700px){.feature{grid-template-columns:1fr}.feature .themecard{padding:14px}.merged{padding:15px}.merged .invite code{min-width:0}.merged .invite button{padding-inline:8px}}
+
+.hostgrid{padding:18px 25px;display:grid;grid-template-columns:minmax(0,.96fr) minmax(0,1.04fr);gap:24px}.hostgrid aside{min-width:0;background:#101014;border-radius:10px;padding:14px 16px}.hostgrid .themecard{margin:0;padding:20px;min-height:110px;display:flex;justify-content:center;flex-direction:column}.hostgrid .themecard strong{font-size:32px}.hostgrid .invite{flex-wrap:nowrap;gap:6px}.hostgrid .invite code{white-space:nowrap;min-width:0;overflow-x:auto;font-size:13px;padding:9px 7px}.hostgrid .invite button{font-size:13px;padding:8px}.hostgrid .seats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.hostgrid .seat,.hostgrid .person{min-height:57px}.rulesrows{margin-top:13px}.rulesrows>div{display:flex;justify-content:space-between;align-items:center;gap:8px;white-space:nowrap;padding:6px 0;border-top:1px solid #292930;font-size:13px}.rulesrows small{font-size:13px}.hostgrid section h3{margin:8px 0 14px}
+#hostDialog{padding:24px;border:1px solid #393940;border-radius:14px;background:#17171b;box-shadow:0 20px 65px #0008}#hostDialog h2{font-size:22px;line-height:1.25;letter-spacing:-.5px;margin:0 0 18px}#hostDialog form label{font-size:13px;color:#cccbd4}#hostDialog input:not([type=checkbox]),#hostDialog select{height:39px;background:#202024;border-color:#393940;border-radius:7px;margin-top:5px;font:inherit;color:#f3f3f5}#hostDialog :focus-visible{outline:2px solid #7583ff;outline-offset:1px}#hostDialog .row{border-top:1px solid #303037;margin-top:18px;padding-top:15px;gap:8px}#hostDialog button{font-size:14px;height:38px;padding:0 13px;border-radius:7px}#hostDialog .grouped{grid-template-columns:repeat(6,minmax(0,1fr));gap:5px 10px}#hostDialog .grouped label{grid-column:span 2}#hostDialog .grouped label:nth-child(n+4){grid-column:span 3}#hostDialog .settingflag{display:flex;align-items:center;gap:7px;padding:5px 0}#hostDialog input[type=checkbox]{accent-color:#3548ed;width:16px;height:16px}.editname{font-size:15px}
+@media(max-width:740px){.hostgrid{grid-template-columns:1fr;padding:14px}.hostgrid .invite code{font-size:12px}}
+#hostDialog:has(.ruleform){width:min(560px,94vw);max-height:94vh;overflow:auto}#hostDialog:has(.rulecols){width:min(780px,94vw)}#hostDialog .rulegroup{padding:12px 0;border-top:1px solid #323238}.rulegroup h3{font-size:15px;margin:0 0 7px;color:#f2f2f6}.timergrid,.eventgrid,.rulecols{display:grid;gap:12px}.timergrid{grid-template-columns:repeat(3,minmax(0,1fr))}.eventgrid,.rulecols{grid-template-columns:repeat(2,minmax(0,1fr))}#hostDialog .rulegroup label{margin:0}.numfield{display:block;position:relative}.numfield i{position:absolute;right:26px;top:9px;color:#a1a2af;font-style:normal;pointer-events:none}#hostDialog .togrow{display:flex;align-items:center;justify-content:space-between;min-height:30px;color:#dedee6}#hostDialog .togrow input[type=checkbox]{appearance:none;width:32px;height:18px;border-radius:12px;background:#41414a;cursor:pointer}.togrow input:before{content:"";display:block;background:#eee;width:12px;height:12px;border-radius:50%;margin:3px}.togrow input:checked{background:#4354ef}.togrow input:checked:before{transform:translateX(14px)}#hostDialog .rulecols .rulegroup{border:1px solid #333339;border-radius:9px;background:#141417;padding:13px;margin-bottom:10px}.rulecols{gap:14px}.settingtabs{display:flex;gap:3px;background:#202024;padding:3px;width:fit-content;border-radius:8px;margin-bottom:15px}#hostDialog .settingtabs button{border:0;background:transparent;height:32px}.settingtabs button[aria-pressed=true]{background:#292f55!important;box-shadow:inset 0 0 0 1px #535fac}.ruleform [hidden]{display:none!important}#hostDialog .ruleform>.row{margin-top:6px}@media(max-width:660px){.rulecols{grid-template-columns:1fr}}
+
+.packNotice{position:fixed;right:22px;bottom:22px;width:min(365px,calc(100vw - 36px));box-sizing:border-box;z-index:4;display:grid;grid-template-columns:28px 1fr 24px;gap:12px;align-items:start;padding:16px;background:#202025;border:1px solid #54505a;border-left:3px solid #ceab70;border-radius:10px;box-shadow:0 12px 34px #0006}
+.packNotice p{margin:4px 0 0;font-size:14px;line-height:1.45}.noticeMark{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;color:#f2cd96;background:#383024;font-weight:700}.packNotice button{padding:0;border:0;background:none;color:#c5c3ce;font-size:20px;line-height:24px}.failedFile{padding:12px 14px;background:#202026;border:1px solid #373740;border-radius:8px;overflow-wrap:anywhere}.failedFile small{display:block;color:#f3b5ae;margin-top:4px}#hostDialog:has(.failedFile){width:min(445px,92vw)}#hostDialog:has(.failedFile) p{line-height:1.45}
+</style>
+<header><div class="brand"><img src="icon-packs.png" alt=""><strong>Своя игра</strong></div><div class="tabs"><b>Игра</b><span>Конструктор</span></div></header><main><div class="ambient" aria-hidden="true"><i></i><i></i><i></i></div><section class="shell" id="screen"></section></main><dialog id="hostDialog"></dialog><input type="file" id="file" accept=".zip,application/zip" hidden>
+<link rel="stylesheet" href="host-preflight.css"><script src="host-pack-check.js"></script><script>
+const screenEl=document.querySelector('#screen'),file=document.querySelector('#file'),params=new URLSearchParams(location.search)
+const themes=['Кино','Города','Животные','Цвета','Музыка','История','Космос','Спорт','Наука','Природа','Искусство','Слово']
+const labels=['Загрузка архива','Проверка тем и вопросов','Формирование пака','Подготовка лобби']
+let timer,version=0,filename='Вечер викторин.zip',size=20
+const safe=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+function stop(){clearTimeout(timer);version++;file.value='';screenEl.className='shell';waiting()}
+function waiting(error=''){document.querySelector('.ambient').classList.toggle('live',false);screenEl.innerHTML='<div class="cap"><h1>Игровой пак</h1></div><div id="drop" class="drop"><img src="icon-packs.png" alt=""><h2>Загрузите пак для игры</h2><p>Перетащите ZIP из конструктора или выберите его на устройстве.</p><button class="primary" onclick="file.click()">Выбрать архив…</button>'+(error?'<p role="alert">'+error+'</p>':'')+'</div>'
+ const drop=document.querySelector('#drop');drop.ondragover=e=>{e.preventDefault();drop.classList.add('drag')};drop.ondragleave=()=>drop.classList.remove('drag');drop.ondrop=e=>{e.preventDefault();select(e.dataTransfer.files[0])}}
+function importFailure(kind){
+ stop()
+ if(kind==='incomplete'){
+  document.querySelector('#packNotice')?.remove()
+  document.body.insertAdjacentHTML('beforeend','<aside class="packNotice" id="packNotice" role="alert"><span class="noticeMark" aria-hidden="true">!</span><div><strong>Не все данные пака заполнены</strong><p>Откройте пак в конструкторе и заполните пропущенные карточки.</p></div><button aria-label="Закрыть уведомление" onclick="this.parentElement.remove()">×</button></aside>')
+ }else{
+  openBox('Ошибка импорта','<p>Не удалось прочитать ZIP-архив. Выберите другую копию или экспортируйте пак заново.</p><div class="failedFile"><b>'+safe(filename)+'</b><small>Ошибка чтения ZIP</small></div><div class="row"><button onclick="shut()">Закрыть</button><button class="primary" onclick="shut();file.click()">Выбрать другой архив…</button></div>')
+ }
+}
+function select(f){if(!f)return;document.querySelector('#packNotice')?.remove();if(!/\.zip$/i.test(f.name)){waiting('Выберите файл с расширением .zip');return}resetCheck();filename=f.name;size=f.size/1048576;start()}
+file.onchange=()=>select(file.files[0])
+const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches
+function swap(fn,run,next){screenEl.className='shell fadeOut';timer=setTimeout(()=>{if(run!==version)return;fn();screenEl.classList.remove('fadeOut');screenEl.classList.add('fadeIn');next?.()},reduced()?0:190)}
+function meter(){document.querySelector('.ambient').classList.toggle('live',true);screenEl.innerHTML='<div class="cap"><h1>Готовим игру</h1><small>'+safe(filename)+'</small></div><div class="meterbody"><div class="ring" role="progressbar" aria-label="Подготовка игры" aria-valuemin="0" aria-valuemax="100"><svg width="176" height="176" viewBox="0 0 176 176"><circle class="track" cx="88" cy="88" r="78"/><circle class="fill" cx="88" cy="88" r="78" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg><div><div class="num"></div><small id="unit"></small></div></div><div class="steps" aria-live="polite"></div></div><div class="bottom"><small>Демонстрация подготовки</small><button onclick="stop()">Отменить</button></div>'}
+const mb=n=>n.toLocaleString('ru',{maximumFractionDigits:1})
+function paint(p){let stage=p<25?0:p<85?1:p<95?2:3;let checked=Math.max(0,Math.min(12,Math.floor((p-25)/5)))
+ const unit=stage===0?mb(size*p/25)+' / '+mb(size)+' МиБ':stage===1?checked+' из 12 тем':stage===2?'Сборка структуры':p===100?'Комната готова':'Открытие комнаты'
+ document.querySelector('.fill').style.strokeDashoffset=100-p;document.querySelector('.num').textContent=p+'%';document.querySelector('#unit').textContent=unit;document.querySelector('.ring').setAttribute('aria-valuenow',p)
+ const detail=stage===1?'Проверяем тему «'+themes[checked]+'»':stage===2?'Связываем вопросы и вложения':stage===3?(p===100?'Готово':'Готовим места для игроков'):'Принимаем ZIP'
+ document.querySelector('.steps').innerHTML=labels.map((l,i)=>'<div class="step '+(i<stage||p===100?'done':i===stage?'active':'')+'"><i>'+(i<stage||p===100?'✓':i===stage?'●':'○')+'</i><div>'+l+(i===stage?'<small class="detail">'+detail+'</small>':'')+'</div></div>').join('')}
+const layout=Math.max(0,Math.min(4,Number(params.get('layout')??4)))
+const roster=['Анна','Илья','Маша',null,null,null,null,null]
+const rules={host:'Алексей',read:8,buzz:10,answer:10,cats:0,auctions:0,auto:false,penalty:true}
+let first=0,mode='lobby',roomTab='Игроки',themeIdx=0,cycle
+let randomFirst=true
+const rotation=themes.map((_,i)=>i)
+for(let i=rotation.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[rotation[i],rotation[j]]=[rotation[j],rotation[i]]}
+let cursor=0;themeIdx=rotation[0]
+const count=()=>roster.filter(Boolean).length
+const title=()=>safe(filename.replace(/\.zip$/i,''))
+const act=(name,fn,cls='')=>'<button class="'+cls+'" onclick="'+fn+'">'+name+'</button>'
+const packButton=()=>act('↑　Загрузить пак','file.click()')
+const settingsButton=()=>act('Настройки лобби','settingsBox()')
+const beginButton=()=>'<button class="primary" '+(count()?'':'disabled')+' onclick="begin()">Начать игру →</button>'
+function seats(list=false){return '<div class="'+(list?'listseats':'seats')+'">'+roster.map((name,i)=>name?'<button class="person" onclick="playerBox('+i+')"><span class="avatar">'+safe(name[0])+'</span><span><b>'+safe(name)+'</b><small>'+(!randomFirst&&i===first?'Первый ход':'В игре')+'</small></span><span class="dots">···</span></button>':'<div class="seat">Место '+(i+1)+'</div>').join('')+'</div>'}
+function invite(){return '<h3>Приглашение в игру</h3><div class="invite"><code>http://192.168.1.20:8080/join/ABCD</code>'+act('Копировать','copyInvite(this)')+'</div>'}
+async function copyInvite(b){try{await navigator.clipboard.writeText(document.querySelector('.invite code').textContent);b.textContent='Скопировано'}catch{getSelection().selectAllChildren(document.querySelector('.invite code'))}}
+function themeCard(){return '<div class="themecard"><small>Из тем пака</small><strong data-theme>'+themes[themeIdx]+'</strong></div>'}
+function ruleSummary(){return '<div class="ruleline"><small>Чтение / сигнал / ответ</small><b>'+rules.read+' / '+rules.buzz+' / '+rules.answer+' с</b></div><div class="ruleline"><small>Коты / аукционы</small><b>'+rules.cats+' / '+rules.auctions+'</b></div>'}
+function lobby(){
+ mode='lobby';clearInterval(cycle);document.querySelector('.ambient').classList.add('live')
+ screenEl.classList.add('host');screenEl.dataset.layout=layout
+ const head='<div class="cap"><div><small>Лобби　/　Ведущий · '+safe(rules.host)+' <button class="editname" title="Изменить имя ведущего" aria-label="Изменить имя ведущего" onclick="nameBox()">✎</button></small><h1>'+title()+'</h1></div>'+packButton()+'</div>'
+ const foot='<div class="bottom"><small>'+(count()?(randomFirst?'Первый ход · жеребьёвка при старте':'Первым выбирает · '+safe(roster[first])):'Ожидаем игроков')+'</small><div class="footactions">'+(layout===4?'<button class="gear" title="Настройки лобби" aria-label="Настройки лобби" onclick="settingsBox()">⚙</button>':'')+beginButton()+'</div>'+'</div>'
+ const players='<h3>Игроки　<small>'+count()+' / 8</small></h3>'
+ let body
+ if(layout===0)body='<div class="lobby">'+invite()+players+seats()+'<div class="hostline"><span class="quiet">Тема · <b data-theme>'+themes[themeIdx]+'</b></span>'+settingsButton()+'</div></div>'
+ if(layout===1)body='<div class="columns"><div>'+players+seats(true)+'</div><aside>'+invite()+themeCard()+ruleSummary()+settingsButton()+'</aside></div>'
+ if(layout===2)body='<div class="lobby"><div class="hostline tabline">'+['Игроки','Приглашение','Правила'].map(n=>act(n,`tab('${n}')`,n===roomTab?'selected':'')).join('')+'</div>'+(roomTab==='Игроки'?players+seats():roomTab==='Приглашение'?invite():ruleSummary())+'<div class="hostline"><small>Тема · <b data-theme>'+themes[themeIdx]+'</b></small>'+settingsButton()+'</div></div>'
+ if(layout===3)body='<div class="columns stagecol"><aside>'+themeCard()+invite()+'</aside><div>'+players+seats()+settingsButton()+'</div></div>'
+ if(layout===4){
+ const rows=[['Чтение / сигнал / ответ',[rules.read,rules.buzz,rules.answer].join(' / ')+' с'],['Коты / аукционы',rules.cats+' / '+rules.auctions],['Медиа / штраф',(rules.auto?'Авто':'Вручную')+' / '+(rules.penalty?'Вкл.':'Выкл.')]]
+ body='<div class="hostgrid"><aside>'+themeCard()+invite()+'<div class="rulesrows">'+rows.map(([n,v])=>'<div><small>'+n+'</small><b>'+v+'</b></div>').join('')+'</div></aside><section>'+players+seats()+'</section></div>'
+
+ }
+ screenEl.innerHTML=head+body+foot
+ cycle=setInterval(()=>{if(mode!=='lobby'||!screenEl.querySelector('[data-theme]'))return;cursor=(cursor+1)%rotation.length;themeIdx=rotation[cursor];screenEl.querySelector('[data-theme]').textContent=themes[themeIdx]},2000)
+}
+function tab(n){roomTab=n;lobby()}
+function openBox(t,body){const d=document.querySelector('#hostDialog');d.innerHTML='<h2>'+t+'</h2>'+body;if(!d.open)d.showModal()}
+function shut(){document.querySelector('#hostDialog').close()}
+function playerBox(i){openBox(safe(roster[i]),'<p>Место '+(i+1)+(!randomFirst&&i===first?' · Первый ход':'')+'</p><div class="row">'+act('Удалить из лобби','confirmKick('+i+')','danger')+act('Закрыть','shut()')+act('Дать первый ход','assign('+i+')','primary')+'</div>')}
+function assign(i){randomFirst=false;first=i;shut();lobby()}
+function confirmKick(i){
+ const n=safe(roster[i]),seat='Место '+(i+1), count=roster.filter(Boolean).length
+ const footer='<div class="row">'+act('Отмена','shut()')+act('Удалить игрока','kick('+i+')','danger')+'</div>'
+ const variant=params.get('removeStyle')
+ let title='Удалить игрока?',body
+ if(variant==='2'){
+  title='Удалить из лобби?'
+  body='<div class="removeIdentity"><span>'+safe(Array.from(roster[i])[0])+'</span><div><b>'+n+'</b><small>'+seat+'</small></div></div><p>Игрок покинет лобби. Он сможет снова войти по приглашению.</p>'
+ }else if(variant==='3'){
+  title='Освободить место '+(i+1)+'?'
+  body='<p>Игрок <b>'+n+'</b> будет отключён от лобби.</p><div class="removeFlow"><div><small>Сейчас</small><b>'+n+'</b></div><i>→</i><div><small>После удаления</small><b>Свободно</b></div></div><small>Останется игроков: '+(count-1)+' из '+roster.length+'</small>'
+ }else{
+  body='<p>Удалить участника из лобби и освободить его место?</p><div class="failedFile"><b>'+n+'</b><small>'+seat+' · В лобби</small></div>'
+ }
+ openBox(title,'<div class="removeBody">'+body+'</div>'+footer)
+
+}
+function kick(i){roster[i]=null;if(first===i)first=roster.findIndex(Boolean);shut();lobby()}
+function nameBox(){
+ openBox('Имя ведущего','<form onsubmit="saveName(event)"><label>Имя в лобби<input autofocus name="host" required maxlength="24" value="'+safe(rules.host)+'"></label><small>Игроки увидят это имя в комнате.</small><div class="row"><button type="button" onclick="shut()">Отмена</button><button class="primary">Сохранить имя</button></div></form>')
+}
+function saveName(e){e.preventDefault();const input=e.target.elements.host;const name=input.value.trim();if(!name){input.value='';input.reportValidity();return}rules.host=name;shut();lobby()}
+function settingsBox(){
+ const variant=Number(params.get('settingsStyle'))||2
+ const firstField='<label>Кто выбирает первый вопрос<select name="first"><option value="random" '+(randomFirst?'selected':'')+'>Жеребьёвка при старте</option>'+roster.map((n,i)=>n?'<option value="'+i+'" '+(!randomFirst&&first===i?'selected':'')+'>'+safe(n)+'</option>':'').join('')+'</select></label>'
+ const number=(k,text,max,unit='')=>'<label>'+text+'<span class="numfield"><input type="number" name="'+k+'" required min="'+(unit?1:0)+'" max="'+max+'" value="'+rules[k]+'">'+(unit?'<i>'+unit+'</i>':'')+'</span></label>'
+ const timers='<div class="timergrid">'+number('read','Чтение',120,'с')+number('buzz','Приём сигнала',120,'с')+number('answer','Устный ответ',120,'с')+'</div>'
+ const events='<div class="eventgrid">'+number('cats','Кот в мешке',60)+number('auctions','Аукцион',60)+'</div>'
+ const toggle=(k,text)=>'<label class="togrow"><span>'+text+'</span><input type="checkbox" name="'+k+'" '+(rules[k]?'checked':'')+'></label>'
+ const options=toggle('auto','Автостарт аудио и видео')+toggle('penalty','Штраф за неверный ответ')
+ const group=(id,title,body)=>'<section class="rulegroup" id="'+id+'"><h3>'+title+'</h3>'+body+'</section>'
+ const play=group('firstgroup','Первый ход',firstField),time=group('timegroup','Таймеры',timers),event=group('eventgroup','События на всю игру',events),opts=group('optionsgroup','Правила ответа',options)
+ const groups=variant===2?'<div class="rulecols"><div>'+play+opts+'</div><div>'+time+event+'</div></div>':variant===3?'<div class="settingtabs"><button type="button" onclick="switchSettings(0)">Ход игры</button><button type="button" onclick="switchSettings(1)">Таймеры и события</button></div><div data-pane="0">'+play+opts+'</div><div data-pane="1">'+time+event+'</div>':play+time+event+opts
+ openBox('Настройки лобби','<form class="ruleform v'+variant+'" onsubmit="applyRules(event)">'+groups+'<section id="packCheck" aria-live="polite"></section><small id="ruleError" role="alert"></small><div class="row"><button type="button" onclick="shut()">Отмена</button><button class="primary">Сохранить</button></div></form>')
+ paintCheck()
+ if(variant===3){switchSettings(params.get('pane')==='1'?1:0);document.querySelector('.ruleform').addEventListener('invalid',e=>{const pane=e.target.closest('[data-pane]');if(pane)switchSettings(Number(pane.dataset.pane))},true)}
+}
+function switchSettings(i){document.querySelectorAll('[data-pane]').forEach((e,j)=>e.hidden=i!==j);document.querySelectorAll('.settingtabs button').forEach((e,j)=>e.setAttribute('aria-pressed',String(i===j)))}
+function applyRules(e){e.preventDefault();const f=new FormData(e.target);if(Number(f.get('cats'))+Number(f.get('auctions'))>60){if(document.querySelector('[data-pane]'))switchSettings(1);document.querySelector('#ruleError').textContent='Всего доступно 60 ячеек.';return}
+ for(const k of ['read','buzz','answer','cats','auctions'])rules[k]=Number(f.get(k));randomFirst=f.get('first')==='random';if(!randomFirst)first=Number(f.get('first'));Object.assign(rules,{auto:f.has('auto'),penalty:f.has('penalty')});shut();lobby()}
+function begin(){
+ if(checkState==="busy"||checkState==="failed"){settingsBox();return}
+ if(!count())return
+ const ids=roster.flatMap((name,i)=>name?[i]:[])
+ if(randomFirst)first=ids[Math.floor(Math.random()*ids.length)]
+ const query=new URLSearchParams({...rules,pack:filename.replace(/\.zip$/i,''),first:Math.max(0,ids.indexOf(first)),v:params.get('boardStyle')||2})
+ ids.forEach(i=>query.append('players',roster[i]))
+ location.href='host-board.html?'+query
+}
+function start(){clearInterval(cycle);screenEl.classList.remove('host');clearTimeout(timer);const run=++version;let i=0;const ticks=[0,5,10,16,22,25,30,35,40,45,50,55,60,65,70,75,80,85,90,95,98,100];function advance(){if(run!==version)return;paint(ticks[i++]);timer=setTimeout(i<ticks.length?advance:()=>swap(lobby,run),i<6?230:440)}swap(meter,run,advance)}
+waiting();if(['incomplete','invalid'].includes(params.get('error')))importFailure(params.get('error'));if(params.has('play'))start();if(params.has('progress')){meter();paint(65)}if(params.has('lobby')){lobby();if(params.get('dialog')==='settings')settingsBox();if(params.get('dialog')==='name')nameBox();if(params.get('dialog')==='remove')confirmKick(1)}
+if(params.has('check') && document.querySelector('#packCheck'))checkPack()
+</script></html>

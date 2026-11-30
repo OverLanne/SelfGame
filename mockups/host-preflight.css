@@ -1,0 +1,10 @@
+#packCheck,.signalList{background:#171820;border:1px solid #343642;border-radius:10px;padding:14px 16px;margin-top:12px}
+.checkline,.signalHead,.signalRow{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#packCheck h3,.signalList h3{margin:0 0 3px;font-size:16px}
+#packCheck small,.signalList small{color:#b6b7c7}
+.checkmeter{height:4px;border-radius:4px;background:#30313e;margin-top:12px;overflow:hidden}
+.checkmeter i{display:block;background:#6873ff;height:100%;transition:width .2s}
+.checkfail,.checkok{display:grid;gap:3px;margin-top:10px}
+.checkfail b{color:#ffada8}.checkfail span{font-size:13px;color:#d1c2c2}#packCheck .checkok{color:#9bd8b4}
+.signalRow{padding:6px 0;border-top:1px solid #343542;font-size:14px}.signalHead{margin-bottom:7px}
+.signalRow small{min-width:20px}.signalRow b{flex:1}.signalRow span{font-variant-numeric:tabular-nums;color:#c2c7ff}.signalList>small{display:block;margin-top:6px}

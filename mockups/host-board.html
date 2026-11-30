@@ -1,0 +1,232 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Своя игра · Поле ведущего</title><style>
+:root{color-scheme:dark;--accent:#485bed;--line:#34343e;--muted:#aaaab8}*{box-sizing:border-box}body{margin:0;background:#09090c;color:#f5f4fa;font:15px/1.4 system-ui}header{display:flex;align-items:center;justify-content:space-between;padding:12px 4%;background:#111115;border-bottom:1px solid var(--line)}.brand,.headtools,.actions,.line{display:flex;align-items:center;gap:9px}.brand img{width:29px}.brand b{font-size:18px}button,select,input{font:inherit;color:inherit;background:#202026;border:1px solid #393942;border-radius:8px;padding:8px 12px}button{cursor:pointer}button:disabled{opacity:.4;cursor:default}button:focus-visible{outline:2px solid #95a1ff}.primary{background:#3548ed;border-color:#6170ff}.negative{color:#ffb2bd}.muted,small{color:var(--muted)}h1,h2,h3,p{margin:0}h1{letter-spacing:-.04em;font-size:32px}h2{font-size:17px}.wrap{width:min(1250px,100%);margin:auto;padding:22px 3%}.bar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}.panel{border:1px solid var(--line);background:#141418;border-radius:12px;padding:15px}.layout{display:grid;gap:13px;align-items:start}.v1 .layout{grid-template-columns:minmax(0,1fr) 252px}.v2 .layout{grid-template-columns:228px minmax(0,1fr)}.v2 .people{grid-column:1;grid-row:1}.v2 .surface{grid-column:2;grid-row:1}.v3 .layout{grid-template-columns:1fr}.v3 .peopleList{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}.v3 .person{display:grid;gap:4px;text-align:left}.peopleList{display:grid;gap:4px;margin-top:10px}.person{width:100%;display:flex;align-items:center;justify-content:space-between;background:#1a1a20;font-size:14px;padding:6px 9px;border:1px solid transparent}.person.chosen{border-color:#5564a7;background:#222642}.person b{font-variant-numeric:tabular-nums}.grid{display:grid;grid-template-columns:1.4fr repeat(5,1fr);gap:6px}.grid>*{min-width:0}.theme{display:flex;align-items:center;font-weight:600;padding:8px 4px}.price{background:linear-gradient(155deg,#23263b,#191a23);color:#c4ccff;border-color:#3c4057;font-size:19px;font-weight:650;min-height:51px}.used{background:#151519}.surface .line{justify-content:space-between;margin-bottom:12px}.bottom{margin-top:12px}.actions{flex-wrap:wrap}.v2 .toolsPanel{grid-column:2}.v1 .toolsPanel{grid-column:1}.v3 .toolsPanel{order:-1}.v3 .price{min-height:45px}.tag{color:#b3bbff}.cover{min-height:calc(100vh - 57px);display:grid;place-items:center;text-align:center;padding:30px;background:radial-gradient(ellipse at 30% 20%,#202447 0,transparent 58%),#0d0d13}.cover>section{width:min(830px,100%);animation:rise .38s ease-out both}.cover h1{font-size:clamp(38px,7vw,78px);line-height:1.07;margin:12px 0 22px}.cover .actions{justify-content:center;margin-top:24px}.summary{display:flex;justify-content:center;gap:9px;flex-wrap:wrap}.summary span,.chips span{border:1px solid var(--line);background:#17171d;border-radius:8px;padding:7px 12px}.chips{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;margin-top:12px}.cover .introthemes{display:flex;justify-content:center;flex-wrap:wrap;gap:12px}.introthemes b{font-size:26px;padding:12px 16px;border-bottom:2px solid #5869ff;animation:rise .35s both;animation-delay:var(--delay)}.v2 .cover{text-align:left;place-items:center start;padding-left:10vw}.v2 .cover .actions,.v2 .summary,.v2 .chips,.v2 .introthemes{justify-content:flex-start}.v3 .cover .introthemes{display:grid;grid-template-columns:1fr 1fr}.v3 .introthemes b{background:#202333;border-radius:9px}.building .price,.building .theme{animation:rise .38s both;animation-delay:var(--delay)}@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}.pauseNotice{background:#282940;color:#d6dcff;border:1px solid #525981;border-radius:8px;padding:9px 13px;margin-bottom:12px}dialog{width:min(490px,94vw);background:#18181d;color:#f3f3f5;border:1px solid #404049;border-radius:13px;padding:22px}dialog::backdrop{background:#040409bd;backdrop-filter:blur(4px)}dialog label{display:block;color:#bebec9;font-size:13px;margin:12px 0}dialog input,dialog select{display:block;width:100%;margin-top:4px}dialog .actions{justify-content:flex-end;margin-top:17px}.history{max-height:240px;overflow:auto}.question h2{font-size:23px;margin:16px 0}.question .actions{margin:14px 0}.scoremode{display:flex;gap:6px}.scoremode label{margin:0}.scoremode input{display:inline;width:auto}.clock{font-variant-numeric:tabular-nums;color:#c8cfff}.v2 .building .price{animation-name:slide}@keyframes slide{from{opacity:0;transform:translateX(-10px)}}.v3 .building .price{animation-name:scale}@keyframes scale{from{opacity:0;transform:scale(.93)}}@media(max-width:800px){.layout,.v1 .layout,.v2 .layout{display:flex;flex-direction:column}.layout>*{width:100%}.v3 .peopleList{grid-template-columns:repeat(4,1fr)}.peopleList{grid-template-columns:repeat(2,1fr)}.grid{gap:3px}.price{font-size:15px;padding:5px}.bar{flex-wrap:wrap}}@media(prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
+
+.pauseBtn{margin-left:auto;border-color:#505674;background:#282b3c}
+.questionCard{--fill:100%;margin-top:8px}.questionBody{padding:22px 4px}.questionBody h3{font-size:clamp(24px,2.6vw,38px);line-height:1.2;letter-spacing:-.035em;max-width:24ch;margin:14px 0}.qmeta{color:#bdc5ff;font-size:14px;font-weight:600}.timebox{background:#1c1d28;border:1px solid #36394f;border-radius:10px;padding:14px 18px}.timebox small{display:block}.digits{font-size:35px;line-height:1.15;letter-spacing:-.04em;font-weight:650;font-variant-numeric:tabular-nums}.track{height:5px;background:#323449;border-radius:8px;margin-top:12px;overflow:hidden}.track:after{content:'';display:block;width:var(--fill);height:100%;background:#6274ff}.qmain{display:grid;align-items:stretch;gap:12px}.q1 .timebox{display:grid;grid-template-columns:1fr auto;align-items:center}.q1 .track{grid-column:1/-1}.q2 .qmain{grid-template-columns:minmax(0,1fr) 170px}.q2 .timebox{display:grid;place-content:center;justify-items:center;gap:10px}.q2 .digits{width:94px;height:94px;border-radius:50%;display:grid;place-items:center;background:radial-gradient(circle,#1c1d28 62%,transparent 64%),conic-gradient(#7280ff var(--fill),#343548 0);font-size:28px}.q2 .track{display:none}.q3 .qmain{display:flex;flex-direction:column-reverse}.q3 .timebox{background:transparent;border:0;padding:0}.q3 .digits{float:right;font-size:23px}.q3 .timebox small{display:inline-block;line-height:28px}.q3 .track{clear:both;height:7px}.q3 .questionBody{text-align:center;padding:28px 8px;background:#191a23;border-radius:9px}.q3 .questionBody h3{margin:13px auto}.qfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:18px;padding-top:14px}.qfoot strong{color:#bec6f9}.qbuttons{margin-top:12px}.v2 .cover:has(.summary){text-align:center;place-items:center;padding:30px}.v2 .cover:has(.summary) :is(.actions,.summary,.chips){justify-content:center}@media(max-width:600px){.q2 .qmain{grid-template-columns:minmax(0,1fr) 100px}.q2 .timebox{padding:6px}.q2 .digits{width:72px;height:72px;font-size:23px}}
+.eye{width:38px;height:38px;display:grid;place-items:center;padding:8px}.eye svg{width:20px}.modes{display:flex;margin:17px 0 12px;padding:3px;border:1px solid var(--line);border-radius:9px;background:#111115}.modes label{flex:1;margin:0;text-align:center;position:relative;cursor:pointer}.modes input{position:absolute;opacity:0;width:1px}.modes span{display:block;padding:7px;border-radius:6px}.modes input:checked+span{background:#30375f;color:#eef0ff}.modes input:focus-visible+span{outline:2px solid #8c96fe}dialog [hidden]{display:none}.current{margin:16px 0;color:var(--muted)}.current b{color:white}.history{margin-top:13px;max-height:40vh}.history article{padding:11px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px}.history h3{font-size:15px}.history p{color:var(--muted);font-size:14px}.history article>b{color:#bec7ff}.q3 .track{transition:width .15s}.qmain{animation:rise .2s ease-out}
+.answerKey,.speaker,.receipt{display:flex;align-items:center;gap:11px}.answerKey{margin:12px 0}.answerKey strong,.receipt small{display:block}.qfoot .answerKey{margin:0}.ruling{border:1px solid #42486b;border-radius:10px;background:#191b28;padding:14px}.speaker h3{font-size:20px}.avatar{height:38px;width:38px;display:grid;place-items:center;border-radius:9px;background:#30375d;color:#c8cfff;font-weight:650}.balance{margin-left:auto;color:#b9b9c8}.balance b{color:#f3f3fb}.verdictBtns{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:12px}.verdictBtns button{display:flex;align-items:center;justify-content:space-between;font-weight:600;padding:10px 14px}.yes,.receipt.good{background:#192e28;border-color:#375f50;color:#b5edce}.no,.receipt.bad{background:#322329;border-color:#63404d;color:#ffc1cc}.receipt{border:1px solid;border-radius:9px;padding:12px 15px;justify-content:space-between;margin-top:14px}.receipt>div:last-child{text-align:right}.receipt small{color:inherit;opacity:.84}
+.forecastHead{display:flex;align-items:center;justify-content:space-between;gap:8px}.forecastHead h3{font-size:16px}.forecastHead span{color:#bfc3d9}.forecast{border-top:1px solid var(--line);padding:15px 0 0}.forecast .verdictBtns button{display:grid;grid-template-columns:1fr auto;text-align:left;gap:4px}.forecast .verdictBtns strong{grid-column:1;grid-row:2;font-size:24px}.forecast .verdictBtns small{grid-column:2;grid-row:2;align-self:end;color:inherit}.railLayout{display:grid;grid-template-columns:minmax(0,1fr) minmax(165px,29%);gap:12px;margin-top:15px}.judgeRail{background:#1b1d29;border:1px solid #3c4056;border-radius:10px;padding:14px}.judgeRail h3{font-size:26px}.railScore{color:#c1c2d2}.railButtons{margin-top:15px;display:grid;gap:8px}.railButtons button{display:flex;justify-content:space-between;gap:8px}.railLayout .answerKey{margin-bottom:0}@media(max-width:620px){.railLayout{grid-template-columns:1fr}.railButtons{grid-template-columns:1fr 1fr}}
+.mediaHead{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:14px}.mediaHead h3{font-size:clamp(22px,2.25vw,32px);line-height:1.15;letter-spacing:-.03em;margin-top:7px}.mediaHead .timebox{flex:0 0 96px;padding:8px;gap:4px}.mediaHead .timebox small{font-size:10px}.mediaHead .timebox .digits{width:52px;height:52px;font-size:18px}.av,.photoFrame{margin:0;background:#101016;border:1px solid #343544;border-radius:10px;overflow:hidden}.av video,.photoFrame img{width:100%;height:248px;object-fit:contain;display:block;background:#0b0b10}.crop img{object-fit:cover;object-position:50% 65%;transform:scale(1.28)}.avCaption{padding:9px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px}.avCaption span{color:var(--muted)}.soundBars{display:flex;align-items:center;justify-content:center;gap:3px;height:106px;padding:12px 22px;background:linear-gradient(130deg,#1a1d36,#171821)}.soundBars i{width:1%;max-width:7px;border-radius:4px;background:#909bff}.av audio{display:block;width:calc(100% - 20px);margin:8px 10px}.mediaCard .qfoot{margin-top:12px}.mediaCard .receipt{margin-top:12px}
+</style><link rel="stylesheet" href="host-events.css"><link rel="stylesheet" href="host-final.css"><link rel="stylesheet" href="host-results.css"><link rel="stylesheet" href="host-controls.css"><link rel="stylesheet" href="host-preflight.css"><link rel="stylesheet" href="round-announcement.css"></head><body><header><div class="brand"><img src="icon-packs.png" alt=""><b>Своя игра</b></div><span class="muted" id="host"></span></header><main id="app"></main><dialog id="dialog"></dialog><script>
+const params=new URLSearchParams(location.search),v=Math.max(1,Math.min(3,+params.get('v')||2))
+const el=id=>document.getElementById(id),esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const names=params.has('players')?params.getAll('players').slice(0,8):['Анна','Илья','Маша','Павел','Лена','Олег','Даша','Марк']
+const dialog=el('dialog')
+const scores=names.map(()=>0),pack=params.get('pack')||'Вечер викторин',host=params.get('host')||'Алексей'
+const themes=[['Музыка','История','Космос','Спорт'],['Кино','Природа','Города','Слово'],['Наука','Искусство','Книги','Техника']]
+const samples=[['Сколько струн у скрипки?','Четыре'],['В каком году основан Санкт-Петербург?','1703'],['Как называется спутник Земли?','Луна'],['В каком виде спорта играют шайбой?','Хоккей']]
+const read=+params.get('read')||8,buzz=+params.get('buzz')||10,answer=+params.get('answer')||10
+let chooser=Math.min(names.length-1,Math.max(0,+params.get('first')||0)),round=0,phase='confirm',paused=false,cell=-1,seen=new Set(),logs=[],revealed=false,speaker=-1,remaining=0,tickAt=0,attempts=new Set(),introTimer,buildTimer,clockTimer
+document.body.className='v'+v;el('host').textContent='Ведущий · '+host
+function btn(t,fn,cls='',disabled=false){return '<button class="'+cls+'" onclick="'+fn+'" '+(disabled?'disabled':'')+'>'+t+'</button>'}
+function cover(k,h,body,actions){el('app').innerHTML='<div class="cover"><section><span class="tag">'+k+'</span><h1>'+h+'</h1>'+body+'<div class="actions">'+actions+'</div></section></div>'}
+function back(){if(document.referrer.includes('game-import.html'))history.back();else location.href='game-import.html?lobby'}
+function confirmStart(){cover('Сверка перед стартом',esc(pack),'<div class="summary"><span>3 раунда · 60 вопросов</span><span>Коты · '+(+params.get('cats')||0)+'</span><span>Аукционы · '+(+params.get('auctions')||0)+'</span></div><p style="margin:16px 0">Чтение '+read+' с　/　Сигнал '+buzz+' с　/　Ответ '+answer+' с</p><p class="muted">Медиа · '+(params.get('auto')==='true'?'авто':'вручную')+'　 /　Штраф · '+(params.get('penalty')==='false'?'выкл.':'вкл.')+'</p><div class="chips">'+names.map(n=>'<span>'+esc(n)+'</span>').join('')+'</div><p style="margin-top:16px">Первым выбирает <b>'+esc(names[chooser])+'</b></p>',btn('В лобби','back()')+btn('Подтвердить и начать →','announce()','primary'))}
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+function roundScene(label,title,content,action){
+ const number=round+1
+ el('app').innerHTML='<div class="hostRoundScene"><div class="hostRoundStage"><div class="hostRoundBar"><b>'+esc(pack)+'</b><span>Раунд '+number+' из '+themes.length+'</span></div><section class="announcement"><div class="kicker">'+label+'</div><h1>'+title+'</h1>'+content+'</section><div class="hostRoundActions">'+action+'</div></div></div>'
+}
+function announce(){
+ clearTimeout(introTimer);phase='round'
+ roundScene('Начало раунда','Раунд '+(round+1),'<p>'+themes[round].length+' темы · '+(themes[round].length*5)+' вопросов</p><div class="firstTurn">Первым выбирает <b>'+esc(names[chooser])+'</b></div>',btn('К темам →','announceThemes()'))
+ introTimer=setTimeout(announceThemes,2000)
+}
+function announceThemes(){
+ clearTimeout(introTimer);phase='themes'
+ const cards=themes[round].map((name,i)=>'<b style="--i:'+i+'">'+esc(name)+'</b>').join('')
+ roundScene('Раунд '+(round+1)+' · Темы','Темы раунда','<div class="topicCards">'+cards+'</div>',btn('Открыть поле →','build()','primary'))
+ introTimer=setTimeout(build,3000)
+}
+function build(){clearTimeout(introTimer);phase='building';render();buildTimer=setTimeout(()=>{phase='board';render()},reduced?0:800)}
+function nextRound(){roundStartScores=scores.slice();round++;seen.clear();announce()}
+const mediaCards={
+ video:{round:1,cell:7,title:'Какого цвета бутон в начале записи?',solution:'Красный',src:'question-flower.webm',cut:2.5},
+ photo:{round:1,cell:6,title:'Как называется растение на фотографии?',solution:'Эшшольция, или калифорнийский мак'},
+ audio:{round:0,cell:2,title:'Какое трезвучие звучит в начале мелодии?',solution:'До мажор · до, ми, соль',src:'question-motif.wav',cut:1.5}
+}
+function mediaKind(){return Object.keys(mediaCards).find(k=>mediaCards[k].round===round&&mediaCards[k].cell===cell)}
+function mediaCard(){return mediaCards[mediaKind()]}
+function atBoundary(player){
+ if(phase!=='media'||paused)return
+ if(player.ended||player.currentTime>=mediaCard().cut){player.pause();phase='buzzing';setClock(buzz);render()}
+}
+function mediaView(kind,review){
+ const card=mediaCards[kind]
+ if(kind==='photo')return '<figure class="photoFrame '+(review?'whole':'crop')+'"><img src="answer-flower.jpg" alt="Золотистые цветы среди тонких зелёных листьев"></figure>'
+ const type=kind==='video'?'video':'audio'
+ const caption=review?(kind==='video'?'Полная запись':'Мелодия целиком'):'Фрагмент вопроса'
+ const suffix=review?'С начала до конца':'До 0:0'+String(card.cut).replace('.',',')
+ const attrs=' id="mediaPlayer" src="'+card.src+'" controls preload="metadata" onerror="mediaFailure(this)" ontimeupdate="atBoundary(this)" onended="atBoundary(this)" onplay="if(paused)this.pause()"'
+ const player=kind==='video'?'<video playsinline poster="flower-poster.jpg"'+attrs+'></video>':'<div class="soundBars" aria-hidden="true">'+Array.from({length:72},(_,i)=>'<i style="height:'+(14+58*Math.abs(Math.sin(i*.56)*Math.cos(i*.19))+20*Math.sin(i*.11)**2)+'%"></i>').join('')+'</div><audio'+attrs+'></audio>'
+ return '<div class="av '+type+'">'+player+'<div class="avCaption"><b>'+caption+'</b><span>'+suffix+'</span></div></div>'
+}
+function setClock(n){remaining=n*1000;tickAt=performance.now()}
+function sync(){let now=performance.now();if(!paused&&['reading','buzzing','answering','auction'].includes(phase))remaining=Math.max(0,remaining-(now-tickAt));tickAt=now}
+function pause(){sync();paused=!paused;render()}
+function clockTick(){sync();if(!paused&&remaining===0){if(phase==='auction'){confirmEvent()}else if(phase==='reading'){if(exclusive>=0){phase='buzzing';take(exclusive)}else{phase='buzzing';setClock(buzz);render()}}else if(phase==='buzzing'){phase='review';render()}}paintClock()}
+let verdict=null,publicAnswer=false
+function pick(i){if(phase!=='board'||paused||seen.has(i))return;resetRace();cell=i;publicAnswer=false;exclusive=-1;wager=0;verdict=null;phase=mediaCard()?.src?'media':'reading';attempts.clear();speaker=-1;revealed=true;setClock(read);render()}
+function take(i){if(exclusive<0){receiveSignal(i);return}if(phase!=='buzzing'||paused||attempts.has(i))return;speaker=i;verdict=null;phase='answering';setClock(answer);render()}
+function judge(ok){if(phase!=='answering'||paused)return;const n=wager||nominal(),delta=ok?n:params.get('penalty')==='false'?0:-n;scores[speaker]+=delta;verdict={ok,delta,total:scores[speaker],player:names[speaker]};record(ok?'Верный ответ':'Ошибка', names[speaker], signed(delta));attempts.add(speaker);if(ok)chooser=speaker;phase=ok||exclusive>=0||attempts.size===names.length?'review':'buzzing';if(phase==='buzzing'){resetRace();setClock(buzz)}render()}
+function closeCell(){seen.add(cell);cell=-1;revealed=false;if(seen.size===20){roundEnd();return}phase='board';render()}
+function eyeButton(){
+ const label=revealed?'Скрыть ответ':'Показать ответ'
+ return '<button class="eye" onclick="visibility()" title="'+label+'" aria-label="'+label+'" aria-pressed="'+revealed+'"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'+(revealed?'':'<path d="m3 3 18 18"/>')+'</svg></button>'
+}
+function visibility(){revealed=!revealed;render()}
+function modal(t,body){dialog.innerHTML='<h2>'+t+'</h2>'+body;if(!dialog.open)dialog.showModal()}
+function options(i){return names.map((n,j)=>'<option value="'+j+'" '+(i===j?'selected':'')+'>'+esc(n)+'</option>').join('')}
+function signed(n){return n>0?'+'+n:String(n)}
+function record(action,detail,value){logs.unshift({round:round+1,action,detail,value})}
+function adjust(i=chooser){
+ modal('Управление очками','<form onsubmit="changeScore(event)"><div class="modes">'+['Начислить','Снять','Передать'].map((text,j)=>'<label><input type="radio" name="op" value="'+j+'" onchange="scoreMode(this.form)" '+(j===0?'checked':'')+(j===2&&names.length<2?' disabled':'')+'><span>'+text+'</span></label>').join('')+'</div><label><span id="sourceLabel">Игрок</span><select name="player" onchange="scoreMode(this.form)">'+options(i)+'</select></label><label id="destRow" hidden>Получатель<select name="dest">'+options((i+1)%names.length)+'</select></label><label>Количество очков<input name="points" type="number" min="1" max="999999" required value="100"></label><label>Причина<input name="reason" required maxlength="100" placeholder="Например, уточнение результата"></label><div class="actions"><button type="button" onclick="dialog.close()">Отмена</button><button class="primary">Применить</button></div></form>')
+}
+function scoreMode(f){
+ const transfer=f.op.value==='2'
+ el('destRow').hidden=!transfer;el('sourceLabel').textContent=transfer?'Отправитель':'Игрок'
+ for(const option of f.dest.options)option.disabled=option.value===f.player.value
+ if(f.dest.value===f.player.value)f.dest.value=String((+f.player.value+1)%names.length)
+}
+function changeScore(e){
+ e.preventDefault();const f=e.target,i=+f.player.value,j=+f.dest.value,n=+f.points.value,reason=f.reason.value.trim(),op=f.op.value
+ if(!reason){f.reason.value='';f.reason.reportValidity();return}
+ if(op==='2'){if(i===j)return;scores[i]-=n;scores[j]+=n;record('Передача очков',names[i]+' → '+names[j]+' · '+reason,n+' очк.')}
+ else{const delta=op==='1'?-n:n;scores[i]+=delta;record(op==='1'?'Снятие очков':'Начисление очков',names[i]+' · '+reason,signed(delta))}
+ dialog.close();render()
+}
+function turn(){modal('Передать ход','<p class="current">Сейчас выбирает <b>'+esc(names[chooser])+'</b></p><label>Следующий вопрос выбирает<select id="nextChooser">'+options((chooser+1)%names.length)+'</select></label><div class="actions">'+btn('Отмена','dialog.close()')+btn('Передать ход','assignTurn()','primary')+'</div>')}
+function assignTurn(){const next=+el('nextChooser').value;if(next!==chooser)record('Передача хода',names[chooser]+' → '+names[next],'');chooser=next;dialog.close();render()}
+function historyBox(){modal('Журнал игры','<div class="history">'+(logs.length?logs.map(x=>'<article><div><small>Раунд '+x.round+'</small><h3>'+esc(x.action)+'</h3><p>'+esc(x.detail)+'</p></div><b>'+esc(x.value)+'</b></article>').join(''):'<p class="muted">Здесь появятся решения ведущего и изменения счёта.</p>')+'</div><div class="actions">'+btn('Закрыть','dialog.close()')+'</div>')}
+function confirmHost(title,subject,context,description,label,action,tone='primary'){
+ modal(title,'<div class="actionSubject"><b>'+esc(subject)+'</b><small>'+esc(context)+'</small></div><p class="confirmCopy">'+description+'</p><div class="actions">'+btn('Отмена','dialog.close()')+btn(label,action,tone)+'</div>')
+ dialog.setAttribute('aria-label',title)
+}
+function seatBox(i){
+ confirmHost('Возврат места',names[i],'Место '+(i+1)+' · '+scores[i]+' очков','Код восстановления места подтверждён. Игрок запрашивает доступ с другого телефона. Очки и право хода сохранятся. Управление перейдёт на новое устройство.','Передать место','restoreSeat('+i+')')
+}
+function verifySeatByName(){
+ modal('Возврат без кода','<p class="confirmCopy">Имя в запросе: Илья. Сверьте игрока лично и выберите его прежнее место.</p><form onsubmit="event.preventDefault();restoreSeat(Number(this.seat.value))"><label>Подтверждённое место<select name="seat" required><option value="" selected disabled>Выберите место</option>'+names.map((n,i)=>'<option value="'+i+'">'+esc(n)+' · место '+(i+1)+' · '+scores[i]+' очков</option>').join('')+'</select></label><div class="actions">'+btn('Отклонить','dialog.close();return false')+'<button class="primary">Передать место</button></div></form>')
+}
+function restoreSeat(i){record('Возврат места',names[i],'Новое устройство');dialog.close();render()}
+function questionContext(){return themes[round][Math.floor(cell/5)]+' · '+(wager||nominal())+' очков'}
+function skipBox(){
+ confirmHost('Пропустить вопрос?',questionContext(),'Раунд '+(round+1),'Текущая попытка завершится без начисления. Ячейка будет отмечена как сыгранная.','Пропустить вопрос','skipConfirmed()','danger')
+}
+function skipConfirmed(){dialog.close();record('Вопрос пропущен',questionContext(),'');closeCell()}
+function publicBox(){
+ confirmHost('Показать ответ всем?',questionContext(),'Общий экран и устройства игроков','Все участники увидят ответ и вложения. Приём попыток по этому вопросу завершится.','Показать всем','publishAnswer()')
+}
+function publishAnswer(){dialog.close();publicAnswer=true;revealed=true;phase='review';remaining=0;render()}
+function endBox(){
+ confirmHost('Завершить игру досрочно?',pack,'Раунд '+(round+1)+' из 3','Игра завершится с текущим счётом. Все участники увидят итоги с отметкой о досрочном завершении.','Завершить игру','finish()','danger')
+}
+function finish(){clearTimeout(buildTimer);clearTimeout(introTimer);dialog.close();phase='finished';paused=false;cover('Партия завершена досрочно',esc(pack),'<div class="chips">'+names.map((name,i)=>({name,score:scores[i]})).sort((a,b)=>b.score-a.score).map(x=>'<span>'+esc(x.name)+'　<b>'+x.score+'</b></span>').join('')+'</div>',btn('К лобби','back()'))}
+
+function paintClock(){
+ if(el('bidClock'))el('bidClock').textContent='0:'+String(Math.ceil(remaining/1000)).padStart(2,'0')
+ const dial=el('timer')
+ if(!dial)return
+ const duration=phase==='reading'?read:phase==='buzzing'?buzz:answer
+ const seconds=Math.ceil(remaining/1000)
+ dial.textContent=phase==='review'?'—':Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
+ if(phase==='answering' && seconds===0)dial.previousElementSibling.textContent='Время вышло · оцените ответ'
+ document.querySelector('.questionCard').style.setProperty('--fill',phase==='review'?'0%':Math.min(100,remaining/(10*duration))+'%')
+}
+const rulingStyle=['1','2','3'].includes(params.get('style'))?params.get('style'):'3'
+function decisionPanel(points){
+ const person=esc(names[speaker]),penalty=params.get('penalty')==='false'?0:-points
+ if(rulingStyle==='2'){
+  const choice=(ok,delta)=>btn('<span>'+(ok?'✓　Верно':'×　Неверно')+'</span><strong>'+scores[speaker]+' → '+(scores[speaker]+delta)+'</strong><small>'+signed(delta)+' очков</small>','judge('+ok+')',ok?'yes':'no',paused)
+  return '<section class="forecast"><div class="forecastHead"><h3>Решение по ответу</h3><span>Отвечает <b>'+person+'</b></span></div><div class="verdictBtns">'+choice(true,points)+choice(false,penalty)+'</div></section>'
+ }
+ if(rulingStyle==='3')return '<aside class="judgeRail"><small>Отвечает</small><h3>'+person+'</h3><span class="railScore">'+scores[speaker]+' очков</span><div class="railButtons">'+btn('✓　Верно <b>+'+points+'</b>','judge(true)','yes',paused)+btn('×　Неверно <b>'+signed(penalty)+'</b>','judge(false)','no',paused)+'</div></aside>'
+ return '<section class="ruling"><div class="speaker"><span class="avatar">'+esc(Array.from(names[speaker])[0])+'</span><div><small>Отвечает</small><h3>'+person+'</h3></div><span class="balance">Счёт <b>'+scores[speaker]+'</b></span></div><div class="verdictBtns">'+btn('✓　Верно <b>+'+points+'</b>','judge(true)','yes',paused)+btn('×　Неверно <b>'+signed(penalty)+'</b>','judge(false)','no',paused)+'</div></section>'
+}
+function receipt(){
+ if(!verdict)return ''
+ const {ok,delta,total,player}=verdict
+ return '<div class="receipt '+(ok?'good':'bad')+'"><div><strong>'+esc(player)+' · '+(ok?'Верно':'Неверно')+'</strong><small>'+ (ok?'Выбирает следующий вопрос':phase==='buzzing'?'Приём сигналов открыт для остальных':exclusive>=0?'Вопрос завершён':'Попытки закончились')+'</small></div><div><b>'+signed(delta)+'</b><small>Счёт '+total+'</small></div></div>'
+}
+function questionActions(){
+ const cast='<path d="M3 8V5h18v14h-8M3 12a7 7 0 0 1 7 7M3 16a3 3 0 0 1 3 3"/><circle cx="3" cy="19" r=".7"/>'
+ const skip='<path d="m5 5 10 7-10 7zM19 5v14"/>'
+ const icon=(label,fn,path)=>'<button type="button" class="questionIcon" aria-label="'+label+'" title="'+label+'" onclick="'+fn+'"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+path+'</svg></button>'
+ return '<div class="questionActions">'+icon(publicAnswer?'Скрыть с общего экрана':'Показать ответ всем',publicAnswer?'publicAnswer=false;render()':'publicBox()',cast)+(phase==='review'?btn('К полю →','closeCell()'):icon('Пропустить вопрос','skipBox()',skip))+'</div>'
+}
+function questionView(points){
+ const kind=mediaKind(),card=mediaCard()
+ const [prompt,solution]=card?[card.title,card.solution]:samples[Math.floor(cell/5)]
+ const status={reading:'Чтение вопроса',buzzing:'Время на сигнал · все игроки',answering:'Ответ игрока',review:'Разбор ответа'}[phase]
+ const topic=themes[round][Math.floor(cell/5)]
+ const clock=paused?'':'<div class="timebox"><small>'+status+'</small><b class="digits" id="timer"></b><div class="track"></div></div>'
+ const body='<div class="questionBody"><span class="qmeta">'+topic+'　/　'+points+' очков</span><h3>'+prompt+'</h3>'+(kind==='photo'?mediaView(kind,false):'')+'</div>'
+ let decisions=''
+ if(phase==='buzzing'&&!paused) decisions='<small>Имитировать сигнал игрока</small><div class="actions">'+names.map((n,i)=>btn(esc(n),'take('+i+')','',paused||attempts.has(i))).join('')+'</div>'
+ if(phase==='answering') decisions=decisionPanel(points)
+ const key='<div class="answerKey">'+eyeButton()+'<div><small>Ответ для ведущего</small><strong>'+(revealed?solution:'Скрыт')+'</strong></div></div>'
+ if(card && ['media','reading','review'].includes(phase)){
+  const review=phase==='review', content=mediaView(kind,review)
+  const headline=review?'Ответ':({audio:'Аудиовопрос',video:'Видеовопрос',photo:'Фотовопрос'}[kind])
+  return '<div class="questionCard mediaCard '+(phase==='reading'?'q2':'')+'"><div class="mediaHead"><div><span class="qmeta">'+topic+'　/　'+points+' очков</span><h3>'+(review?solution:prompt)+'</h3></div>'+(phase==='reading'?clock:'')+'</div>'+content+(review?receipt():'')+'<div class="qfoot">'+(review?'<small>'+headline+' · разбор</small>':key)+questionActions()+'</div></div>'
+ }
+ if(phase==='answering'&&rulingStyle==='3')return '<div class="questionCard q3">'+clock+'<div class="railLayout"><section>'+body+key+'</section>'+decisions+'</div>'+questionActions()+'</div>'
+ if(phase==='answering')return '<div class="questionCard q3"><div class="qmain">'+body+clock+'</div>'+key+decisions+questionActions()+'</div>'
+ return '<div class="questionCard q'+(phase==='reading'&&!paused?2:3)+'"><div class="qmain">'+body+(phase==='review'?'':clock)+'</div>'+receipt()+(decisions?'<div class="qbuttons">'+decisions+'</div>':'')+'<div class="qfoot">'+key+questionActions()+'</div></div>'
+
+}
+function render(){
+ const prev=el('mediaPlayer'),same=prev && prev.dataset.key===cell+':'+phase
+ const position=same?prev.currentTime:0,playing=same&&!prev.paused&&!paused
+
+ const price=(i)=>(i%5+1)*(round+1)*100
+ const grid='<div class="grid">'+themes[round].map((t,j)=>'<div class="theme" style="--delay:'+j*85+'ms">'+t+'</div>'+Array.from({length:5},(_,k)=>{let i=j*5+k;return '<button class="price '+(seen.has(i)?'used':'')+'" style="--delay:'+(v===1?j*90+k*25:v===2?k*65:j*45+k*45)+'ms" onclick="pick('+i+')" '+(paused||phase!=='board'||seen.has(i)?'disabled':'')+'>'+(seen.has(i)?'—':price(i))+'</button>'}).join('')).join('')+'</div>'
+ const special=['auction','cat'].includes(phase)
+ const question=cell<0?'':special?eventView():questionView(wager||price(cell))
+ const people='<section class="panel people"><h2>Игроки　<small>'+names.length+' / 8</small></h2><div class="peopleList">'+names.map((n,i)=>'<button class="person '+((phase==='answering'?speaker:chooser)===i?'chosen':'')+'" onclick="adjust('+i+')"><span>'+esc(n)+'</span><b>'+scores[i]+'</b></button>').join('')+'</div></section>'
+ const tools='<section class="panel toolsPanel"><div class="actions">'+btn('± Очки','adjust()')+btn('Передать ход','turn()','',special)+btn('Журнал','historyBox()')+btn('Завершить игру','endBox()','negative')+btn(paused?'▶ Продолжить':'Ⅱ Пауза','pause()','pauseBtn',phase==='building')+'</div></section>'
+ el('app').innerHTML='<div class="wrap"><div class="bar"><div><small>'+esc(pack)+'</small><h1>Раунд '+(round+1)+' из 3</h1></div><div class="headtools"><span>'+(phase==='answering'?'Отвечает':'Выбирает')+'　<b>'+esc(names[phase==='answering'?speaker:chooser])+'</b></span></div></div>'+(paused?'<div class="pauseNotice"><span class="pauseSymbol">Ⅱ</span><div><b>Игра на паузе</b><small>Доступны изменение счёта и передача хода.</small></div></div>':'')+'<div class="layout"><section class="panel surface '+(phase==='building'?'building':'')+'"><div class="line"><h2>'+(cell<0?'Игровое поле':special?'Особое событие':mediaCard()?(phase==='review'?'Ответ':{photo:'Фотовопрос',video:'Видеовопрос',audio:'Аудиовопрос'}[mediaKind()]):'Вопрос')+'</h2><small>'+seen.size+' / 20 сыграно</small></div>'+(cell<0?grid:question+racePanel())+(seen.size===20?btn(round<2?'Следующий раунд':'К финалу',round<2?'nextRound()':'startFinal()','primary'):'')+'</section>'+people+tools+'</div></div>'
+ const player=el('mediaPlayer')
+ if(player){
+  player.dataset.key=cell+':'+phase
+  if(position)player.currentTime=position
+  if(playing||(!same&&phase==='media'&&params.get('auto')==='true'))player.play().catch(()=>{})
+ }
+ paintClock()
+}
+</script><script src="host-race.js"></script><script src="host-events.js"></script><script src="host-final.js"></script><script src="host-results.js"></script><script src="host-round-end.js"></script><script>
+clockTimer=setInterval(clockTick,150);confirmStart()
+if(params.has('announce')){round=1;if(params.get('announce')==='themes')announceThemes();else announce()}
+else if(params.has('race')){phase='board';pick(7);phase='buzzing';const start=performance.now();receiveSignal(0,raceEpoch,start);receiveSignal(1,raceEpoch,start+100);receiveSignal(2,raceEpoch,start+200);names.forEach((_,i)=>acknowledgeLock(i,raceEpoch));render()}
+else if(params.has('roundEnd'))roundEndDemo(params.get('roundEnd')==='summary')
+else if(params.has('playError')){round=1;phase='board';pick(7);mediaFailure(el('mediaPlayer'))}
+else if(params.has('control')){
+ const screen=params.get('control')
+ phase='board';scores[0]=800;scores[1]=500
+ if(screen==='seat'){render();seatBox(1)}
+ else if(screen==='seatByName'){render();verifySeatByName()}
+ else if(screen==='end'){render();endBox()}
+ else{pick(7);phase='buzzing';setClock(6);render();if(screen==='pause')pause();if(screen==='public')publicBox();if(screen==='skip')skipBox()}
+}
+else if(params.has('results'))resultDemo()
+else if(params.has('final'))startFinal(true)
+else if(['auction','cat'].includes(params.get('event')))eventDemo(params.get('event'))
+else if(Object.hasOwn(mediaCards,params.get('media'))){
+ const demo=mediaCards[params.get('media')];round=demo.round;phase='board';pick(demo.cell)
+ if(params.get('side')==='answer'){phase='buzzing';take(Math.min(1,names.length-1));judge(true)}
+}
+else if(params.has('ruling')){phase='board';pick(7);phase='buzzing';const i=Math.min(1,names.length-1);scores[i]=500;take(i);const state=params.get('ruling');if(state==='yes'||state==='no')judge(state==='yes')}
+else if(params.has('q')){phase='board';pick(7);if(params.get('q')==='3'){phase='buzzing';setClock(buzz);render()}}
+else if(params.has('board')){
+ phase='board';render()
+ const demo=params.get('panel')
+ if(demo&&names.length>=2){
+  const a=names[0],b=names[1];scores[0]=200;scores[1]=100
+  record('Верный ответ',a,'+300');record('Передача очков',a+' → '+b+' · Уточнение результата','100 очк.');record('Передача хода',a+' → '+b,'');chooser=1;render()
+  if(demo==='history')historyBox()
+  if(demo==='turn')turn()
+  if(demo==='correction'){adjust(0);dialog.querySelector('input[name=reason]').value='Уточнение результата'}
+  if(demo==='score'){adjust(0);const f=dialog.querySelector('form');f.op.value='2';scoreMode(f);f.reason.value='Уточнение результата'}
+ }
+}else if(params.has('themeDemo'))announceThemes()
+</script></body></html>
