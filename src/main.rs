@@ -1,5 +1,6 @@
 mod archive;
 mod drafts;
+mod game;
 mod lobby;
 mod pack;
 
@@ -44,9 +45,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         SocketAddr::new(browser_ip.parse()?, port)
     );
     println!("Укажите LAN-адрес компьютера в ссылке приглашения для телефона.");
+    tokio::spawn(state.clone().run_clock());
     let app = Router::new()
         .route("/api/v1/host/session", post(lobby::host_session))
         .route("/api/v1/host/home", get(lobby::home))
+        .route(
+            "/api/v1/rooms",
+            post(lobby::load_pack)
+                .layer(axum::extract::DefaultBodyLimit::max(archive::LIMIT + 65536)),
+        )
         .route("/api/v1/rooms/{room}/join", post(lobby::join))
         .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
         .route("/api/v1/rooms/{room}/live", get(lobby::live))

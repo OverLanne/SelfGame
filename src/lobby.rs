@@ -1,3 +1,7 @@
+use crate::{
+    archive,
+    game::{Board, Command, Game},
+};
 use axum::{
     Json,
     extract::{
@@ -8,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -26,6 +31,8 @@ struct Room {
     startup_secret: Option<String>,
     host_session: Option<String>,
     host_name: String,
+    game: Option<Game>,
+    pack_name: Option<String>,
     seats: HashMap<String, Player>,
     revision: u64,
 }
@@ -45,6 +52,8 @@ pub struct Snapshot {
     revision: u64,
     role: &'static str,
     player_id: Option<String>,
+    game: Option<serde_json::Value>,
+    pack_name: Option<String>,
     players: Vec<Player>,
 }
 
@@ -82,6 +91,8 @@ impl Lobby {
                     startup_secret: Some(secret.clone()),
                     host_session: None,
                     host_name: "Ведущий".into(),
+                    game: None,
+                    pack_name: None,
                     seats: HashMap::new(),
                     revision: 0,
                 })),
@@ -112,9 +123,57 @@ impl Lobby {
             phase: "lobby",
             revision: room.revision,
             role,
+            game: room
+                .game
+                .as_ref()
+                .map(|game| game.view(role == "host", player_id.as_deref(), Instant::now())),
+            pack_name: room.pack_name.clone(),
             player_id,
             players,
         })
+    }
+
+    pub async fn run_clock(self) {
+        let mut clock = tokio::time::interval(Duration::from_millis(50));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            clock.tick().await;
+            let mut room = self.inner.lock().unwrap();
+            if room
+                .game
+                .as_mut()
+                .is_some_and(|game| game.tick(Instant::now()))
+            {
+                room.revision += 1;
+                self.changes.send_replace(room.revision);
+            }
+        }
+    }
+
+    fn command(&self, session: &Session, command: Command) -> Result<u64, &'static str> {
+        let mut room = self.inner.lock().unwrap();
+        let (host, player) = match session {
+            Session::Host(key) if room.host_session.as_ref() == Some(key) => (true, None),
+            Session::Player(key) => (
+                false,
+                Some(room.seats.get(key).ok_or("SESSION_REQUIRED")?.id.clone()),
+            ),
+            _ => return Err("SESSION_REQUIRED"),
+        };
+        let players = room
+            .seats
+            .values()
+            .map(|p| p.id.clone())
+            .collect::<Vec<_>>();
+        let game = room.game.as_mut().ok_or("COMMAND_UNAVAILABLE")?;
+        let now = Instant::now();
+        let advanced = game.tick(now);
+        let result = game.apply(command, host, player.as_deref(), &players, now);
+        if advanced || matches!(result, Ok(true)) {
+            room.revision += 1;
+            self.changes.send_replace(room.revision);
+        }
+        result.map(|_| room.revision)
     }
 
     pub fn verify_host(&self, headers: &HeaderMap) -> Result<(), ApiError> {
@@ -315,13 +374,46 @@ async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Sessio
                 pending = true;
             },
             frame = socket.recv() => match frame {
-                Some(Ok(Message::Text(_))) => {
-                    let error = r#"{"v":1,"kind":"error","code":"COMMAND_UNAVAILABLE"}"#;
-                    if socket.send(Message::Text(error.into())).await.is_err() { break; }
+                Some(Ok(Message::Text(text))) => {
+                    let response = match serde_json::from_str::<Command>(&text) {
+                        Ok(command) => {
+                            let id = command.id.clone();
+                            match state.command(&session, command) {
+                                Ok(revision) => serde_json::json!({"v":1,"kind":"ack","id":id,"revision":revision}),
+                                Err(code) => serde_json::json!({"v":1,"kind":"error","id":id,"code":code}),
+                            }
+                        }
+                        Err(_) => serde_json::json!({"v":1,"kind":"error","code":"INVALID_COMMAND"}),
+                    };
+                    if socket.send(Message::Text(response.to_string().into())).await.is_err() { break; }
                 },
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 _ => (),
             },
         }
     }
+}
+
+pub async fn load_pack(
+    State(state): State<Lobby>,
+    headers: HeaderMap,
+    content: axum::body::Bytes,
+) -> Result<(StatusCode, Json<Snapshot>), ApiError> {
+    state.verify_host(&headers)?;
+    let (name, board) = tokio::task::spawn_blocking(move || {
+        let pack = archive::decode_game(&content)?;
+        Ok::<_, ApiError>((pack.title.clone(), Board::from_pack(pack)))
+    })
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED"))??;
+    let id = {
+        let mut room = state.inner.lock().unwrap();
+        room.game = Some(Game::new(board));
+        room.pack_name = Some(name);
+        room.revision += 1;
+        state.changes.send_replace(room.revision);
+        room.id.clone()
+    };
+    let view = state.view(&id, &Role::default().session(&headers)?)?;
+    Ok((StatusCode::CREATED, Json(view)))
 }

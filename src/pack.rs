@@ -142,6 +142,11 @@ impl Draft {
         progress
     }
 
+    pub fn ready(&self) -> bool {
+        let progress = self.progress();
+        !self.title.trim().is_empty() && self.themes_ready() && progress.ready == progress.required
+    }
+
     pub fn themes_ready(&self) -> bool {
         fn complete<'a>(topics: impl Iterator<Item = &'a Topic>, minimum: usize) -> bool {
             let mut names = std::collections::HashSet::new();

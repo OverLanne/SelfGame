@@ -22,10 +22,7 @@ fn invalid() -> ApiError {
 }
 
 pub fn encode(pack: Draft) -> Result<Vec<u8>, ApiError> {
-    let draft = !pack.themes_ready() || pack.title.is_empty() || {
-        let progress = pack.progress();
-        progress.ready != progress.required
-    };
+    let draft = !pack.ready();
     let body = serde_json::to_vec(&Manifest {
         format_version: 1,
         draft,
@@ -47,6 +44,21 @@ pub fn encode(pack: Draft) -> Result<Vec<u8>, ApiError> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Draft, ApiError> {
+    Ok(read(bytes)?.pack)
+}
+
+pub fn decode_game(bytes: &[u8]) -> Result<Draft, ApiError> {
+    let manifest = read(bytes)?;
+    if manifest.draft || !manifest.pack.ready() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "PACK_INCOMPLETE",
+        ));
+    }
+    Ok(manifest.pack)
+}
+
+fn read(bytes: &[u8]) -> Result<Manifest, ApiError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
     if archive.len() != 1 {
         return Err(invalid());
@@ -63,7 +75,7 @@ pub fn decode(bytes: &[u8]) -> Result<Draft, ApiError> {
         return Err(invalid());
     }
     let manifest: Manifest = serde_json::from_slice(&body).map_err(|_| invalid())?;
-    let pack = manifest.pack;
+    let pack = &manifest.pack;
     let mut ids = HashSet::new();
     if manifest.format_version != 1
         || !(1..=20).contains(&pack.rounds.len())
@@ -99,5 +111,5 @@ pub fn decode(bytes: &[u8]) -> Result<Draft, ApiError> {
     if !cursor_found {
         return Err(invalid());
     }
-    Ok(pack)
+    Ok(manifest)
 }
