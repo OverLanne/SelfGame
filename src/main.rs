@@ -1,4 +1,6 @@
+mod drafts;
 mod lobby;
+mod pack;
 
 use axum::{
     Router,
@@ -13,6 +15,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse()?;
     let data = PathBuf::from(std::env::var("SELFGAME_DATA").unwrap_or_else(|_| "data".into()));
+    let database = data.join("selfgame.sqlite3");
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&data).map_err(|err| err.to_string())?;
         let mut db = rusqlite::Connection::open(data.join("selfgame.sqlite3"))
@@ -21,6 +24,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|err| err.to_string())?;
         let tx = db.transaction().map_err(|err| err.to_string())?;
         tx.execute_batch(include_str!("../migrations/001.sql"))
+            .map_err(|err| err.to_string())?;
+        tx.execute_batch(include_str!("../migrations/002.sql"))
             .map_err(|err| err.to_string())?;
         tx.commit().map_err(|err| err.to_string())
     })
@@ -46,7 +51,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
         .route("/api/v1/rooms/{room}/live", get(lobby::live))
         .fallback_service(ServeDir::new("web/dist").fallback(ServeFile::new("web/dist/index.html")))
-        .with_state(state);
+        .with_state(state.clone())
+        .merge(drafts::routes(state, database));
     axum::serve(listener, app).await?;
     Ok(())
 }

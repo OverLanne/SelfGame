@@ -1,0 +1,460 @@
+use crate::{
+    lobby::{ApiError, Lobby},
+    pack::{Difficulty, Draft, Question, Topic, TopicMode},
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+#[derive(Clone)]
+struct Store {
+    lobby: Lobby,
+    path: PathBuf,
+    writer: Arc<Semaphore>,
+}
+
+pub fn routes(lobby: Lobby, path: PathBuf) -> Router {
+    let store = Store {
+        lobby,
+        path,
+        writer: Arc::new(Semaphore::new(1)),
+    };
+    Router::new()
+        .route("/api/v1/drafts", post(create).get(list))
+        .route("/api/v1/drafts/{id}", get(read).patch(update))
+        .route(
+            "/api/v1/drafts/{id}/questions/{question}",
+            get(read_question),
+        )
+        .with_state(store)
+}
+
+fn invalid() -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_EDIT")
+}
+fn missing() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "DRAFT_ITEM_NOT_FOUND")
+}
+fn database(error: impl std::fmt::Display) -> ApiError {
+    eprintln!("Ошибка хранения черновика: {error}");
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "STORAGE_ERROR")
+}
+
+impl Store {
+    async fn access<T: Send + 'static>(
+        &self,
+        headers: HeaderMap,
+        write: bool,
+        operation: impl FnOnce(Connection) -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        self.lobby.verify_host(&headers)?;
+        let permit = if write {
+            Some(
+                self.writer
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(database)?,
+            )
+        } else {
+            None
+        };
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let conn = Connection::open(path).map_err(database)?;
+            operation(conn)
+        })
+        .await
+        .map_err(database)?
+    }
+}
+
+fn load(db: &Connection, id: Uuid) -> Result<Draft, ApiError> {
+    let body: Option<String> = db
+        .query_row(
+            "SELECT body FROM drafts WHERE id = ?",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database)?;
+    serde_json::from_str(&body.ok_or_else(missing)?).map_err(database)
+}
+
+fn view(draft: Draft) -> Value {
+    let progress = draft.progress();
+    let themes_ready = draft.themes_ready();
+    let ready =
+        themes_ready && progress.ready == progress.required && !draft.title.trim().is_empty();
+    let quotas: Vec<_> = (0..draft.rounds.len())
+        .map(|index| draft.quota(index))
+        .collect();
+    json!({"draftId":draft.id,"revision":draft.revision,"progress":progress,"themesReady":themes_ready,
+        "ready":ready,"roundQuotas":quotas,"poolQuota":draft.pool_quota(),"draft":draft})
+}
+
+#[derive(Deserialize)]
+struct Create {
+    #[serde(default)]
+    title: String,
+}
+
+async fn create(
+    State(store): State<Store>,
+    headers: HeaderMap,
+    Json(input): Json<Create>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let result = store
+        .access(headers, true, move |db| {
+            let draft = Draft::new(trim_limit(input.title, 120)?);
+            db.execute(
+                "INSERT INTO drafts(id, body) VALUES (?, ?)",
+                params![
+                    draft.id.to_string(),
+                    serde_json::to_string(&draft).map_err(database)?
+                ],
+            )
+            .map_err(database)?;
+            Ok(view(draft))
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(result)))
+}
+
+async fn read(
+    State(store): State<Store>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    store
+        .access(headers, false, move |db| Ok(Json(view(load(&db, id)?))))
+        .await
+}
+
+async fn read_question(
+    State(store): State<Store>,
+    Path((id, question)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Question>, ApiError> {
+    store
+        .access(headers, false, move |db| {
+            load(&db, id)?
+                .topics
+                .into_iter()
+                .flat_map(|topic| topic.questions)
+                .find(|item| item.id == question)
+                .map(Json)
+                .ok_or_else(missing)
+        })
+        .await
+}
+
+#[derive(Serialize)]
+struct Summary {
+    id: Uuid,
+    title: String,
+}
+
+async fn list(
+    State(store): State<Store>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Summary>>, ApiError> {
+    store
+        .access(headers, false, |db| {
+            let mut statement = db
+                .prepare("SELECT body FROM drafts ORDER BY updated_at DESC, rowid DESC")
+                .map_err(database)?;
+            let bodies = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(database)?;
+            let summaries = bodies
+                .map(|body| {
+                    let draft: Draft =
+                        serde_json::from_str(&body.map_err(database)?).map_err(database)?;
+                    Ok(Summary {
+                        id: draft.id,
+                        title: draft.title,
+                    })
+                })
+                .collect::<Result<Vec<_>, ApiError>>()?;
+            Ok(Json(summaries))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Update {
+    operation_id: Uuid,
+    base_revision: u64,
+    #[serde(flatten)]
+    edit: Edit,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "type",
+    content = "payload"
+)]
+enum Edit {
+    SetInfo {
+        title: String,
+    },
+    SetRounds {
+        count: usize,
+        #[serde(default)]
+        confirm: bool,
+    },
+    SetTopicMode {
+        mode: TopicMode,
+    },
+    UpsertTopic {
+        topic_id: Uuid,
+        round_id: Option<Uuid>,
+        name: String,
+    },
+    RemoveTopic {
+        topic_id: Uuid,
+        #[serde(default)]
+        confirm: bool,
+    },
+    UpsertQuestion {
+        topic_id: Uuid,
+        question_id: Uuid,
+        difficulty: Difficulty,
+        prompt: Option<String>,
+        answer: Option<String>,
+    },
+    RemoveQuestion {
+        question_id: Uuid,
+        #[serde(default)]
+        confirm: bool,
+    },
+    SetCursor {
+        question_id: Option<Uuid>,
+    },
+}
+
+fn trim_limit(value: String, max: usize) -> Result<String, ApiError> {
+    let trimmed = value.trim();
+    if trimmed.chars().count() > max {
+        return Err(invalid());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn confirm_required() -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "CONFIRMATION_REQUIRED")
+}
+
+fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
+    match operation {
+        Edit::SetInfo { title } => draft.title = trim_limit(title, 120)?,
+        Edit::SetRounds { count, confirm } => {
+            if !(1..=20).contains(&count) {
+                return Err(invalid());
+            }
+            if count < draft.rounds.len() {
+                let cut = &draft.rounds[count..];
+                let affected = |topic: &Topic| topic.round_id.is_some_and(|id| cut.contains(&id));
+                if draft.topics.iter().any(affected)
+                    && !confirm
+                    && draft.topic_mode == TopicMode::PerRound
+                {
+                    return Err(confirm_required());
+                }
+                if draft.topic_mode == TopicMode::PerRound {
+                    draft.topics.retain(|topic| !affected(topic));
+                } else {
+                    draft
+                        .topics
+                        .iter_mut()
+                        .filter(|topic| affected(topic))
+                        .for_each(|topic| topic.round_id = None);
+                }
+            }
+            draft.rounds.resize_with(count, Uuid::new_v4);
+        }
+        Edit::SetTopicMode { mode } => draft.topic_mode = mode,
+        Edit::UpsertTopic {
+            topic_id,
+            round_id,
+            name,
+        } => {
+            let name = trim_limit(name, 120)?;
+            if round_id.is_some_and(|id| !draft.rounds.contains(&id)) {
+                return Err(invalid());
+            }
+            if let Some(topic) = draft.topics.iter_mut().find(|topic| topic.id == topic_id) {
+                topic.name = name;
+                if round_id.is_some() || draft.topic_mode == TopicMode::PerRound {
+                    topic.round_id = round_id;
+                }
+            } else {
+                if draft.topics.len() >= 200 {
+                    return Err(invalid());
+                }
+                draft.topics.push(Topic {
+                    id: topic_id,
+                    round_id,
+                    name,
+                    questions: Vec::new(),
+                });
+            }
+        }
+        Edit::RemoveTopic { topic_id, confirm } => {
+            let position = draft
+                .topics
+                .iter()
+                .position(|topic| topic.id == topic_id)
+                .ok_or_else(missing)?;
+            let topic = &draft.topics[position];
+            if !confirm && (!topic.questions.is_empty() || !topic.name.is_empty()) {
+                return Err(confirm_required());
+            }
+            draft.topics.remove(position);
+        }
+        Edit::UpsertQuestion {
+            topic_id,
+            question_id,
+            difficulty,
+            prompt,
+            answer,
+        } => {
+            if draft.topics.iter().any(|topic| {
+                topic.id != topic_id && topic.questions.iter().any(|q| q.id == question_id)
+            }) {
+                return Err(invalid());
+            }
+            let topic = draft
+                .topics
+                .iter_mut()
+                .find(|topic| topic.id == topic_id)
+                .ok_or_else(missing)?;
+            let question =
+                if let Some(index) = topic.questions.iter().position(|q| q.id == question_id) {
+                    &mut topic.questions[index]
+                } else {
+                    if topic.questions.len() >= 100 {
+                        return Err(invalid());
+                    }
+                    topic.questions.push(Question {
+                        id: question_id,
+                        difficulty,
+                        prompt: String::new(),
+                        answer: String::new(),
+                    });
+                    topic.questions.last_mut().unwrap()
+                };
+            question.difficulty = difficulty;
+            if let Some(prompt) = prompt {
+                question.prompt = trim_limit(prompt, 4000)?;
+            }
+            if let Some(answer) = answer {
+                question.answer = trim_limit(answer, 4000)?;
+            }
+        }
+        Edit::RemoveQuestion {
+            question_id,
+            confirm,
+        } => {
+            let questions = draft
+                .topics
+                .iter_mut()
+                .find(|topic| topic.questions.iter().any(|q| q.id == question_id))
+                .map(|topic| &mut topic.questions)
+                .ok_or_else(missing)?;
+            let index = questions.iter().position(|q| q.id == question_id).unwrap();
+            let question = &questions[index];
+            if !confirm && (!question.prompt.is_empty() || !question.answer.is_empty()) {
+                return Err(confirm_required());
+            }
+            questions.remove(index);
+        }
+        Edit::SetCursor { question_id } => {
+            if question_id.is_some_and(|id| {
+                !draft
+                    .topics
+                    .iter()
+                    .any(|topic| topic.questions.iter().any(|q| q.id == id))
+            }) {
+                return Err(missing());
+            }
+            draft.cursor = question_id;
+        }
+    }
+    if draft.cursor.is_some_and(|id| {
+        !draft
+            .topics
+            .iter()
+            .any(|t| t.questions.iter().any(|q| q.id == id))
+    }) {
+        draft.cursor = None;
+    }
+    Ok(())
+}
+
+async fn update(
+    State(store): State<Store>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(input): Json<Update>,
+) -> Result<Json<Value>, ApiError> {
+    store
+        .access(headers, true, move |mut db| {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(database)?;
+            let mut draft = load(&tx, id)?;
+            let key = params![id.to_string(), input.operation_id.to_string()];
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT response FROM draft_operations WHERE draft_id=? AND operation_id=?",
+                    key,
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(database)?;
+            if let Some(previous) = previous {
+                return Ok(Json(serde_json::from_str(&previous).map_err(database)?));
+            }
+            if draft.revision != input.base_revision {
+                return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
+            }
+            edit(&mut draft, input.edit)?;
+            draft.revision += 1;
+            tx.execute(
+                "UPDATE drafts SET body=?, updated_at=unixepoch() WHERE id=?",
+                params![
+                    serde_json::to_string(&draft).map_err(database)?,
+                    id.to_string()
+                ],
+            )
+            .map_err(database)?;
+            let result = view(draft);
+            tx.execute(
+                "INSERT INTO draft_operations VALUES (?, ?, ?)",
+                params![
+                    id.to_string(),
+                    input.operation_id.to_string(),
+                    result.to_string()
+                ],
+            )
+            .map_err(database)?;
+            tx.commit().map_err(database)?;
+            Ok(Json(result))
+        })
+        .await
+}

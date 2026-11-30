@@ -50,6 +50,12 @@ pub struct Snapshot {
 
 pub struct ApiError(StatusCode, &'static str);
 
+impl ApiError {
+    pub fn new(status: StatusCode, code: &'static str) -> Self {
+        Self(status, code)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(serde_json::json!({"error": {"code": self.1}}))).into_response()

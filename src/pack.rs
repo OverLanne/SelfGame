@@ -1,0 +1,224 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const TOPICS_PER_ROUND: usize = 4;
+pub const FINAL_RESERVE: usize = 2;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TopicMode {
+    PerRound,
+    SharedPool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Difficulty {
+    Easy,
+    Medium,
+    Hard,
+}
+
+impl Difficulty {
+    pub const ALL: [Self; 3] = [Self::Easy, Self::Medium, Self::Hard];
+    fn index(self) -> usize {
+        match self {
+            Self::Easy => 0,
+            Self::Medium => 1,
+            Self::Hard => 2,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub id: Uuid,
+    pub revision: u64,
+    pub title: String,
+    pub rounds: Vec<Uuid>,
+    pub topic_mode: TopicMode,
+    pub topics: Vec<Topic>,
+    pub cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Topic {
+    pub id: Uuid,
+    pub round_id: Option<Uuid>,
+    pub name: String,
+    pub questions: Vec<Question>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub id: Uuid,
+    pub difficulty: Difficulty,
+    pub prompt: String,
+    pub answer: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Progress {
+    pub ready: usize,
+    pub required: usize,
+}
+
+pub fn field_quota(index: usize, rounds: usize) -> [usize; 3] {
+    if rounds == 1 {
+        return [1, 3, 1];
+    }
+    let position = index * 3;
+    let last = rounds - 1;
+    if position < last {
+        [3, 2, 0]
+    } else if position > last * 2 {
+        [0, 2, 3]
+    } else {
+        [1, 3, 1]
+    }
+}
+
+fn bank_quota(mut quota: [usize; 3]) -> [usize; 3] {
+    quota[2] += FINAL_RESERVE;
+    quota
+}
+
+impl Draft {
+    pub fn new(title: String) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            revision: 0,
+            title,
+            rounds: (0..3).map(|_| Uuid::new_v4()).collect(),
+            topic_mode: TopicMode::PerRound,
+            topics: Vec::new(),
+            cursor: None,
+        }
+    }
+
+    pub fn pool_quota(&self) -> [usize; 3] {
+        let mut max = [0; 3];
+        for round in 0..self.rounds.len() {
+            for (index, count) in field_quota(round, self.rounds.len())
+                .into_iter()
+                .enumerate()
+            {
+                max[index] = max[index].max(count);
+            }
+        }
+        bank_quota(max)
+    }
+
+    pub fn quota(&self, round: usize) -> [usize; 3] {
+        bank_quota(field_quota(round, self.rounds.len()))
+    }
+
+    pub fn progress(&self) -> Progress {
+        let mut progress = Progress {
+            ready: 0,
+            required: 0,
+        };
+        if self.topic_mode == TopicMode::SharedPool {
+            progress.add_group(
+                self.topics.iter(),
+                self.pool_quota(),
+                self.rounds.len() * TOPICS_PER_ROUND,
+            );
+        } else {
+            for (index, round) in self.rounds.iter().enumerate() {
+                progress.add_group(
+                    self.topics
+                        .iter()
+                        .filter(|topic| topic.round_id == Some(*round)),
+                    self.quota(index),
+                    TOPICS_PER_ROUND,
+                );
+            }
+        }
+        progress
+    }
+
+    pub fn themes_ready(&self) -> bool {
+        fn complete<'a>(topics: impl Iterator<Item = &'a Topic>, minimum: usize) -> bool {
+            let mut names = std::collections::HashSet::new();
+            topics
+                .map(|topic| topic.name.trim().to_lowercase())
+                .all(|name| !name.is_empty() && names.insert(name))
+                && names.len() >= minimum
+        }
+        if self.topic_mode == TopicMode::SharedPool {
+            complete(self.topics.iter(), self.rounds.len() * TOPICS_PER_ROUND)
+        } else {
+            self.rounds.iter().all(|round| {
+                complete(
+                    self.topics
+                        .iter()
+                        .filter(|topic| topic.round_id == Some(*round)),
+                    TOPICS_PER_ROUND,
+                )
+            })
+        }
+    }
+}
+
+impl Progress {
+    fn add_group<'a>(
+        &mut self,
+        topics: impl Iterator<Item = &'a Topic>,
+        quota: [usize; 3],
+        minimum: usize,
+    ) {
+        let mut count = 0;
+        for topic in topics {
+            count += 1;
+            if topic.name.trim().is_empty() {
+                continue;
+            }
+            let mut complete = [0; 3];
+            for question in &topic.questions {
+                if !question.prompt.trim().is_empty() && !question.answer.trim().is_empty() {
+                    complete[question.difficulty.index()] += 1;
+                }
+            }
+            self.ready += quota
+                .iter()
+                .zip(complete)
+                .map(|(required, ready)| ready.min(*required))
+                .sum::<usize>();
+        }
+        self.required += count.max(minimum) * quota.iter().sum::<usize>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_pack_includes_final_reserve() {
+        let mut draft = Draft::new("Пак".into());
+        assert_eq!(field_quota(0, 3), [3, 2, 0]);
+        assert_eq!(field_quota(1, 3), [1, 3, 1]);
+        assert_eq!(field_quota(2, 3), [0, 2, 3]);
+        assert_eq!(field_quota(0, 1), [1, 3, 1]);
+        assert_eq!(
+            draft.progress(),
+            Progress {
+                ready: 0,
+                required: 84
+            }
+        );
+        draft.topic_mode = TopicMode::SharedPool;
+        assert_eq!(draft.pool_quota(), [3, 3, 5]);
+        assert_eq!(
+            draft.progress(),
+            Progress {
+                ready: 0,
+                required: 132
+            }
+        );
+    }
+}
