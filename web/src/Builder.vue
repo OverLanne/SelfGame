@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
@@ -76,7 +76,7 @@ function slotsFor(item: Topic) {
 }
 const slots = computed(() => topic.value ? slotsFor(topic.value) : [])
 const current = computed(() => slots.value[slotIndex.value])
-const percent = computed(() => draft.value ? Math.floor(100 * draft.value.progress.ready / draft.value.progress.required) : 0)
+const percent = computed(() => draft.value?.progress.required ? Math.floor(100 * draft.value.progress.ready / draft.value.progress.required) : 0)
 
 const pooled = computed(() => draft.value?.draft.topicMode === 'sharedPool')
 const currentRound = computed(() => Math.max(0, draft.value?.draft.rounds.indexOf(topic.value?.roundId ?? '') ?? 0))
@@ -84,6 +84,7 @@ const selection = ref<'round' | 'topic' | null>(null)
 const difficultyFocus = ref<HTMLElement>()
 const matrix = ref(false)
 const matrixRound = ref(0)
+const matrixOnlyIssues = ref(false)
 const returnToReview = ref(false)
 const recent = ref<string[]>([])
 try { recent.value = JSON.parse(localStorage.getItem('selfgame:recent-drafts') ?? '[]') as string[] } catch {}
@@ -94,9 +95,39 @@ function storeRecent(ids: string[]) {
 }
 function rememberDraft(id: string) { storeRecent([id, ...recent.value.filter(key => key !== id)].slice(0, 8)) }
 function clearRecent() { storeRecent([]) }
-const confirmation = ref<{title: string; message: string; settle: (accepted: boolean) => void}>()
-function askConfirmation(title: string, message: string) {
-  return new Promise<boolean>(settle => { confirmation.value = { title, message, settle } })
+interface Confirmation {
+  title: string
+  message: string
+  keep?: string
+  remove?: string
+  rounds?: { number: number; names: string[]; questions: number }[]
+}
+const confirmation = ref<Confirmation & { settle: (accepted: boolean) => void }>()
+function askConfirmation(options: Confirmation) {
+  return new Promise<boolean>(settle => { confirmation.value = { ...options, settle } })
+}
+function counted(value: number, forms: [string, string, string]) {
+  const last = value % 10
+  const teen = value % 100 >= 11 && value % 100 <= 14
+  return value + ' ' + forms[!teen && last === 1 ? 0 : !teen && last >= 2 && last <= 4 ? 1 : 2]
+}
+const roundLabel = (n: number) => counted(n, ['раунд', 'раунда', 'раундов'])
+const topicLabel = (n: number) => counted(n, ['тема', 'темы', 'тем'])
+const questionLabel = (n: number) => counted(n, ['вопрос', 'вопроса', 'вопросов'])
+
+function roundReduction(view: DraftView, count: number): Confirmation {
+  const ids = view.draft.rounds.slice(count)
+  const rounds = ids.map((id, index) => {
+    const topics = view.draft.topics.filter(item => item.roundId === id)
+    return { number: count + index + 1, names: topics.map(item => item.name.trim()), questions: topics.reduce((sum, item) => sum + item.questions.length, 0) }
+  })
+  return {
+    title: 'Сократить пак до ' + count + (count === 1 ? ' раунда?' : ' раундов?'),
+    message: 'Будут удалены перечисленные раунды вместе с темами и вопросами.',
+    keep: 'Оставить ' + roundLabel(view.draft.rounds.length),
+    remove: 'Удалить ' + roundLabel(ids.length),
+    rounds,
+  }
 }
 function resolveConfirmation(accepted: boolean) {
   const current = confirmation.value
@@ -106,18 +137,63 @@ function resolveConfirmation(accepted: boolean) {
 
 function complete(question?: Question) { return !!question?.prompt.trim() && !!question.answer.trim() }
 function roundTopics(id: string) { return activeTopics.value.filter(item => item.roundId === id) }
-function topicComplete(item: Topic) { return slotsFor(item).every(slot => complete(slot.question)) }
-const matrixTopics = computed(() => pooled.value ? activeTopics.value : roundTopics(draft.value?.draft.rounds[matrixRound.value] ?? ''))
+function topicComplete(item: Topic) { return !!item.name.trim() && slotsFor(item).every(slot => complete(slot.question)) }
+const matrixTopics = computed(() => {
+  const items = pooled.value ? activeTopics.value : roundTopics(draft.value?.draft.rounds[matrixRound.value] ?? '')
+  return matrixOnlyIssues.value ? items.filter(item => !topicComplete(item)) : items
+})
+const matrixStatus = {
+  done: { label: 'Готово', symbol: '✓' },
+  partial: { label: 'Доработать', symbol: '◐' },
+  empty: { label: 'Пусто', symbol: '○' },
+}
+function cardStatus(question?: Question): keyof typeof matrixStatus {
+  if (complete(question)) return 'done'
+  return question?.prompt.trim() || question?.answer.trim() || question?.promptPhoto || question?.answerPhoto ? 'partial' : 'empty'
+}
+const matrixRows = computed(() => matrixTopics.value.map(item => {
+  const cells = slotsFor(item).map((slot, index) => ({ ...slot, index, status: cardStatus(slot.question) }))
+  return { item, groups: difficulties.map(difficulty => cells.filter(cell => cell.difficulty === difficulty)) }
+}))
+const reviewAssets = computed(() => {
+  if (step.value !== 3 || !draft.value?.ready) return null
+  return [...new Set(activeTopics.value.flatMap(item => item.questions.flatMap(question =>
+    [question.promptPhoto, question.answerPhoto].filter((id): id is string => !!id))))]
+})
+const attachmentStatus = ref<'empty' | 'checking' | 'available' | 'missing'>('empty')
+watch(reviewAssets, async (ids, _, onCleanup) => {
+  if (!ids?.length) { attachmentStatus.value = 'empty'; return }
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  attachmentStatus.value = 'checking'
+  try {
+    for (let index = 0; index < ids.length; index += 6) {
+      const batch = ids.slice(index, index + 6)
+      const results = await Promise.all(batch.map(id => fetch(photoPath(id), { method: 'HEAD', signal: request.signal })))
+      if (request.signal.aborted) return
+      if (results.some(result => !result.ok)) { attachmentStatus.value = 'missing'; return }
+    }
+    attachmentStatus.value = 'available'
+  } catch {
+    if (!request.signal.aborted) attachmentStatus.value = 'missing'
+  }
+})
+const attachmentLabel = computed(() => ({
+  empty: 'Вложений нет',
+  checking: 'Проверяем вложения…',
+  available: '✓ Вложения доступны',
+  missing: 'Некоторые вложения недоступны',
+})[attachmentStatus.value])
 const issues = computed(() => activeTopics.value.flatMap(item => slotsFor(item).flatMap((slot, index) =>
   complete(slot.question) ? [] : [{ id: item.id, name: item.name, index, slot }])))
 const builderTitle = computed(() => {
   if (step.value === 0) return 'Настройте раунды'
   if (step.value === 1) return 'Темы'
-  if (step.value === 3) return matrix.value ? 'Полная матрица' : 'Проверка и экспорт'
+  if (step.value === 3) return matrix.value ? (pooled.value ? 'Матрица общего пула' : 'Матрица раунда') : 'Проверка и экспорт'
   if (selection.value === 'round') return 'Выберите раунд'
   return selection.value === 'topic' ? 'Выберите тему' : 'Карточка вопроса'
 })
-function resetNavigation() { matrix.value = false; matrixRound.value = 0; selection.value = null; returnToReview.value = false }
+function resetNavigation() { matrix.value = false; matrixRound.value = 0; matrixOnlyIssues.value = false; selection.value = null; returnToReview.value = false }
 function navigateStep(index: number) { selection.value = null; returnToReview.value = false; void go(index) }
 function back() {
   if (selection.value) { selection.value = null; return }
@@ -127,7 +203,7 @@ function back() {
   else void close()
 }
 async function reviewQuestion(id: string, index: number) {
-  await choose(id, index)
+  if (!await choose(id, index)) return
   returnToReview.value = true
   step.value = 2
 }
@@ -136,7 +212,7 @@ async function openSelection(kind: 'round' | 'topic') {
   round.value = currentRound.value
   selection.value = kind
 }
-async function selectTopic(id: string) { await choose(id, 0); selection.value = null }
+async function selectTopic(id: string) { if (await choose(id, 0)) selection.value = null }
 async function nextTopics() {
   if (!pooled.value && draft.value && round.value + 1 < draft.value.draft.rounds.length) await chooseRound(round.value + 1)
   else await go(2)
@@ -211,9 +287,10 @@ function useServerVersion() {
 const mediaInput = ref<HTMLInputElement>()
 const mediaAccept = ref(fileTypes)
 const mediaKinds = [
-  { label: 'Фото', accept: 'image/png,image/jpeg,image/gif,image/webp' },
-  { label: 'Видео', accept: 'video/mp4,video/webm,.mp4,.webm' },
-  { label: 'Аудио', accept: 'audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg' },
+  { label: 'Фото', formats: 'Изображение', accept: 'image/png,image/jpeg,image/webp' },
+  { label: 'GIF', formats: 'Анимация', accept: 'image/gif' },
+  { label: 'Аудио', formats: 'Звуковая запись', accept: 'audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg' },
+  { label: 'Видео', formats: 'Видеозапись', accept: 'video/mp4,video/webm,.mp4,.webm' },
 ]
 const selectedMedia = computed(() => {
   const q = current.value?.question
@@ -221,8 +298,29 @@ const selectedMedia = computed(() => {
   const mime = mediaSide.value === 'prompt' ? q?.promptMime : q?.answerMime
   return id ? { id, mime } : null
 })
+watch(() => selectedMedia.value?.id, () => {
+  duration.value = undefined
+  mediaPosition.value = 0
+})
+const cutoffPercent = computed(() => {
+  const limit = duration.value ?? Math.max(cutoff.value ?? 0, 1)
+  return Math.max(0, Math.min(100, 100 * (cutoff.value ?? limit) / limit))
+})
+const invalidCutoff = computed(() => mediaSide.value === 'prompt' && cutoff.value !== undefined &&
+  (cutoff.value < 0.001 || cutoff.value > (duration.value ?? 24 * 60 * 60)))
+function setCutoff(event: Event) {
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  cutoff.value = Number.isFinite(value) ? value : undefined
+}
+const mediaHasSettings = computed(() => !!selectedMedia.value || (mediaSide.value === 'answer' && canReusePrompt.value))
+const reusesPrompt = computed(() => !!selectedMedia.value && selectedMedia.value.id === current.value?.question?.promptPhoto)
+const previewCutoff = computed(() => previewSide.value === 'prompt' ? current.value?.question?.cutoffMs : undefined)
+function mediaTime(ms: number) {
+  const seconds = Math.floor(ms / 1000)
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0')
+}
 const mediaTitle = computed(() => {
-  if (!selectedMedia.value && !canReusePrompt.value) return 'Прикрепить медиа'
+  if (!selectedMedia.value && !(mediaSide.value === 'answer' && canReusePrompt.value)) return mediaSide.value === 'prompt' ? 'Медиа вопроса' : 'Медиа ответа'
   const mime = selectedMedia.value?.mime ?? promptMime.value
   const kind = mime?.startsWith('video/') ? 'Видео' : mime?.startsWith('audio/') ? 'Аудио' : 'Фото'
   return kind + (mediaSide.value === 'prompt' ? ' вопроса' : ' ответа')
@@ -230,9 +328,12 @@ const mediaTitle = computed(() => {
 function openPreview() { previewSide.value = 'prompt'; previewOpen.value = true }
 async function reusePrompt() {
   const q = current.value?.question
-  if (q?.promptPhoto) await patch('setPhoto', { questionId: q.id, answer: true, photoId: q.promptPhoto })
+  if (q?.promptPhoto && !saving.value && !reusesPrompt.value) {
+    await patch('setPhoto', { questionId: q.id, answer: true, photoId: q.promptPhoto })
+  }
 }
 async function saveMedia() {
+  if (invalidCutoff.value) return
   if (mediaSide.value === 'prompt' && current.value?.question && promptMime.value && !promptMime.value.startsWith('image/')) {
     const ms = cutoff.value && Number.isFinite(cutoff.value) ? Math.round(cutoff.value * 1000) : null
     if (ms !== (current.value.question.cutoffMs ?? null) && !await patch('setCutoff', { questionId: current.value.question.id, cutoffMs: ms })) return
@@ -298,8 +399,10 @@ async function patch(type: string, payload: object) {
   } catch (failure) {
     const code = failure instanceof ApiError ? failure.code : ''
     if (code === 'CONFIRMATION_REQUIRED') {
-      if (await askConfirmation(type === 'setRounds' ? 'Сократить число раундов?' : 'Удалить тему?',
-        type === 'setRounds' ? 'Темы и вопросы убранных раундов будут удалены из пака.' : 'Тема и её карточки будут удалены из пака.')) {
+      const options = type === 'setRounds'
+        ? roundReduction(draft.value, (payload as { count: number }).count)
+        : { title: 'Удалить тему?', message: 'Тема и её карточки будут удалены из пака.' }
+      if (await askConfirmation(options)) {
         return await patch(type, { ...payload, confirm: true })
       }
     } else if (code === 'REVISION_CONFLICT') {
@@ -372,11 +475,12 @@ async function go(target: number) {
 }
 
 async function choose(topicKey: string, index: number) {
-  if (!await saveQuestion()) return
+  if (!await saveQuestion()) return false
   topicId.value = topicKey
   slotIndex.value = index
   loadFields()
   if (current.value?.question) await patch('setCursor', { questionId: current.value.question.id })
+  return true
 }
 
 async function setMode(mode: Mode) {
@@ -453,14 +557,18 @@ async function attachPhoto(event: Event, side: 'prompt' | 'answer') {
     const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file })
     if (!response.ok) throw new Error('Upload')
     const photo = await response.json()
-    await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id })
+    if (await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id }) && side === 'prompt') {
+      cutoff.value = undefined
+    }
   } catch { error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.' }
   finally { saving.value = false }
 }
 
-function removePhoto(side: 'prompt' | 'answer') {
+async function removePhoto(side: 'prompt' | 'answer') {
   const questionId = current.value?.question?.id
-  if (questionId) void patch('setPhoto', { questionId, answer: side === 'answer', photoId: null })
+  if (questionId && await patch('setPhoto', { questionId, answer: side === 'answer', photoId: null }) && side === 'prompt') {
+    cutoff.value = undefined
+  }
 }
 
 interface SaveHandle { createWritable(): Promise<WritableStream<Uint8Array<ArrayBuffer>>> }
@@ -558,11 +666,15 @@ async function close() {
     </nav>
     <div class="builder-head">
       <button class="icon-button" aria-label="Назад" :disabled="saving && step !== 1" @click="back"><UiIcon name="back"/></button>
-      <h1>{{ builderTitle }}</h1>
+      <div class="builder-heading">
+        <h1>{{ builderTitle }}</h1>
+        <p v-if="step === 3 && matrix" class="muted matrix-caption">{{ draft.draft.title }} · {{ draft.progress.ready }} из {{ draft.progress.required }} готовы</p>
+      </div>
       <div v-if="step === 1" class="segmented topic-mode">
         <button :aria-pressed="draft.draft.topicMode === 'perRound'" @click="setMode('perRound')">По раундам</button>
         <button :aria-pressed="draft.draft.topicMode === 'sharedPool'" @click="setMode('sharedPool')">Общий пул</button>
       </div>
+      <button v-if="step === 3 && matrix" class="matrix-filter" :aria-pressed="matrixOnlyIssues" @click="matrixOnlyIssues = !matrixOnlyIssues">Только с пропусками</button>
       <button class="icon-button archive-button" type="button" :disabled="saving && step !== 1" title="Сохранить архив…" aria-label="Сохранить архив…" @click="saveArchive"><UiIcon name="download"/></button>
     </div>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
@@ -582,7 +694,7 @@ async function close() {
     </form>
     <div v-else-if="step === 1" class="edit">
       <p class="muted">{{ pooled ? 'Введите ' + minimumTopics + ' уникальных названий. Каждый раунд получит по 4 темы без повторов.' : 'Введите по четыре темы для каждого раунда.' }}</p>
-      <div class="topic-layout">
+      <div class="topic-layout topic-editor-layout">
         <nav v-if="!pooled" class="rounds" aria-label="Раунды">
           <button v-for="(id, i) in draft.draft.rounds" :key="id" :class="{ current: i === round }" @click="chooseRound(i)">Раунд {{ i + 1 }} <small>{{ Math.min(4, roundTopics(id).filter(t => t.name.trim()).length) }}/4</small></button>
         </nav>
@@ -590,8 +702,11 @@ async function close() {
           <div class="section-heading"><h2>{{ pooled ? 'Общий пул · ' + topics.filter(t => t.name.trim()).length + ' из ' + minimumTopics : 'Раунд ' + (round + 1) }}</h2><button v-if="pooled" @click="pasteOpen = true">Вставить список…</button></div>
           <div class="topic-grid" :class="{ pool: pooled }">
             <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot">
-              <label>Тема {{ slot + 1 }}<input :value="item?.name ?? ''" maxlength="120" @change="updateTopic($event, slot, item)"></label>
-              <button v-if="item" type="button" :aria-label="'Удалить тему ' + (slot + 1)" title="Удалить тему" @click="removeTopic(item)">×</button>
+              <label :for="'topic-field-' + slot">Тема {{ slot + 1 }}</label>
+              <div class="topic-input">
+                <input :id="'topic-field-' + slot" :value="item?.name ?? ''" maxlength="120" @change="updateTopic($event, slot, item)">
+                <button v-if="item" type="button" :aria-label="'Удалить тему ' + (slot + 1)" title="Удалить тему" @click="removeTopic(item)">×</button>
+              </div>
             </div>
             <button class="add-topic" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
           </div>
@@ -601,11 +716,17 @@ async function close() {
     </div>
     <div v-else-if="step === 2" class="edit">
       <template v-if="selection">
+        <p class="muted selection-caption">{{ selection === 'round' ? 'Откройте раунд для выбора темы.' : pooled ? 'Общий пул' : 'Раунд ' + (round + 1) }}</p>
         <div v-if="selection === 'round'" class="selection-grid">
-          <button v-for="(id, index) in draft.draft.rounds" :key="id" @click="round = index; selection = 'topic'">Раунд {{ index + 1 }} <small>{{ roundTopics(id).length }} тем</small></button>
+          <button v-for="(id, index) in draft.draft.rounds" :key="id" :class="{ current: index === currentRound }" @click="round = index; selection = 'topic'">
+            <strong>Раунд {{ index + 1 }}</strong>
+            <small>{{ roundTopics(id).map(item => item.name.trim()).filter(Boolean).join(' · ') || 'Тем пока нет' }}</small>
+          </button>
         </div>
         <div v-else class="selection-grid">
-          <button v-for="item in topics" :key="item.id" @click="selectTopic(item.id)">{{ item.name }} <small>{{ item.questions.filter(complete).length }} готово</small></button>
+          <button v-for="item in topics.filter(item => item.name.trim())" :key="item.id" :class="{ current: item.id === topicId }" @click="selectTopic(item.id)">
+            <strong>{{ item.name }}</strong><small>{{ slotsFor(item).filter(slot => complete(slot.question)).length }} из {{ slotsFor(item).length }} вопросов готовы</small>
+          </button>
         </div>
       </template>
       <template v-else-if="current">
@@ -622,7 +743,7 @@ async function close() {
               <div class="steps">
                 <template v-for="(slot, i) in slots" :key="i">
                   <button v-if="slot.difficulty === difficulty" :disabled="saving" :class="{ current: slotIndex === i, done: complete(slot.question) }"
-                    @click="choose(topicId, i)">{{ complete(slot.question) ? '✓ ' : '' }}{{ i + 1 }}</button>
+                    @click="choose(topicId, i)"><span v-if="complete(slot.question)" aria-hidden="true">✓</span>{{ i + 1 }}</button>
                 </template>
               </div>
             </div>
@@ -635,9 +756,9 @@ async function close() {
           </section>
         </div>
         <div class="editor-actions">
+          <button v-if="returnToReview" class="back-to-matrix" @click="go(3)">← Вернуться к {{ matrix ? 'матрице' : 'проверке' }}</button>
           <small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : '✓ Сохранено' }}</small>
           <button v-if="returnToReview" class="icon-button" aria-label="Предпросмотр карточки" title="Предпросмотр карточки" @click="openPreview"><UiIcon name="eye"/></button>
-          <button v-if="returnToReview" @click="go(3)">Вернуться к {{ matrix ? 'матрице' : 'проверке' }}</button>
           <button v-if="dirty && error" :disabled="saving" @click="saveQuestion()">Повторить сохранение</button>
           <button :disabled="saving || slotIndex === 0" @click="choose(topicId, slotIndex - 1)">← Предыдущая</button>
           <button class="primary" :disabled="saving" @click="slotIndex + 1 < slots.length ? choose(topicId, slotIndex + 1) : go(3)">{{ slotIndex + 1 < slots.length ? 'Следующая →' : 'Проверка →' }}</button>
@@ -645,72 +766,97 @@ async function close() {
       </template>
     </div>
     <div v-else class="edit">
+      <p v-if="!matrix" class="muted review-caption">{{ draft.draft.title }} <span aria-hidden="true">/</span> {{ draft.progress.ready }} из {{ draft.progress.required }} вопросов готовы</p>
       <template v-if="matrix">
-        <div class="topic-layout">
-          <nav v-if="!pooled" class="rounds" aria-label="Раунды матрицы">
+        <div class="topic-layout matrix-layout">
+          <nav v-if="!pooled" class="rounds builder-panel" aria-label="Раунды матрицы">
+            <h2>Раунды</h2>
             <button v-for="(id, index) in draft.draft.rounds" :key="id" :class="{ current: matrixRound === index }" @click="matrixRound = index">Раунд {{ index + 1 }}</button>
           </nav>
           <div class="builder-panel matrix-scroll">
-            <table class="matrix-table"><thead><tr><th>Тема</th><th v-for="difficulty in difficulties" :key="difficulty">{{ difficultyLabel[difficulty] }}</th></tr></thead>
-              <tbody><tr v-for="item in matrixTopics" :key="item.id"><th :class="{ good: topicComplete(item) }">{{ item.name }}</th>
-                <td v-for="difficulty in difficulties" :key="difficulty"><div class="steps">
-                  <template v-for="(slot, index) in slotsFor(item)" :key="index">
-                    <button v-if="slot.difficulty === difficulty" :class="{ done: complete(slot.question) }" @click="reviewQuestion(item.id, index)">{{ complete(slot.question) ? '✓ ' : '' }}{{ index + 1 }}</button>
-                  </template>
-                </div></td></tr></tbody></table>
+            <div class="section-heading matrix-heading"><h2>{{ pooled ? 'Все темы' : 'Раунд ' + (matrixRound + 1) }}</h2><div class="matrix-legend"><span v-for="(status, key) in matrixStatus" :key="key" :class="{ good: key === 'done', partial: key === 'partial' }">{{ status.symbol }} {{ status.label }}</span></div></div>
+            <table class="matrix-table">
+              <thead><tr><th scope="col">Тема</th><th v-for="difficulty in difficulties" :key="difficulty" scope="col">{{ difficultyLabel[difficulty] }}</th></tr></thead>
+              <tbody>
+                <tr v-if="!matrixRows.length"><td colspan="4">Пропусков нет</td></tr>
+                <tr v-for="{ item, groups } in matrixRows" :key="item.id">
+                  <th scope="row" :class="{ good: topicComplete(item) }">{{ item.name || 'Без названия' }}</th>
+                  <td v-for="(group, index) in groups" :key="difficulties[index]">
+                    <div class="steps">
+                      <button v-for="cell in group" :key="cell.index" :class="cell.status"
+                        :aria-label="item.name + ', вопрос ' + (cell.index + 1) + ' · ' + matrixStatus[cell.status].label"
+                        @click="reviewQuestion(item.id, cell.index)">
+                        <span aria-hidden="true">{{ matrixStatus[cell.status].symbol }}</span>{{ cell.index + 1 }}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </template>
       <template v-else>
-        <p class="muted">{{ draft.draft.title }}　/　{{ draft.progress.ready }} из {{ draft.progress.required }} вопросов готовы</p>
         <div class="review-columns">
           <section class="builder-panel"><h2>{{ draft.ready ? 'Все карточки готовы' : 'Требуют внимания · ' + issues.length }}</h2>
             <ul v-if="issues.length" class="issue-list">
               <li v-for="issue in issues" :key="issue.id + ':' + issue.index"><div><strong>{{ issue.name }} · № {{ issue.index + 1 }}</strong><small>{{ difficultyLabel[issue.slot.difficulty] }} · {{ issue.slot.question?.prompt ? 'Добавьте ответ' : 'Добавьте вопрос' }}</small></div><button @click="reviewQuestion(issue.id, issue.index)">Открыть</button></li>
             </ul>
           </section>
-          <section class="builder-panel pack-summary"><h2>Состав пака</h2><p>{{ draft.draft.rounds.length }} раундов · {{ activeTopics.length }} тем · {{ draft.progress.required }} вопросов</p>
-            <span class="good">✓ Названия тем заполнены</span><button @click="matrix = true"><UiIcon name="grid"/> Открыть полную матрицу</button>
+          <section class="builder-panel pack-summary"><h2>Состав пака</h2><p>{{ roundLabel(draft.draft.rounds.length) }} · {{ topicLabel(activeTopics.length) }} · {{ questionLabel(draft.progress.required) }}</p>
+            <span v-if="draft.themesReady" class="good">✓ Названия тем заполнены</span>
+            <span v-if="draft.ready" aria-live="polite" :class="{ good: attachmentStatus === 'available', partial: attachmentStatus === 'missing' }">{{ attachmentLabel }}</span>
+            <button @click="matrix = true"><UiIcon name="grid"/> Открыть полную матрицу</button>
           </section>
         </div>
-        <section class="builder-panel export-strip"><div><strong>{{ draft.ready ? 'Пак готов к игре' : 'Черновик' }}</strong><p v-if="!draft.ready">Для запуска игры заполните оставшиеся карточки.</p></div><button class="primary" @click="saveArchive">{{ draft.ready ? 'Экспортировать пак…' : 'Экспортировать черновик…' }}</button></section>
       </template>
+      <section class="builder-panel export-strip"><div><strong>{{ draft.ready ? 'Пак готов к игре' : 'Черновик' }}</strong><p>{{ draft.ready ? 'Все обязательные данные заполнены.' : 'Для запуска игры заполните оставшиеся карточки.' }}</p></div><button class="primary" @click="saveArchive">{{ draft.ready ? 'Экспортировать игровой пак…' : 'Экспортировать черновик…' }}</button></section>
     </div>
     <footer v-if="step > 0" class="fill"><span>Заполнение пака</span><progress :value="percent" max="100"></progress><strong>{{ draft.progress.ready }} из {{ draft.progress.required }} вопросов　·　{{ percent }}%</strong></footer>
   </section>
   <UiDialog v-if="confirmation" :title="confirmation.title" @close="resolveConfirmation(false)">
     <p>{{ confirmation.message }}</p>
-    <template #actions><button @click="resolveConfirmation(false)">Отмена</button><button class="danger" @click="resolveConfirmation(true)">Подтвердить</button></template>
+    <ul v-if="confirmation.rounds" class="reduction-rounds">
+      <li v-for="item in confirmation.rounds" :key="item.number">
+        <strong>Раунд {{ item.number }} · {{ topicLabel(item.names.length) }} · {{ questionLabel(item.questions) }}</strong>
+        <small v-if="item.names.length">{{ item.names.map(name => name || 'Без названия').join(' · ') }}</small>
+      </li>
+    </ul>
+    <template #actions><button @click="resolveConfirmation(false)">{{ confirmation.keep ?? 'Отмена' }}</button><button class="danger" @click="resolveConfirmation(true)">{{ confirmation.remove ?? 'Подтвердить' }}</button></template>
   </UiDialog>
-  <UiDialog v-if="pasteOpen" title="Вставить список тем" wide @close="pasteOpen = false">
-    <label>Названия тем<textarea v-model="pasteText" placeholder="Кино, Музыка, Природа"></textarea></label>
-    <details><summary>Разделители</summary><div class="separator-options"><label v-for="option in separators" :key="option.label"><input v-model="selectedSeparators" type="checkbox" :value="option.label"> {{ option.label }}</label></div></details>
-    <h3>Предпросмотр · {{ pastedTopics.length }}</h3><ol class="paste-preview"><li v-for="name in pastedTopics" :key="name">{{ name }}</li></ol>
-    <template #actions><button @click="pasteOpen = false">Отмена</button><button class="primary" :disabled="!pastedTopics.length || saving" @click="insertTopics">Вставить</button></template>
+  <UiDialog v-if="pasteOpen" title="Вставить список тем" class="paste-dialog" @close="pasteOpen = false">
+    <label>Темы займут первые свободные поля.<textarea v-model="pasteText" autofocus placeholder="Кино, Музыка, Природа"></textarea></label>
+    <details><summary>Разделители <small>{{ selectedSeparators.length }} из {{ separators.length }}</small></summary><div class="separator-options"><label v-for="option in separators" :key="option.label"><input v-model="selectedSeparators" type="checkbox" :value="option.label"> {{ option.label }}</label></div></details>
+    <h3>Предпросмотр</h3><ol class="paste-preview"><li v-for="name in pastedTopics" :key="name">{{ name }}</li></ol>
+    <template #actions><small class="paste-count">К вставке: {{ pastedTopics.length }}</small><button @click="pasteOpen = false">Отмена</button><button class="primary" :disabled="!pastedTopics.length || saving" @click="insertTopics">Вставить ({{ pastedTopics.length }})</button></template>
   </UiDialog>
-  <UiDialog v-if="mediaSide" :title="mediaTitle" wide @close="mediaSide = null">
-    <div v-if="mediaSide === 'answer' && canReusePrompt" class="segmented media-origin">
-      <button :aria-pressed="selectedMedia?.id === current?.question?.promptPhoto" @click="reusePrompt">Запись вопроса целиком</button>
-      <button :aria-pressed="!!selectedMedia && selectedMedia.id !== current?.question?.promptPhoto" @click="pickMedia(fileTypes)">Отдельный файл…</button>
+  <UiDialog v-if="mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" @close="mediaSide = null">
+    <div v-if="mediaSide === 'answer' && canReusePrompt" class="media-origin">
+      <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Запись вопроса целиком</strong><small>С начала до конца</small></button>
+      <button :aria-pressed="!!selectedMedia && !reusesPrompt" :disabled="saving" @click="pickMedia(fileTypes)"><strong>Отдельный файл…</strong><small>Выбрать на устройстве</small></button>
     </div>
     <template v-if="selectedMedia">
       <MediaView :key="selectedMedia.id" :src="photoPath(selectedMedia.id)" :mime="selectedMedia.mime" label="Вложение" @duration="duration = $event" @position="mediaPosition = $event" />
       <div class="section-heading media-file"><small>{{ selectedMedia.mime || 'Изображение' }}</small><button @click="pickMedia(fileTypes)">Заменить…</button></div>
       <section v-if="mediaSide === 'prompt' && selectedMedia.mime && !selectedMedia.mime.startsWith('image/')" class="builder-panel cutoff-panel">
         <div class="section-heading"><h3>Фрагмент вопроса</h3><button type="button" @click="cutoff = undefined">Убрать границу</button></div>
-        <div class="cutoff-values"><small>Начало　0:00</small><label>Стоп <input v-model.number="cutoff" type="number" min="0.001" :max="duration" step="0.001"> с</label></div>
-        <input v-if="duration" :value="cutoff ?? duration" type="range" min="0.001" :max="duration" step="0.001" aria-label="Граница фрагмента" @input="cutoff = Number(($event.target as HTMLInputElement).value)">
+        <div class="cutoff-values">
+          <small>Начало 0:00</small>
+          <input :disabled="!duration" :value="cutoff ?? duration ?? 0" :style="{ '--cutoff-progress': cutoffPercent + '%' }" type="range" min="0.001" :max="duration ?? Math.max(cutoff ?? 0, 1)" step="0.001" aria-label="Граница фрагмента" @input="setCutoff">
+          <label>Стоп <input :value="cutoff" type="number" min="0.001" :max="duration" step="0.001" @input="setCutoff"> с</label>
+        </div>
         <button type="button" :disabled="mediaPosition <= 0" @click="cutoff = Number(mediaPosition.toFixed(3))">Стоп в позиции плеера</button>
       </section>
     </template>
-    <div v-else class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" @click="pickMedia(kind.accept)">{{ kind.label }}</button></div>
+    <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
-    <template #actions><button v-if="selectedMedia" class="remove-media" :disabled="saving" @click="removePhoto(mediaSide)">Удалить</button><button @click="mediaSide = null">Отмена</button><button class="primary" :disabled="saving || !!cutoff && !!duration && cutoff > duration" @click="saveMedia">Сохранить</button></template>
+    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia" class="remove-media" :disabled="saving" @click="removePhoto(mediaSide)">Удалить</button><button @click="mediaSide = null">Отмена</button><button class="primary" :disabled="saving || invalidCutoff" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
-  <UiDialog v-if="previewOpen" title="Предпросмотр карточки" wide @close="previewOpen = false">
+  <UiDialog v-if="previewOpen" title="Предпросмотр карточки" class="builder-preview-dialog" @close="previewOpen = false">
     <div class="segmented preview-tabs"><button :aria-pressed="previewSide === 'prompt'" @click="previewSide = 'prompt'">Вопрос</button><button :aria-pressed="previewSide === 'answer'" @click="previewSide = 'answer'">Ответ</button></div>
     <h3>{{ previewSide === 'prompt' ? prompt : answer }}</h3>
-    <MediaView v-if="previewMedia" :key="previewSide" :src="photoPath(previewMedia.id)" :mime="previewMedia.mime" label="Медиа карточки" />
+    <MediaView v-if="previewMedia" :key="previewSide" :src="photoPath(previewMedia.id)" :mime="previewMedia.mime" :cutoff-ms="previewCutoff" label="Медиа карточки" />
+    <small v-if="previewMedia && previewCutoff" class="preview-timing">Фрагмент вопроса · 0:00 — {{ mediaTime(previewCutoff) }}</small>
   </UiDialog>
   <UiDialog v-if="conflict" title="Конфликт правок" @close="conflict = false">
     <p>В другой вкладке изменён пак. Ваш вариант сохранён в форме.</p>
