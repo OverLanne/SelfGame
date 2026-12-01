@@ -161,3 +161,5 @@ button:not(:disabled):hover{border-color:#60628b}
 @media(max-width:690px){.host-round .round-columns,.display-round .round-columns{grid-template-columns:minmax(0,1fr)}.round-toolbar{margin-left:0}.playing-surface .player-game{align-self:start}}
 .waiting-surface > .lobby-shell,.waiting-surface > .upload-panel,.waiting-surface > .join-panel{animation:roundArrival .24s ease-out both}
 @media(prefers-reduced-motion:reduce){.waiting-surface > .lobby-shell,.waiting-surface > .upload-panel,.waiting-surface > .join-panel{animation:none}.timer-track i,.theme-highlight strong{animation:none;transition:none}}
+.player-lobby-theme{margin:15px 22px 8px}.player-list-disclosure summary small{float:right}
+@media(max-width:620px){.player-lobby-theme{margin:12px}.player-lobby-theme strong{font-size:24px}}

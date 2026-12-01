@@ -215,14 +215,12 @@ impl Lobby {
                 .as_ref()
                 .and_then(|id| room.recovery.get(id))
                 .cloned(),
-            pack_topics: if role == "host" {
+            pack_topics: {
                 room.game
                     .as_ref()
                     .filter(|game| game.accepting_players())
                     .map(|game| game.topic_names().into_iter().map(str::to_owned).collect())
                     .unwrap_or_default()
-            } else {
-                Vec::new()
             },
             recovery_requests: if role == "host" {
                 room.requests

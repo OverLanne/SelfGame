@@ -274,7 +274,7 @@ onMounted(async () => {
   window.addEventListener('pageshow', resumeConnection)
   document.addEventListener('visibilitychange', syncVisibility)
   themeTimer = window.setInterval(() => {
-    if (!document.hidden && isHost.value && waitingStage.value) topicIndex.value++
+    if (!document.hidden && waitingStage.value) topicIndex.value++
   }, 2000)
   try {
     if (displayRoom) {
@@ -450,7 +450,7 @@ async function copyInvite() {
   <header class="app-header"><strong class="brand"><img src="/icon-packs.png" alt="">Своя игра</strong><nav v-if="snapshot?.role === 'host' && !playStage" class="mode-control" aria-label="Раздел приложения">
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
-  </nav><small v-if="displayRoom" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
+  </nav><small v-if="room || snapshot?.role === 'player'" class="header-context">Комната　<strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
   <aside v-if="reconnectExhausted" class="connection-notice">
     <p role="status">Соединение с сервером потеряно. После перезапуска сервера понадобится новая ссылка.</p>
     <button type="button" @click="reconnectManually">Повторить подключение</button>
@@ -519,7 +519,10 @@ async function copyInvite() {
         </div>
         <div><h2>Игроки <small>{{ snapshot.players.length }} / 8</small></h2><LobbyPlayers :players="snapshot.players" host @remove="playerToRemove = $event" /></div>
       </div>
-      <details v-else class="player-list-disclosure"><summary>Игроки <small>{{ snapshot.players.length }} / 8</small></summary><LobbyPlayers :players="snapshot.players" :mine="snapshot.playerId" /></details>
+      <template v-else>
+        <div v-if="visibleTheme" class="theme-highlight player-lobby-theme"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>
+        <details class="player-list-disclosure"><summary>Игроки <small>{{ snapshot.players.length }} / 8</small></summary><LobbyPlayers :players="snapshot.players" :mine="snapshot.playerId" /></details>
+      </template>
       <dialog v-if="settingsBox && snapshot.role === 'host' && snapshot.game" ref="settingsDialog" class="settings-dialog"
         aria-labelledby="settings-title" @close="settingsBox = false">
         <LobbySettings :game="snapshot.game" :players="snapshot.players"
