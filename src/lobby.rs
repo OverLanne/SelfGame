@@ -24,6 +24,8 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
+const MAX_PLAYERS: usize = 10;
+
 #[derive(Clone)]
 pub struct Lobby {
     log: Logger,
@@ -116,6 +118,7 @@ pub struct Snapshot {
     game: Option<serde_json::Value>,
     pack_name: Option<String>,
     players: Vec<Player>,
+    player_limit: usize,
     recovery_code: Option<String>,
     pack_topics: Vec<String>,
     import_progress: Option<ImportStatus>,
@@ -207,6 +210,7 @@ impl Lobby {
         players.sort_by_key(|player| player.seat);
         Ok(Snapshot {
             room_id: room.id.clone(),
+            player_limit: MAX_PLAYERS,
             host_name: room.host_name.clone(),
             phase: "lobby",
             revision: room.revision,
@@ -486,13 +490,10 @@ pub async fn join(
         response.extensions_mut().insert("NAME_TAKEN");
         return Ok(response);
     }
-    if room.seats.len() >= 8 {
-        return Err(ApiError(StatusCode::CONFLICT, "ROOM_FULL"));
-    }
     let player = Player {
         id: token(),
         name: name.to_owned(),
-        seat: (0..8)
+        seat: (0..MAX_PLAYERS)
             .find(|seat| !room.seats.values().any(|p| p.seat == *seat))
             .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "ROOM_FULL"))?,
         connected: false,

@@ -1,5 +1,7 @@
 import { diagnostic, pageId } from './diagnostics'
 
+export const DEFAULT_PLAYER_LIMIT = 10
+
 export interface Player {
   id: string
   name: string
@@ -15,6 +17,7 @@ export interface Snapshot {
   role: 'host' | 'player' | 'display'
   playerId: string | null
   players: Player[]
+  playerLimit?: number
   game: GameView | null
   packName: string | null
   packTopics?: string[]

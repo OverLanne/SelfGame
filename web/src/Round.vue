@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api, mediaPath, type GameView, type JournalEntry, type Snapshot } from './api'
+import { api, DEFAULT_PLAYER_LIMIT, mediaPath, type GameView, type JournalEntry, type Snapshot } from './api'
 import FinalRound from './FinalRound.vue'
 import Results from './Results.vue'
 import RoundSummary from './RoundSummary.vue'
@@ -205,7 +205,7 @@ function buzz() {
     <div v-else class="columns round-columns" :class="{ 'player-round': playerView, 'question-active': playerView && game.question }">
       <aside class="game-roster">
         <details :open="host || wideScreen">
-          <summary>Игроки <small>{{ results.length }}<template v-if="host"> / 8</template></small></summary>
+          <summary>Игроки <small>{{ results.length }}<template v-if="host"> / {{ snapshot.playerLimit ?? DEFAULT_PLAYER_LIMIT }}</template></small></summary>
           <ol class="players round-roster">
             <li v-for="player in results" :key="player.id" :class="{ selected: finalStage ? game.finalRound?.stage === 'themes' && game.finalRound.turn === player.id || game.finalRound?.revealed?.player === player.id : game.chooser === player.id || game.speaker === player.id }">
               <span>

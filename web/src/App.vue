@@ -9,7 +9,7 @@ import UiDialog from './UiDialog.vue'
 import { newId } from './draft'
 import { closeOnBackdrop, trackBackdropPress } from './dialogBackdrop'
 import { diagnostic, downloadDiagnostics, pageId } from './diagnostics'
-import { api, ApiError, mediaPath, type Player, type Snapshot } from './api'
+import { api, ApiError, DEFAULT_PLAYER_LIMIT, mediaPath, type Player, type Snapshot } from './api'
 
 const screen = ref<'game' | 'builder'>('game')
 const builderOpened = ref(false)
@@ -35,6 +35,7 @@ async function copyDisplayLink() {
   catch { document.querySelector<HTMLInputElement>('#display-link')?.select() }
 }
 const snapshot = ref<Snapshot>()
+const playerLimit = computed(() => snapshot.value?.playerLimit ?? DEFAULT_PLAYER_LIMIT)
 const name = ref('')
 const error = ref('')
 const busy = ref(true)
@@ -609,11 +610,11 @@ async function copyInvite() {
             <div><dt>Медиа / штраф</dt><dd>{{ snapshot.game.settings.autoplay ? 'Авто' : 'Вручную' }} / {{ snapshot.game.settings.penalty ? 'Вкл.' : 'Выкл.' }}</dd></div>
           </dl>
         </div>
-        <div class="host-lobby-roster"><h2>Игроки <small>{{ snapshot.players.length }} / 8</small></h2><LobbyPlayers :players="snapshot.players" host @remove="playerToRemove = $event" /></div>
+        <div class="host-lobby-roster"><h2>Игроки <small>{{ snapshot.players.length }} / {{ playerLimit }}</small></h2><LobbyPlayers :players="snapshot.players" :capacity="playerLimit" host @remove="playerToRemove = $event" /></div>
       </div>
       <template v-else>
         <div v-if="visibleTheme" class="theme-highlight player-lobby-theme"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>
-        <details class="player-list-disclosure"><summary>Игроки <small>{{ snapshot.players.length }} / 8</small></summary><LobbyPlayers :players="snapshot.players" :mine="snapshot.playerId" /></details>
+        <details class="player-list-disclosure"><summary>Игроки <small>{{ snapshot.players.length }} / {{ playerLimit }}</small></summary><LobbyPlayers :players="snapshot.players" :capacity="playerLimit" :mine="snapshot.playerId" /></details>
       </template>
       <dialog v-if="settingsBox && snapshot.role === 'host' && snapshot.game" ref="settingsDialog" class="settings-dialog"
         aria-labelledby="settings-title" @close="settingsBox = false" @pointerdown="trackBackdropPress" @click="closeOnBackdrop">

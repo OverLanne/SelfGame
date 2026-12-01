@@ -3,9 +3,9 @@ import { computed } from 'vue'
 import type { Player } from './api'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ players: Player[]; mine?: string | null; host?: boolean }>()
+const props = defineProps<{ players: Player[]; capacity: number; mine?: string | null; host?: boolean }>()
 const emit = defineEmits<{ remove: [player: Player] }>()
-const seats = computed(() => Array.from({ length: 8 }, (_, slot) => props.players.find((player, index) => (player.seat ?? index) === slot)))
+const seats = computed(() => Array.from({ length: props.capacity }, (_, slot) => props.players.find((player, index) => (player.seat ?? index) === slot)))
 </script>
 <template>
   <ul class="players lobby-players">
