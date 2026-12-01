@@ -47,9 +47,11 @@ function signed(value: number) {
           </th>
           <td>
             <div class="final-change" :class="{ positive: row.direction > 0, negative: row.direction < 0 }">
-              <b>{{ signed(row.delta) }}</b>
+              <div class="round-change-values">
+                <b>{{ signed(row.delta) }}</b>
+                <small>{{ row.score }}/{{ row.peak }}</small>
+              </div>
               <progress :value="Math.max(0, row.score)" :max="Math.max(1, row.peak)" :aria-label="row.name + ': счёт ' + row.score + ', личный максимум ' + row.peak"></progress>
-              <small>{{ row.score }} / {{ row.peak }}</small>
             </div>
           </td>
           <td class="round-score"><strong>{{ row.score }}</strong></td>
@@ -78,19 +80,30 @@ function signed(value: number) {
 .round-player-name { display: inline-flex; align-items: center; gap: 8px; overflow-wrap: anywhere }
 .round-player-name svg { flex: none; color: var(--medal-color) }
 .round-summary-table .final-change { gap: 11px }
+.round-change-values { display: contents }
 .final-change:not(.positive,.negative) { color: #adb0bd }
 .final-change b { min-width: 39px; text-align: right }
 .final-change progress { flex: 1; width: 0; max-width: 190px; min-width: 0 }
-.final-change small { flex: 0 0 77px; white-space: nowrap; color: #aeb0bf; font-size: 12px }
+.final-change small { order: 1; flex: 0 0 77px; white-space: nowrap; color: #aeb0bf; font-size: 12px }
 @media(max-width: 620px) {
   .round-results { padding: 10px }
+  .round-summary-table { table-layout: fixed }
   .round-summary-table :is(th,td) { padding: 7px 5px }
   .round-summary-table thead th { font-size: 11px }
-  .final-change b { min-width: 0; text-align: left }
-  .round-summary-table .final-change { display: grid; grid-template-columns: auto 1fr; gap: 1px 5px }
-  .final-change progress { grid-area: 2 / 1 / 3 / -1; width: 100% }
-  .final-change small { grid-area: 1 / 2; justify-self: end; font-size: 11px }
+  .round-summary-table thead th:first-child { width: 48px }
+  .round-summary-table thead th:nth-child(2) { width: 25% }
+  .round-summary-table thead th:last-child { width: 77px; font-size: 10.5px }
+  .round-summary-table .final-change { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px }
+  .round-change-values { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; min-width: 0 }
+  .final-change b { min-width: 0; text-align: left; font-size: 14px; white-space: nowrap; line-height: 1.2 }
+  .final-change small { flex: initial; margin-left: auto; font-size: 11px; line-height: 1.2 }
+  .final-change progress { width: 100%; max-width: none }
   .round-score strong { padding-inline: 5px }
   :is(.gold,.silver,.bronze) .round-score strong { min-width: 0 }
+}
+@media(max-width: 345px) {
+  .round-summary-table thead th:first-child { width: 45px }
+  .round-summary-table thead th:nth-child(2) { width: 23% }
+  .round-summary-table thead th:last-child { width: 74px }
 }
 </style>

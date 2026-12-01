@@ -332,7 +332,10 @@ mod tests {
     #[test]
     fn zip_stores_shared_media_once_and_restores_playback_metadata() {
         let folder = tempfile::tempdir().unwrap();
-        let audio = include_bytes!("../mockups/question-motif.wav");
+        // One second of silence in an unsigned 8-bit PCM WAV at 8 kHz.
+        let header = b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0";
+        let mut audio = header.to_vec();
+        audio.resize(header.len() + 8000, 128);
         let mut staging = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
         let asset =
             assets::copy_and_hash(&audio[..], staging.as_file_mut(), assets::MEDIA_LIMIT).unwrap();
