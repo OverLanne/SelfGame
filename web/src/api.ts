@@ -4,6 +4,7 @@ export interface Player {
   id: string
   name: string
   connected: boolean
+  seat: number
 }
 
 export interface Snapshot {
@@ -11,11 +12,15 @@ export interface Snapshot {
   hostName: string
   phase: 'lobby'
   revision: number
-  role: 'host' | 'player'
+  role: 'host' | 'player' | 'display'
   playerId: string | null
   players: Player[]
   game: GameView | null
   packName: string | null
+  packTopics?: string[]
+  importProgress?: [number, string | null] | null
+  recoveryCode?: string | null
+  recoveryRequests?: SeatRecovery[]
 }
 
 export class ApiError extends Error {
@@ -27,7 +32,7 @@ export class ApiError extends Error {
 export async function api<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
   const headers = new Headers({ 'X-SelfGame-Page': pageId })
   if (body !== undefined) headers.set('Content-Type', 'application/json')
-  const verb = body === undefined ? 'GET' : method
+  const verb = body === undefined && method === 'POST' ? 'GET' : method
   const area = ['/host/', '/rooms/', '/drafts'].find(prefix => path.startsWith(prefix)) ?? 'other'
   const start = performance.now()
   const response = await fetch('/api/v1' + path, {
@@ -43,24 +48,28 @@ export async function api<T>(path: string, body?: unknown, method = 'POST'): Pro
     const payload = await response.json().catch(() => null)
     throw new ApiError(response.status, payload?.error?.code ?? 'REQUEST_FAILED')
   }
-  return response.json()
+  return response.status === 204 ? undefined as T : response.json()
 }
 
 export interface GameView {
-  phase: 'lobby' | 'round' | 'themes' | 'field' | 'auction' | 'cat' | 'reading' | 'buzz' | 'answer' | 'review' | 'final' | 'finished'
+  phase: 'lobby' | 'round' | 'themes' | 'building' | 'waiting' | 'field' | 'auction' | 'cat' | 'reading' | 'buzz' | 'answer' | 'review' | 'roundComplete' | 'roundSummary' | 'final' | 'finished'
   phaseId: string
   remainingMs: number | null
   paused: boolean
+  startReview?: boolean
   publicAnswer: boolean
   finalRound: FinalView | null
   finalScores: Record<string, number> | null
   journalCount: number | null
   settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; autoplay: boolean; first: string | null }
-  event: {topic: string; points: number; top: [string, number] | null; canBid: boolean; bidLimit: number | null; canAssign: boolean} | null
+  event: {topic: string; points: number; top: [string, number] | null; bids?: [string,number][]; canBid: boolean; bidLimit: number | null; canAssign: boolean} | null
+  played?: number
+  roundChanges?: Record<string,number> | null
+  verdict?: {player:string;correct:boolean;delta:number} | null
   round: number
   rounds: number
   rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
-  question: { prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
+  question: { topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>
@@ -95,3 +104,5 @@ export function mediaPath(snapshot: Snapshot, id: string) {
 }
 
 export interface JournalEntry { player: string; delta: number; reason: string }
+
+export interface SeatRecovery { id: string; player: string; name: string; seat: number }

@@ -9,7 +9,7 @@ mod pack;
 
 use axum::{
     Router, middleware,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde_json::json;
 use std::{net::SocketAddr, path::PathBuf};
@@ -84,9 +84,33 @@ async fn serve(
     let app = Router::new()
         .route("/api/v1/host/session", post(lobby::host_session))
         .route("/api/v1/host/home", get(lobby::home))
+        .route("/api/v1/host/name", post(lobby::rename_host))
         .route("/api/v1/rooms", post(lobby::load_pack))
         .route("/api/v1/rooms/{room}/join", post(lobby::join))
+        .route("/api/v1/rooms/{room}/recover", post(lobby::recover))
+        .route(
+            "/api/v1/rooms/{room}/recover/name",
+            post(lobby::recover_by_name),
+        )
+        .route(
+            "/api/v1/rooms/{room}/recover/{request}",
+            post(lobby::recovery_result),
+        )
+        .route(
+            "/api/v1/rooms/{room}/recover/{request}/decision",
+            post(lobby::decide_recovery),
+        )
+        .route(
+            "/api/v1/rooms/{room}/players/{player}",
+            delete(lobby::remove_player),
+        )
         .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
+        .route("/api/v1/rooms/{room}/reset", post(lobby::reset_game))
+        .route("/api/v1/rooms/{room}/display", post(lobby::display_link))
+        .route(
+            "/api/v1/rooms/{room}/display/session",
+            post(lobby::display_session),
+        )
         .route("/api/v1/rooms/{room}/journal", get(lobby::journal))
         .route("/api/v1/rooms/{room}/media/{id}", get(lobby::media))
         .route("/api/v1/rooms/{room}/check", post(lobby::check_pack))

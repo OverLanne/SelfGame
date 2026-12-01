@@ -29,7 +29,7 @@ impl Difficulty {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
     pub id: Uuid,
@@ -41,7 +41,7 @@ pub struct Draft {
     pub cursor: Option<Uuid>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Topic {
     pub id: Uuid,
@@ -54,7 +54,7 @@ pub struct Topic {
     pub questions: Vec<Question>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Question {
     pub id: Uuid,

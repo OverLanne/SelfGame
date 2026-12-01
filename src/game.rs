@@ -107,6 +107,8 @@ enum Phase {
     Lobby,
     Round,
     Themes,
+    Building,
+    Waiting,
     Field,
     Cat,
     Auction,
@@ -114,6 +116,8 @@ enum Phase {
     Buzz,
     Answer,
     Review,
+    RoundComplete,
+    RoundSummary,
     Final,
     Finished,
 }
@@ -160,6 +164,8 @@ enum Action {
     Start {},
     #[serde(rename = "room.settings")]
     Settings(Settings),
+    #[serde(rename = "room.review")]
+    RoomReview { open: bool },
     #[serde(rename = "game.pause")]
     Pause {},
     #[serde(rename = "cat.assign")]
@@ -186,8 +192,17 @@ enum Action {
         delta: i64,
         reason: String,
     },
+    #[serde(rename = "score.transfer")]
+    TransferScore {
+        from: String,
+        to: String,
+        amount: i64,
+        reason: String,
+    },
     #[serde(rename = "game.finish")]
     Finish {},
+    #[serde(rename = "turn.transfer")]
+    Transfer { player: String },
     #[serde(rename = "final.exclude")]
     Exclude { index: usize },
     #[serde(rename = "final.bet")]
@@ -236,6 +251,10 @@ pub struct Game {
     top_bid: Option<(String, i64)>,
     auction_limits: HashMap<String, i64>,
     public_answer: bool,
+    start_review: bool,
+    round_start_scores: HashMap<String, i64>,
+    verdict: Option<Value>,
+    bids: Vec<(String, i64)>,
     journal: Vec<Value>,
     final_round: Option<FinalRound>,
     final_scores: HashMap<String, i64>,
@@ -262,6 +281,10 @@ impl Game {
             top_bid: None,
             auction_limits: HashMap::new(),
             public_answer: false,
+            start_review: false,
+            round_start_scores: HashMap::new(),
+            verdict: None,
+            bids: Vec::new(),
             journal: Vec::new(),
             final_round: None,
             final_scores: HashMap::new(),
@@ -302,6 +325,8 @@ impl Game {
             Phase::Lobby => "lobby",
             Phase::Round => "round",
             Phase::Themes => "themes",
+            Phase::Building => "building",
+            Phase::Waiting => "waiting",
             Phase::Field => "field",
             Phase::Cat => "cat",
             Phase::Auction => "auction",
@@ -309,6 +334,8 @@ impl Game {
             Phase::Buzz => "buzz",
             Phase::Answer => "answer",
             Phase::Review => "review",
+            Phase::RoundComplete => "roundComplete",
+            Phase::RoundSummary => "roundSummary",
             Phase::Final => "final",
             Phase::Finished => "finished",
         };
@@ -316,7 +343,11 @@ impl Game {
             self.phase,
             Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Review
         );
-        let rows = (matches!(self.phase, Phase::Themes | Phase::Field)).then(|| {
+        let rows = (matches!(
+            self.phase,
+            Phase::Themes | Phase::Building | Phase::Waiting | Phase::Field
+        ))
+        .then(|| {
             self.board.rounds[self.round].iter().map(|row| json!({
                 "name": row.name,
                 "cells": row.cells.iter().enumerate().map(|(index,cell)|
@@ -326,6 +357,7 @@ impl Game {
         let question = visible.then(|| {
             json!({
                 "prompt": self.current().question.prompt,
+                "topic":self.board.rounds[self.round][self.selection.0].name,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "points": self.top_bid.as_ref().map_or_else(|| self.value(self.selection.1), |(_, value)| *value),
             "promptPhoto": (host || self.current().question.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.prompt_photo.as_deref()).flatten(),
@@ -338,7 +370,7 @@ impl Game {
         let race = self.race.as_ref();
         let event = matches!(self.phase, Phase::Cat | Phase::Auction).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
-            "points": self.value(self.selection.1), "top": self.top_bid,
+            "points": self.value(self.selection.1), "top": self.top_bid, "bids":self.bids,
             "canBid": self.phase == Phase::Auction && player.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
             "bidLimit": player.and_then(|id| self.auction_limits.get(id)),
             "canAssign": self.phase == Phase::Cat && (host || player == self.chooser.as_deref())
@@ -360,11 +392,14 @@ impl Game {
         };
         json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
-            "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),
+            "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
             "journalCount":host.then_some(self.journal.len()), "publicAnswer":self.public_answer,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
+            "played":self.board.rounds[self.round].iter().flat_map(|row| &row.cells).filter(|cell| cell.used).count(),
+            "verdict":self.verdict,"roundChanges":matches!(self.phase, Phase::RoundComplete | Phase::RoundSummary).then(||
+                self.participants.iter().map(|id| (id, self.scores.get(id).copied().unwrap_or(0)-self.round_start_scores.get(id).copied().unwrap_or(0))).collect::<HashMap<_,_>>()),
             "chooser":self.chooser,"speaker":self.speaker,"scores":self.scores,
             "canChoose":self.phase == Phase::Field && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())),
             "canBuzz":self.phase == Phase::Buzz && player.is_some_and(|id| !self.attempted.contains(id)),
@@ -390,7 +425,9 @@ impl Game {
     fn advance(&mut self, now: Instant) -> bool {
         match self.phase {
             Phase::Round => self.set_phase(Phase::Themes, Some(3000), now),
-            Phase::Themes => self.set_phase(Phase::Field, None, now),
+            Phase::Themes => self.set_phase(Phase::Building, Some(900), now),
+            Phase::Building => self.set_phase(Phase::Waiting, Some(1500), now),
+            Phase::Waiting => self.set_phase(Phase::Field, None, now),
             Phase::Auction => {
                 self.exclusive = self.top_bid.as_ref().map(|(id, _)| id.clone());
                 self.begin_reading(now);
@@ -408,21 +445,26 @@ impl Game {
                     .iter()
                     .all(|row| row.cells.iter().all(|cell| cell.used))
                 {
-                    if self.round + 1 == self.board.rounds.len() {
-                        let final_round = FinalRound::new(
-                            std::mem::take(&mut self.board.reserve),
-                            self.participants.clone(),
-                            &self.scores,
-                        );
-                        self.set_phase(Phase::Final, None, now);
-                        self.phase_id = final_round.id();
-                        self.final_round = Some(final_round);
-                    } else {
-                        self.round += 1;
-                        self.set_phase(Phase::Round, Some(2000), now);
-                    }
+                    self.set_phase(Phase::RoundComplete, None, now);
                 } else {
                     self.set_phase(Phase::Field, None, now);
+                }
+            }
+            Phase::RoundComplete => self.set_phase(Phase::RoundSummary, None, now),
+            Phase::RoundSummary => {
+                if self.round + 1 == self.board.rounds.len() {
+                    let final_round = FinalRound::new(
+                        std::mem::take(&mut self.board.reserve),
+                        self.participants.clone(),
+                        &self.scores,
+                    );
+                    self.set_phase(Phase::Final, None, now);
+                    self.phase_id = final_round.id();
+                    self.final_round = Some(final_round);
+                } else {
+                    self.round += 1;
+                    self.round_start_scores = self.scores.clone();
+                    self.set_phase(Phase::Round, Some(2000), now);
                 }
             }
             _ => return false,
@@ -479,6 +521,39 @@ impl Game {
                 Action::Skip {} if self.paused_at.is_some() && self.phase == Phase::Reading => {
                     self.paused_at = None;
                     self.set_phase(Phase::Review, None, now);
+                    return Ok(true);
+                }
+                Action::TransferScore {
+                    from,
+                    to,
+                    amount,
+                    reason,
+                } => {
+                    let reason = reason.trim();
+                    if from == to
+                        || !players.contains(from)
+                        || !players.contains(to)
+                        || !(1..=100000).contains(amount)
+                        || reason.is_empty()
+                        || reason.chars().count() > 120
+                    {
+                        return Err("INVALID_ADJUSTMENT");
+                    }
+                    *self.scores.entry(from.clone()).or_default() -= amount;
+                    *self.scores.entry(to.clone()).or_default() += amount;
+                    self.journal.extend([
+                        json!({"player":from,"delta":-amount,"reason":reason}),
+                        json!({"player":to,"delta":amount,"reason":reason}),
+                    ]);
+                    return Ok(true);
+                }
+                Action::Transfer { player } if self.phase == Phase::Field => {
+                    if !players.contains(player) {
+                        return Err("INVALID_RECIPIENT");
+                    }
+                    self.chooser = Some(player.clone());
+                    self.journal
+                        .push(json!({"player":player,"delta":0,"reason":"Передача хода"}));
                     return Ok(true);
                 }
                 Action::Finish {} => {
@@ -584,7 +659,11 @@ impl Game {
                         None
                     };
                 }
+                self.start_review = false;
                 self.set_phase(Phase::Round, Some(2000), now);
+            }
+            Action::RoomReview { open } if host && self.phase == Phase::Lobby => {
+                self.start_review = open;
             }
             Action::Settings(settings) if host && self.phase == Phase::Lobby => {
                 if [settings.read, settings.buzz, settings.answer]
@@ -624,6 +703,10 @@ impl Game {
                     return Err("INVALID_BID");
                 }
                 self.top_bid = Some((id.to_owned(), amount));
+                if self.bids.len() == 64 {
+                    self.bids.remove(0);
+                }
+                self.bids.push((id.to_owned(), amount));
             }
             Action::Advance {}
                 if host
@@ -631,9 +714,13 @@ impl Game {
                         self.phase,
                         Phase::Round
                             | Phase::Themes
+                            | Phase::Building
+                            | Phase::Waiting
                             | Phase::Auction
                             | Phase::Reading
                             | Phase::Review
+                            | Phase::RoundComplete
+                            | Phase::RoundSummary
                     ) =>
             {
                 self.advance(now);
@@ -653,6 +740,8 @@ impl Game {
                 self.speaker = None;
                 self.exclusive = None;
                 self.top_bid = None;
+                self.bids.clear();
+                self.verdict = None;
                 self.public_answer = false;
                 self.attempted.clear();
                 match event {
@@ -691,6 +780,7 @@ impl Game {
                     closed: players.len() == 1,
                 });
                 self.speaker = Some(id.to_owned());
+                self.verdict = None;
                 self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
             }
             Action::Publish {} if host && self.phase == Phase::Review => {
@@ -720,6 +810,7 @@ impl Game {
                 };
                 *self.scores.entry(speaker.clone()).or_default() += delta;
                 self.journal.push(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"}}));
+                self.verdict = Some(json!({"player":speaker,"correct":correct,"delta":delta}));
                 self.attempted.insert(speaker.clone());
                 if correct {
                     self.chooser = Some(speaker);
@@ -791,6 +882,19 @@ impl Game {
 
     pub fn journal(&self) -> &[Value] {
         &self.journal
+    }
+
+    pub fn topic_names(&self) -> Vec<&str> {
+        self.board
+            .rounds
+            .iter()
+            .flatten()
+            .map(|row| row.name.as_str())
+            .collect()
+    }
+
+    pub fn finished(&self) -> bool {
+        self.phase == Phase::Finished
     }
 
     pub fn accepting_players(&self) -> bool {

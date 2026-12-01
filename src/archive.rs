@@ -137,9 +137,18 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
 }
 
 pub fn decode(file: File, folder: &Path, play: bool) -> Result<Draft, ApiError> {
+    decode_with_progress(file, folder, play, |_, _| {})
+}
+
+pub fn decode_with_progress(
+    file: File,
+    folder: &Path,
+    play: bool,
+    mut notify: impl FnMut(u8, Option<&str>),
+) -> Result<Draft, ApiError> {
     let mut archive = ZipArchive::new(file).map_err(|_| invalid())?;
     let body = entry(&mut archive, "manifest.json", MANIFEST_LIMIT)?;
-    let manifest = read(&body)?;
+    let manifest = read(&body, &mut notify)?;
     if play && (manifest.draft || !manifest.pack.ready()) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -153,7 +162,8 @@ pub fn decode(file: File, folder: &Path, play: bool) -> Result<Draft, ApiError> 
     let required = manifest.pack.photo_ids();
     let mut unpacked = body.len();
     let mut staged = Vec::new();
-    for media in &manifest.media {
+    for (index, media) in manifest.media.iter().enumerate() {
+        notify((65 + index * 28 / manifest.media.len()) as u8, None);
         if !assets::valid_id(&media.id)
             || !declared.insert(media.id.as_str())
             || !required.contains(media.id.as_str())
@@ -249,7 +259,7 @@ fn entry<R: Read + Seek>(
     Ok(content)
 }
 
-fn read(bytes: &[u8]) -> Result<Manifest, ApiError> {
+fn read(bytes: &[u8], notify: &mut impl FnMut(u8, Option<&str>)) -> Result<Manifest, ApiError> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let pack = &manifest.pack;
     let mut ids = HashSet::new();
@@ -264,7 +274,11 @@ fn read(bytes: &[u8]) -> Result<Manifest, ApiError> {
     let mut cursor_found = pack.cursor.is_none();
     let mut pool_slots = HashSet::new();
     let mut round_slots = HashSet::new();
-    for topic in &pack.topics {
+    for (index, topic) in pack.topics.iter().enumerate() {
+        notify(
+            (35 + index * 29 / pack.topics.len()) as u8,
+            Some(&topic.name),
+        );
         if !ids.insert(topic.id)
             || topic.name.chars().count() > 120
             || topic.questions.len() > 100

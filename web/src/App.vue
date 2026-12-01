@@ -3,17 +3,125 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Builder from './Builder.vue'
 import Round from './Round.vue'
 import LobbySettings from './LobbySettings.vue'
+import LobbyPlayers from './LobbyPlayers.vue'
+import UiIcon from './UiIcon.vue'
+import UiDialog from './UiDialog.vue'
 import { newId } from './draft'
 import { diagnostic, downloadDiagnostics, pageId } from './diagnostics'
-import { api, ApiError, mediaPath, type Snapshot } from './api'
+import { api, ApiError, mediaPath, type Player, type Snapshot } from './api'
 
 const screen = ref<'game' | 'builder'>('game')
 const builderOpened = ref(false)
 const room = /^\/join\/([a-f0-9]+)\/?$/.exec(location.pathname)?.[1]
+const displayRoom = /^\/display\/([a-f0-9]+)\/?$/.exec(location.pathname)?.[1]
+const displayLinkOpen = ref(false)
+const displayLink = ref('')
+async function showDisplayLink() {
+  if (!snapshot.value) return
+  try {
+    const ticket = await api<{path:string}>('/rooms/' + snapshot.value.roomId + '/display', {})
+    displayLink.value = new URL(ticket.path, inviteOrigin.value).href
+    displayLinkOpen.value = true
+  } catch { error.value = 'Не удалось получить ссылку общего экрана.' }
+}
+async function returnToLobby() {
+  if (!snapshot.value) return
+  try { await api('/rooms/' + snapshot.value.roomId + '/reset', {}) }
+  catch { error.value = 'Не удалось вернуться в лобби.' }
+}
+async function copyDisplayLink() {
+  try { await navigator.clipboard.writeText(displayLink.value) }
+  catch { document.querySelector<HTMLInputElement>('#display-link')?.select() }
+}
 const snapshot = ref<Snapshot>()
 const name = ref('')
 const error = ref('')
 const busy = ref(true)
+const uploadProgress = ref<number>()
+const shownUploadProgress = computed(() => Math.max(uploadProgress.value ?? 0, snapshot.value?.importProgress?.[0] ?? 0))
+const uploadFailure = ref<'incomplete' | 'invalid' | null>(null)
+const uploadName = ref('')
+const dragging = ref(false)
+const hostNameDraft = ref('')
+const renameOpen = ref(false)
+const playerToRemove = ref<Player>()
+const editInvitation = ref(false)
+const joinMode = ref<'name' | 'code' | 'request'>('name')
+const recovery = ref('')
+const recoveryRequest = ref('')
+const dismissedRecovery = ref('')
+let recoveryTimer: number | undefined
+const pendingRecovery = computed(() => snapshot.value?.recoveryRequests?.find(request => request.id !== dismissedRecovery.value))
+async function finishRecovery() {
+  if (!room || !recoveryRequest.value) return
+  try {
+    const result = await api<{requestId?:string}>('/rooms/' + room + '/recover/' + recoveryRequest.value, {})
+    if (result.requestId) {
+      if (pageActive) recoveryTimer = window.setTimeout(finishRecovery, 1800)
+      return
+    }
+    recoveryRequest.value = ''
+    connect(await api<Snapshot>('/rooms/' + room + '/state?role=player'))
+  } catch (failure) {
+    recoveryRequest.value = ''
+    error.value = failure instanceof ApiError && failure.code === 'RECOVERY_DECLINED'
+      ? 'Ведущий отклонил запрос.' : 'Возврат места не завершился. Попробуйте ещё раз.'
+  }
+}
+async function resolveRecovery(approve: boolean) {
+  if (!snapshot.value || !pendingRecovery.value) return
+  const request = pendingRecovery.value.id
+  try {
+    await api('/rooms/' + snapshot.value.roomId + '/recover/' + request + '/decision', { approve })
+    dismissedRecovery.value = request
+  } catch { error.value = 'Не удалось обработать запрос возврата.' }
+}
+
+const joinError = ref('')
+const recoveryCopied = ref(false)
+const topicIndex = ref(0)
+const visibleTheme = computed(() => snapshot.value?.packTopics?.[topicIndex.value % (snapshot.value.packTopics?.length || 1)])
+let themeTimer: number | undefined
+const isHost = computed(() => snapshot.value?.role === 'host')
+const playStage = computed(() => screen.value === 'game' && !!snapshot.value?.game && snapshot.value.game.phase !== 'lobby')
+const waitingStage = computed(() => screen.value === 'game' && !playStage.value)
+const ownName = computed(() => snapshot.value?.players.find(player => player.id === snapshot.value?.playerId)?.name)
+const groupedRecovery = computed(() => snapshot.value?.recoveryCode?.match(/.{1,8}/g)?.join('–'))
+const firstName = computed(() => snapshot.value?.players.find(player => player.id === snapshot.value?.game?.settings.first)?.name)
+
+function openRename() {
+  hostNameDraft.value = snapshot.value?.hostName ?? ''
+  renameOpen.value = true
+}
+async function renameHost() {
+  try {
+    await api('/host/name', { name: hostNameDraft.value })
+    renameOpen.value = false
+  } catch { error.value = 'Не удалось изменить имя ведущего.' }
+}
+async function removeSeat() {
+  if (!snapshot.value || !playerToRemove.value) return
+  try {
+    await api('/rooms/' + snapshot.value.roomId + '/players/' + playerToRemove.value.id, undefined, 'DELETE')
+    playerToRemove.value = undefined
+  } catch { error.value = 'Не удалось удалить игрока.' }
+}
+async function copyRecovery() {
+  if (!snapshot.value?.recoveryCode) return
+  try {
+    await navigator.clipboard.writeText(snapshot.value.recoveryCode)
+    recoveryCopied.value = true
+  } catch {
+    const code = document.querySelector('#recovery-value')
+    if (code) {
+      const range = document.createRange()
+      range.selectNodeContents(code)
+      getSelection()?.removeAllRanges()
+      getSelection()?.addRange(range)
+    }
+  }
+}
+
 const connected = ref(false)
 const copied = ref(false)
 const receivedAt = ref(0)
@@ -137,6 +245,7 @@ function reconnectManually() {
 }
 
 function suspendConnection() {
+  window.clearTimeout(recoveryTimer)
   pageActive = false
   cancelRetry()
   const socket = channel
@@ -151,6 +260,7 @@ function suspendConnection() {
 
 function resumeConnection() {
   pageActive = true
+  if (recoveryRequest.value) void finishRecovery()
   scheduleReconnect()
 }
 
@@ -163,8 +273,18 @@ onMounted(async () => {
   window.addEventListener('pagehide', suspendConnection)
   window.addEventListener('pageshow', resumeConnection)
   document.addEventListener('visibilitychange', syncVisibility)
+  themeTimer = window.setInterval(() => {
+    if (!document.hidden && isHost.value && waitingStage.value) topicIndex.value++
+  }, 2000)
   try {
-    if (room) {
+    if (displayRoom) {
+      const secret = new URLSearchParams(location.hash.slice(1)).get('display')
+      if (secret) {
+        history.replaceState(null, '', location.pathname)
+        await api('/rooms/' + displayRoom + '/display/session', { secret })
+      }
+      connect(await api<Snapshot>('/rooms/' + displayRoom + '/state?role=display'))
+    } else if (room) {
       connect(await api<Snapshot>('/rooms/' + room + '/state?role=player'))
     } else {
       const secret = new URLSearchParams(location.hash.slice(1)).get('host')
@@ -177,7 +297,7 @@ onMounted(async () => {
   } catch (failure) {
     diagnostic('session.initialization_failed', { status: failure instanceof ApiError ? failure.status : null, role: room ? 'player' : 'host' })
     if (!(room && failure instanceof ApiError && failure.status === 401)) {
-      error.value = room ? 'Комната недоступна. Проверьте ссылку приглашения.' : 'Откройте ссылку ведущего из терминала.'
+      error.value = displayRoom ? 'Получите новую ссылку общего экрана у ведущего.' : room ? 'Комната недоступна. Проверьте ссылку приглашения.' : 'Откройте ссылку ведущего из терминала.'
     }
   } finally {
     busy.value = false
@@ -185,6 +305,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.clearInterval(themeTimer)
   window.removeEventListener('pagehide', suspendConnection)
   window.removeEventListener('pageshow', resumeConnection)
   document.removeEventListener('visibilitychange', syncVisibility)
@@ -192,10 +313,19 @@ onUnmounted(() => {
 })
 
 async function join() {
+  joinError.value = ''
   busy.value = true
   error.value = ''
   try {
-    await api('/rooms/' + room + '/join', { name: name.value })
+    const base = '/rooms/' + room
+    const response = joinMode.value === 'code'
+      ? await api<{requestId?:string}>(base + '/recover', { code: recovery.value.replaceAll('–', '') })
+      : await api<{requestId?:string}>(base + (joinMode.value === 'request' ? '/recover/name' : '/join'), { name: name.value })
+    if (response.requestId) {
+      recoveryRequest.value = response.requestId
+      recoveryTimer = window.setTimeout(finishRecovery, 1800)
+      return
+    }
     connect(await api<Snapshot>('/rooms/' + room + '/state?role=player'))
   } catch (failure) {
     const code = failure instanceof ApiError ? failure.code : ''
@@ -203,7 +333,12 @@ async function join() {
       NAME_TAKEN: 'Это имя уже занято. Введите другое.',
       ROOM_FULL: 'Все места заняты.',
       INVALID_NAME: 'Введите имя от 1 до 24 символов.',
+      RECOVERY_CODE_INVALID: 'Проверьте код и попробуйте ещё раз.',
+      GAME_STARTED: 'Партия уже началась. Если у вас есть место, воспользуйтесь повторным входом.',
+      RECOVERY_UNAVAILABLE: 'Место с таким именем не найдено или игрок ещё подключён.',
+      RECOVERY_PENDING: 'Запрос по этому месту уже ждёт решения ведущего.',
     }
+    joinError.value = code
     error.value = messages[code] ?? 'Не удалось войти в комнату.'
   } finally {
     busy.value = false
@@ -215,24 +350,41 @@ function send(type: string, payload: object = {}, phaseId = snapshot.value?.game
   if (type !== 'buzz.lockAck') error.value = ''
   channel.send(JSON.stringify({ id: newId(), type, phaseId, payload }))
 }
+function transferPack(file: File) {
+  return new Promise<{ status: number; body: Snapshot & {error?: {code?: string}} }>((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open('POST', '/api/v1/rooms')
+    request.responseType = 'json'
+    request.setRequestHeader('X-SelfGame-Page', pageId)
+    request.upload.onprogress = event => {
+      if (event.lengthComputable) uploadProgress.value = Math.round(event.loaded / event.total * 30)
+    }
+    request.upload.onload = () => { uploadProgress.value = 30 }
+    request.onload = () => resolve({ status: request.status, body: request.response })
+    request.onerror = () => reject(new Error('Upload failed'))
+    request.send(file)
+  })
+}
 async function uploadPack(file?: File) {
+  dragging.value = false
   if (!file || busy.value) return
   busy.value = true
+  uploadName.value = file.name
+  uploadProgress.value = 0
+  uploadFailure.value = null
   error.value = ''
   try {
-    const response = await fetch('/api/v1/rooms', { method: 'POST', body: file })
-    const data = await response.json()
-    if (!response.ok) {
-      error.value = data.error?.code === 'PACK_INCOMPLETE'
-        ? 'Не все данные пака заполнены. Откройте пак в конструкторе.'
-        : 'Не удалось открыть архив. Выберите ZIP пака из конструктора.'
+    const response = await transferPack(file)
+    if (response.status < 200 || response.status >= 300) {
+      uploadFailure.value = response.body?.error?.code === 'PACK_INCOMPLETE' ? 'incomplete' : 'invalid'
       return
     }
     checkResult.value = undefined
-    error.value = ''
-    if (!snapshot.value || data.revision >= snapshot.value.revision) snapshot.value = data
-  } catch { error.value = 'Ошибка загрузки архива.' }
-  finally { busy.value = false }
+    topicIndex.value = 0
+    uploadProgress.value = 100
+    if (!snapshot.value || response.body.revision >= snapshot.value.revision) snapshot.value = response.body
+  } catch { uploadFailure.value = 'invalid' }
+  finally { busy.value = false; uploadProgress.value = undefined }
 }
 
 function probeMedia(asset: CheckAsset, source: string): Promise<boolean> {
@@ -295,24 +447,32 @@ async function copyInvite() {
 </script>
 
 <template>
-  <header class="app-header"><strong class="brand"><img src="/icon-packs.png" alt="">Своя игра</strong><nav v-if="snapshot?.role === 'host'" class="mode-control" aria-label="Раздел приложения">
+  <header class="app-header"><strong class="brand"><img src="/icon-packs.png" alt="">Своя игра</strong><nav v-if="snapshot?.role === 'host' && !playStage" class="mode-control" aria-label="Раздел приложения">
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
-  </nav></header>
+  </nav><small v-if="displayRoom" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
   <aside v-if="reconnectExhausted" class="connection-notice">
     <p role="status">Соединение с сервером потеряно. После перезапуска сервера понадобится новая ссылка.</p>
     <button type="button" @click="reconnectManually">Повторить подключение</button>
   </aside>
-  <main>
+  <main :class="{ 'waiting-surface': waitingStage, 'playing-surface': playStage }">
+    <div v-if="waitingStage" class="ambient-shapes" aria-hidden="true"></div>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
     <Builder v-if="builderOpened" v-show="screen === 'builder'" />
     <Round v-if="screen === 'game' && snapshot?.game && snapshot.game.phase !== 'lobby'"
-      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt"  :connected="connected" :error="error" @command="send" />
-    <section v-else-if="screen === 'game' && snapshot?.role === 'host' && !snapshot.packName" class="panel upload"
-      @dragover.prevent @drop.prevent="uploadPack($event.dataTransfer?.files[0])">
-      <h1>Загрузите пак для игры</h1><p>Перетащите ZIP из конструктора или выберите файл.</p>
-      <button class="primary" :disabled="busy" @click="packInput?.click()">{{ busy ? 'Проверяем пак…' : 'Выбрать ZIP…' }}</button>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
+      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt"  :connected="connected" :error="error" @command="send" @lobby="returnToLobby" />
+    <section v-else-if="screen === 'game' && isHost && (uploadProgress !== undefined || !snapshot?.packName)" class="panel upload-panel"
+      @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="uploadPack($event.dataTransfer?.files[0])">
+      <div class="panel-head"><h1>{{ uploadProgress === undefined ? 'Игровой пак' : 'Подготовка игры' }}</h1></div>
+      <div v-if="uploadProgress === undefined" class="upload-drop" :class="{ dragging }">
+        <img src="/icon-packs.png" alt=""><h2>Загрузите пак для игры</h2>
+        <p>Перетащите ZIP из конструктора или выберите его на устройстве.</p>
+        <button class="primary" :disabled="busy" @click="packInput?.click()">Выбрать архив…</button>
+      </div>
+      <div v-else class="upload-progress">
+        <div class="upload-ring"  :style="{ '--progress': shownUploadProgress + '%' }"><div><strong>{{ shownUploadProgress }}%</strong><small>{{ uploadName }}</small></div></div>
+        <ol><li :class="{ active: uploadProgress < 30, good: uploadProgress >= 30 }">{{ uploadProgress >= 30 ? '✓ ' : '' }}Загрузка архива</li><li :class="{ active: uploadProgress >= 30 && uploadProgress < 100 }">Проверка пака и подготовка лобби<small v-if="snapshot?.importProgress?.[1]"> · {{ snapshot.importProgress[1] }}</small></li><li :class="{ good: uploadProgress === 100 }">Готово к игре</li></ol>
+      </div>
     </section>
     <div v-else-if="screen === 'game' && startConfirmation && snapshot?.game" class="round-wrap">
       <section class="panel announcement">
@@ -325,31 +485,41 @@ async function copyInvite() {
         <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.answer }} с</p>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <div class="start-actions">
-          <button :disabled="starting" @click="startConfirmation = false">В лобби</button>
+          <button :disabled="starting" @click="startConfirmation = false; send('room.review',{open:false})">В лобби</button>
           <button class="primary" :disabled="!connected || starting || !snapshot.players.some(player => player.connected)" @click="startGame">Подтвердить и начать →</button>
         </div>
       </section>
     </div>
-    <section v-else-if="snapshot && screen === 'game'" class="panel">
+    <section v-else-if="snapshot && screen === 'game'" class="lobby-shell" :class="{ 'player-lobby': !isHost }">
+      <button v-if="!isHost && groupedRecovery" class="recovery-block" @click="copyRecovery">
+        <span>{{ recoveryCopied ? 'Код скопирован' : 'Код восстановления места' }}</span><strong id="recovery-value">{{ groupedRecovery }}</strong>
+      </button>
+      <div class="panel lobby-panel">
       <div class="panel-head">
-        <div><small>Ведущий · {{ snapshot.hostName }}</small><h1>{{ snapshot.packName || 'Лобби' }}</h1></div>
-        <span class="status"><i :class="{ ready: connected }"></i>{{ connected ? 'Ожидаем старта' : 'Подключаемся…' }}</span>
-      </div>
-      <div class="columns">
-        <div v-if="snapshot.role === 'host'" class="invite">
-          <h2>Приглашение в игру</h2>
-          <label for="address">Адрес компьютера в локальной сети</label>
-          <input id="address" v-model.trim="inviteOrigin" @input="copied = false">
-          <div class="copy"><input id="invite" readonly :value="invite" aria-label="Ссылка приглашения"><button @click="copyInvite">{{ copied ? 'Скопировано' : 'Копировать' }}</button></div>
-        </div>
         <div>
-          <h2>Игроки <small>{{ snapshot.players.length }} / 8</small></h2>
-          <ul class="players">
-            <li v-for="player in snapshot.players" :key="player.id"><span>{{ player.name }}</span><small v-if="snapshot.playerId === player.id">Вы</small><small v-else-if="!player.connected">Нет связи</small></li>
-            <li v-for="place in 8 - snapshot.players.length" :key="place" class="empty">Место {{ snapshot.players.length + place }}</li>
-          </ul>
+          <small v-if="isHost">Лобби　/　Ведущий · {{ snapshot.hostName }} <button class="quiet-icon" title="Имя ведущего" aria-label="Изменить имя ведущего" @click="openRename"><UiIcon name="edit"/></button></small>
+          <small v-else>Вы в игре · {{ ownName }}</small>
+          <h1>{{ snapshot.packName || 'Лобби' }}</h1>
         </div>
+        <button v-if="isHost" class="inline-icon" :disabled="busy || checking" @click="packInput?.click()"><UiIcon name="upload"/> Загрузить пак</button>
+        <span v-else class="status">Лобби <i :class="{ ready: connected }"></i>{{ connected ? (snapshot.game?.startReview ? 'Ведущий проверяет пак' : 'Ожидаем старта') : 'Подключаемся…' }}</span>
       </div>
+      <div v-if="isHost" class="columns lobby-columns">
+        <div class="invite">
+          <div v-if="visibleTheme" class="theme-highlight"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>
+          <h2>Приглашение в игру</h2>
+          <div class="copy"><input id="invite" readonly :value="invite" aria-label="Ссылка приглашения"><button @click="copyInvite">{{ copied ? 'Скопировано' : 'Копировать' }}</button></div>
+          <button class="address-toggle" @click="editInvitation = !editInvitation">Адрес подключения</button>
+          <div v-if="editInvitation"><label for="address">Адрес компьютера в локальной сети</label><input id="address" v-model.trim="inviteOrigin" @input="copied = false"></div>
+          <dl v-if="snapshot.game" class="room-facts">
+            <div><dt>Чтение / сигнал / ответ</dt><dd>{{ snapshot.game.settings.read }} / {{ snapshot.game.settings.buzz }} / {{ snapshot.game.settings.answer }} с</dd></div>
+            <div><dt>Коты / аукционы</dt><dd>{{ snapshot.game.settings.cats }} / {{ snapshot.game.settings.auctions }}</dd></div>
+            <div><dt>Медиа / штраф</dt><dd>{{ snapshot.game.settings.autoplay ? 'Авто' : 'Вручную' }} / {{ snapshot.game.settings.penalty ? 'Вкл.' : 'Выкл.' }}</dd></div>
+          </dl>
+        </div>
+        <div><h2>Игроки <small>{{ snapshot.players.length }} / 8</small></h2><LobbyPlayers :players="snapshot.players" host @remove="playerToRemove = $event" /></div>
+      </div>
+      <details v-else class="player-list-disclosure"><summary>Игроки <small>{{ snapshot.players.length }} / 8</small></summary><LobbyPlayers :players="snapshot.players" :mine="snapshot.playerId" /></details>
       <dialog v-if="settingsBox && snapshot.role === 'host' && snapshot.game" ref="settingsDialog" class="settings-dialog"
         aria-labelledby="settings-title" @close="settingsBox = false">
         <LobbySettings :game="snapshot.game" :players="snapshot.players"
@@ -365,21 +535,62 @@ async function copyInvite() {
       </dialog>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <div v-if="snapshot.role === 'host' && snapshot.game" class="lobby-foot">
-        <button :disabled="busy || checking" @click="packInput?.click()">Заменить пак</button>
-        <button :disabled="!connected" aria-label="Настройки лобби" title="Настройки лобби" @click="showSettings">⚙</button>
-        <button class="primary" :disabled="!connected || !snapshot.players.some(player => player.connected) || busy || checking || !!checkResult?.issues.length" @click="startConfirmation = true">Начать игру →</button>
+        <button type="button" class="inline-icon" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button>
+        <small class="lobby-turn">Первый ход · {{ firstName || 'жеребьёвка при старте' }}</small>
+        <button :disabled="!connected" class="icon-button" aria-label="Настройки лобби" title="Настройки лобби" @click="showSettings"><UiIcon name="settings"/></button>
+        <button class="primary" :disabled="!connected || !snapshot.players.some(player => player.connected) || busy || checking || !!checkResult?.issues.length" @click="startConfirmation = true; send('room.review',{open:true})">Начать игру →</button>
+      </div>
       </div>
     </section>
-    <section v-else-if="!snapshot" class="panel entry">
-      <h1>{{ room ? 'Вход в игру' : 'Ведущий' }}</h1>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
-      <form v-if="room" @submit.prevent="join">
-        <label for="name">Имя игрока</label>
-        <input id="name" v-model="name" required maxlength="24" autocomplete="nickname">
-        <button class="primary" :disabled="busy">Войти в игру</button>
-      </form>
-      <p v-else-if="busy" role="status">Открываем лобби…</p>
+    <section v-else-if="!snapshot" class="panel entry join-panel">
+      <div class="panel-head"><div><small>Своя игра</small><h1>{{ room ? (joinMode !== 'name' ? 'Повторный вход' : joinError === 'ROOM_FULL' || joinError === 'GAME_STARTED' ? 'Вход недоступен' : 'Вход в игру') : displayRoom ? 'Общий экран' : 'Ведущий' }}</h1></div></div>
+      <div class="join-body">
+        <p v-if="error" role="alert" class="error">{{ error }}</p>
+        <p v-if="recoveryRequest" role="status">Ожидаем подтверждения ведущего…</p>
+        <form v-else-if="room" @submit.prevent="join">
+          <div v-if="joinMode !== 'name'" class="segmented">
+            <button type="button" :aria-pressed="joinMode === 'code'" @click="joinMode = 'code'; error = ''">По коду</button>
+            <button type="button" :aria-pressed="joinMode === 'request'" @click="joinMode = 'request'; error = ''">Без кода</button>
+          </div>
+          <template v-if="joinMode === 'code'"><label for="seat-code">Код восстановления</label><input id="seat-code" v-model="recovery" required maxlength="48" autocapitalize="characters" spellcheck="false"></template>
+          <template v-else><label for="name">Имя игрока</label><input id="name" v-model="name" required maxlength="24" autocomplete="nickname"></template>
+          <small v-if="joinMode === 'request'">Введите имя, которое использовали в игре. Ведущий подтвердит возврат вашего места.</small>
+          <button class="primary" :disabled="busy">{{ joinMode === 'name' ? 'Войти в игру' : joinMode === 'code' ? 'Вернуть место' : 'Запросить возврат' }}</button>
+          <button type="button" @click="joinMode = joinMode === 'name' ? 'code' : 'name'; error = ''; joinError = ''">{{ joinMode === 'name' ? 'Повторный вход' : 'Вход нового игрока' }}</button>
+        </form>
+        <p v-else-if="busy" role="status">Открываем лобби…</p>
+      </div>
     </section>
+    <aside v-if="uploadFailure === 'incomplete'" class="upload-toast" role="alert">
+      <div><strong>Не все данные пака заполнены</strong><p>Откройте пак в конструкторе и заполните оставшиеся карточки.</p></div>
+      <button aria-label="Закрыть сообщение" @click="uploadFailure = null">×</button>
+    </aside>
+    <UiDialog v-if="uploadFailure === 'invalid'" title="Ошибка импорта" @close="uploadFailure = null">
+      <strong>{{ uploadName }}</strong><p>Архив не удалось прочитать. Выберите ZIP, экспортированный из конструктора.</p>
+      <template #actions><button @click="uploadFailure = null">Закрыть</button><button class="primary" @click="uploadFailure = null; packInput?.click()">Выбрать другой файл</button></template>
+    </UiDialog>
+    <UiDialog v-if="!snapshot && joinError === 'NAME_TAKEN'" title="Имя уже занято" @close="joinError = ''">
+      <p>Имя <strong>{{ name }}</strong> уже используется в этой игре.</p>
+      <template #actions><button @click="joinError = ''; error = ''; joinMode = 'code'">Повторный вход</button><button class="primary" @click="joinError = ''; error = ''">Сменить имя</button></template>
+    </UiDialog>
+    <UiDialog v-if="displayLinkOpen" title="Общий экран" @close="displayLinkOpen = false">
+      <label>Ссылка для отдельного экрана<input id="display-link" readonly :value="displayLink" @focus="($event.target as HTMLInputElement).select()"></label>
+      <template #actions><button @click="displayLinkOpen = false">Закрыть</button><button class="primary" @click="copyDisplayLink">Копировать</button></template>
+    </UiDialog>
+    <UiDialog v-if="renameOpen" title="Имя ведущего" @close="renameOpen = false">
+      <form id="host-rename" @submit.prevent="renameHost"><label>Как к вам обращаться?<input v-model.trim="hostNameDraft" autofocus maxlength="24" required></label></form>
+      <p v-if="error" role="alert" class="error">{{ error }}</p>
+      <template #actions><button @click="renameOpen = false">Отмена</button><button class="primary" form="host-rename">Сохранить</button></template>
+    </UiDialog>
+    <UiDialog v-if="isHost && pendingRecovery" title="Возврат места" @close="resolveRecovery(false)">
+      <div class="section-heading"><strong>{{ pendingRecovery.name }}</strong><small>Место {{ pendingRecovery.seat + 1 }}<template v-if="snapshot?.game"> · {{ snapshot.game.scores[pendingRecovery.player] ?? 0 }} очков</template></small></div>
+      <p>Игрок запрашивает доступ с другого устройства. После подтверждения он продолжит игру на своём месте.</p>
+      <template #actions><button @click="resolveRecovery(false)">Отмена</button><button class="primary" @click="resolveRecovery(true)">Передать место</button></template>
+    </UiDialog>
+    <UiDialog v-if="playerToRemove" title="Удалить игрока" @close="playerToRemove = undefined">
+      <strong>{{ playerToRemove.name }}</strong><p>Место освободится, и игрок покинет лобби.</p>
+      <template #actions><button @click="playerToRemove = undefined">Отмена</button><button class="danger" @click="removeSeat">Удалить игрока</button></template>
+    </UiDialog>
   </main>
   <footer class="diagnostic-footer"><button type="button" @click="downloadDiagnostics">Скачать журнал диагностики</button></footer>
 </template>

@@ -164,6 +164,8 @@ async fn read_question(
 struct Summary {
     id: Uuid,
     title: String,
+    rounds: usize,
+    progress: crate::pack::Progress,
 }
 
 async fn list(
@@ -184,6 +186,8 @@ async fn list(
                         serde_json::from_str(&body.map_err(database)?).map_err(database)?;
                     Ok(Summary {
                         id: draft.id,
+                        rounds: draft.rounds.len(),
+                        progress: draft.progress(),
                         title: draft.title,
                     })
                 })

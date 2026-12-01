@@ -42,12 +42,38 @@ struct Room {
     host_connections: usize,
     player_connections: HashMap<String, usize>,
     game: Option<Game>,
+    pack: Option<crate::pack::Draft>,
     pack_name: Option<String>,
+    import_progress: Option<(u8, Option<String>)>,
     pack_photos: HashMap<String, Vec<String>>,
     seats: HashMap<String, Player>,
+    recovery: HashMap<String, String>,
+    requests: HashMap<String, SeatRequest>,
+    display_key: Option<String>,
+    display_session: Option<String>,
     revision: u64,
     receipts: HashMap<(String, String), u64>,
     receipt_order: std::collections::VecDeque<(String, String)>,
+}
+
+struct SeatRequest {
+    player: String,
+    created: Instant,
+    decision: Option<bool>,
+}
+
+impl SeatRequest {
+    fn expired(&self) -> bool {
+        self.created.elapsed() >= Duration::from_secs(120)
+    }
+}
+
+#[derive(Serialize)]
+struct RecoveryNotice {
+    id: String,
+    player: String,
+    name: String,
+    seat: usize,
 }
 
 impl Room {
@@ -81,6 +107,10 @@ pub struct Snapshot {
     game: Option<serde_json::Value>,
     pack_name: Option<String>,
     players: Vec<Player>,
+    recovery_code: Option<String>,
+    pack_topics: Vec<String>,
+    import_progress: Option<(u8, Option<String>)>,
+    recovery_requests: Vec<RecoveryNotice>,
 }
 
 #[derive(Debug)]
@@ -125,9 +155,15 @@ impl Lobby {
                     host_connections: 0,
                     player_connections: HashMap::new(),
                     game: None,
+                    pack: None,
                     pack_name: None,
+                    import_progress: None,
                     pack_photos: HashMap::new(),
                     seats: HashMap::new(),
+                    recovery: HashMap::new(),
+                    requests: HashMap::new(),
+                    display_key: None,
+                    display_session: None,
                     revision: 0,
                     receipts: HashMap::new(),
                     receipt_order: std::collections::VecDeque::new(),
@@ -148,6 +184,9 @@ impl Lobby {
         }
         let (role, player_id) = match session {
             Session::Host(key) if room.host_session.as_ref() == Some(key) => ("host", None),
+            Session::Display(key) if room.display_session.as_ref() == Some(key) => {
+                ("display", None)
+            }
             Session::Player(key) => (
                 "player",
                 Some(room.seats.get(key).ok_or_else(unauthorized)?.id.clone()),
@@ -167,6 +206,43 @@ impl Lobby {
                 .as_ref()
                 .map(|game| game.view(role == "host", player_id.as_deref(), Instant::now())),
             pack_name: room.pack_name.clone(),
+            import_progress: if role == "host" {
+                room.import_progress.clone()
+            } else {
+                None
+            },
+            recovery_code: player_id
+                .as_ref()
+                .and_then(|id| room.recovery.get(id))
+                .cloned(),
+            pack_topics: if role == "host" {
+                room.game
+                    .as_ref()
+                    .filter(|game| game.accepting_players())
+                    .map(|game| game.topic_names().into_iter().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            recovery_requests: if role == "host" {
+                room.requests
+                    .iter()
+                    .filter(|(_, pending)| pending.decision.is_none() && !pending.expired())
+                    .filter_map(|(id, pending)| {
+                        room.seats
+                            .values()
+                            .find(|p| p.id == pending.player)
+                            .map(|p| RecoveryNotice {
+                                id: id.clone(),
+                                player: p.id.clone(),
+                                name: p.name.clone(),
+                                seat: p.seat,
+                            })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             player_id,
             players,
         })
@@ -188,15 +264,19 @@ impl Lobby {
                             .is_some_and(|game| game.pause_for_host_disconnect(Instant::now()))
                 }
             }
+            Session::Display(_) => false,
             Session::Player(key) => {
                 let count = room.player_connections.entry(key.clone()).or_default();
                 let was_online = *count > 0;
                 if online {
                     *count += 1;
                 } else {
-                    *count -= 1;
+                    *count = count.saturating_sub(1);
                 }
                 let is_online = *count > 0;
+                if !is_online {
+                    room.player_connections.remove(key);
+                }
                 if let Some(player) = room.seats.get_mut(key) {
                     player.connected = is_online;
                 }
@@ -283,6 +363,7 @@ impl Lobby {
 }
 
 enum Session {
+    Display(String),
     Host(String),
     Player(String),
 }
@@ -397,17 +478,283 @@ pub async fn join(
     let player = Player {
         id: token(),
         name: name.to_owned(),
-        seat: room.seats.len(),
+        seat: (0..8)
+            .find(|seat| !room.seats.values().any(|p| p.seat == *seat))
+            .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "ROOM_FULL"))?,
         connected: false,
     };
     let key = token();
     room.seats.insert(key.clone(), player.clone());
+    room.recovery
+        .insert(player.id.clone(), token().to_uppercase());
     room.revision += 1;
     state.changes.send_replace(room.revision);
     Ok((
         StatusCode::CREATED,
         set_cookie("sg_player", &key, &format!("/api/v1/rooms/{id}")),
         Json(player),
+    )
+        .into_response())
+}
+
+pub async fn rename_host(
+    State(state): State<Lobby>,
+    headers: HeaderMap,
+    Json(input): Json<Join>,
+) -> Result<StatusCode, ApiError> {
+    state.verify_host(&headers)?;
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_NAME",
+        ));
+    }
+    let mut room = state.inner.lock().unwrap();
+    room.host_name = name.to_owned();
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_player(
+    State(state): State<Lobby>,
+    Path((id, player)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    state.verify_host(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    if room.game.as_ref().is_some_and(|g| !g.accepting_players()) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "GAME_STARTED"));
+    }
+    let seat = room
+        .seats
+        .iter()
+        .find_map(|(key, seat)| (seat.id == player).then(|| key.clone()))
+        .ok_or_else(room_missing)?;
+    room.seats.remove(&seat);
+    room.recovery.remove(&player);
+    room.requests.retain(|_, request| request.player != player);
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Recovery {
+    code: String,
+}
+
+pub async fn recover(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Recovery>,
+) -> Result<Response, ApiError> {
+    check_origin(&headers)?;
+    let code = input
+        .code
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    let player_id = room
+        .recovery
+        .iter()
+        .find(|(_, value)| **value == code)
+        .map(|(id, _)| id.as_str())
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "RECOVERY_CODE_INVALID"))?;
+    let player_id = player_id.to_owned();
+    if room
+        .seats
+        .values()
+        .any(|p| p.id == player_id && p.connected)
+        && cookie(&headers, "sg_player")
+            .and_then(|key| room.seats.get(key))
+            .is_none_or(|p| p.id != player_id)
+    {
+        return queue_recovery(&state, &mut room, player_id);
+    }
+    transfer_seat(&state, &mut room, &id, &player_id)
+}
+
+fn transfer_seat(
+    state: &Lobby,
+    room: &mut Room,
+    id: &str,
+    player_id: &str,
+) -> Result<Response, ApiError> {
+    let old_key = room
+        .seats
+        .iter()
+        .find_map(|(key, player)| (player.id == player_id).then(|| key.clone()))
+        .ok_or_else(room_missing)?;
+    let mut player = room.seats.remove(&old_key).ok_or_else(room_missing)?;
+    player.connected = false;
+    let key = token();
+    room.seats.insert(key.clone(), player.clone());
+    room.requests
+        .retain(|_, request| request.player != player_id);
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok((
+        set_cookie("sg_player", &key, &format!("/api/v1/rooms/{id}")),
+        Json(player),
+    )
+        .into_response())
+}
+
+fn queue_recovery(state: &Lobby, room: &mut Room, player: String) -> Result<Response, ApiError> {
+    room.requests.retain(|_, request| !request.expired());
+    if room
+        .requests
+        .values()
+        .any(|request| request.player == player && request.decision.is_none())
+    {
+        return Err(ApiError::new(StatusCode::CONFLICT, "RECOVERY_PENDING"));
+    }
+    let id = token();
+    room.requests.insert(
+        id.clone(),
+        SeatRequest {
+            player,
+            created: Instant::now(),
+            decision: None,
+        },
+    );
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({"requestId":id})),
+    )
+        .into_response())
+}
+
+pub async fn recover_by_name(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Join>,
+) -> Result<Response, ApiError> {
+    check_origin(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    let name = input.name.trim().to_lowercase();
+    let player = room
+        .seats
+        .values()
+        .find(|p| p.name.to_lowercase() == name && !p.connected)
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "RECOVERY_UNAVAILABLE"))?
+        .id
+        .clone();
+    queue_recovery(&state, &mut room, player)
+}
+
+pub async fn recovery_result(
+    State(state): State<Lobby>,
+    Path((id, request)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    check_origin(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    let pending = room
+        .requests
+        .get(&request)
+        .filter(|request| !request.expired())
+        .ok_or_else(room_missing)?;
+    match pending.decision {
+        None => Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({"requestId":request})),
+        )
+            .into_response()),
+        Some(false) => Err(ApiError::new(StatusCode::FORBIDDEN, "RECOVERY_DECLINED")),
+        Some(true) => {
+            let player = pending.player.clone();
+            transfer_seat(&state, &mut room, &id, &player)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Decision {
+    approve: bool,
+}
+
+pub async fn decide_recovery(
+    State(state): State<Lobby>,
+    Path((id, request)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<Decision>,
+) -> Result<StatusCode, ApiError> {
+    state.verify_host(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    let pending = room
+        .requests
+        .get_mut(&request)
+        .filter(|request| !request.expired() && request.decision.is_none())
+        .ok_or_else(room_missing)?;
+    pending.decision = Some(input.approve);
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn display_link(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.verify_host(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    let key = token();
+    room.display_key = Some(key.clone());
+    Ok(Json(
+        serde_json::json!({"path":format!("/display/{id}#display={key}")}),
+    ))
+}
+
+pub async fn display_session(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Start>,
+) -> Result<Response, ApiError> {
+    check_origin(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    if room.display_key.as_deref() != Some(input.secret.as_str()) {
+        return Err(unauthorized());
+    }
+    room.display_key = None;
+    let session = token();
+    room.display_session = Some(session.clone());
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok((
+        StatusCode::NO_CONTENT,
+        set_cookie("sg_display", &session, &format!("/api/v1/rooms/{id}")),
     )
         .into_response())
 }
@@ -421,6 +768,11 @@ pub struct Role {
 
 impl Role {
     fn session(&self, headers: &HeaderMap) -> Result<Session, ApiError> {
+        if self.role.as_deref() == Some("display") {
+            return cookie(headers, "sg_display")
+                .map(|key| Session::Display(key.to_owned()))
+                .ok_or_else(unauthorized);
+        }
         if self.role.as_deref() != Some("player")
             && let Some(key) = cookie(headers, "sg_host")
         {
@@ -543,6 +895,21 @@ async fn stream(
     state.socket_presence(&session, false);
 }
 
+struct ImportProgress(Lobby);
+impl ImportProgress {
+    fn set(&self, value: Option<(u8, Option<String>)>) {
+        let mut room = self.0.inner.lock().unwrap();
+        room.import_progress = value;
+        room.revision += 1;
+        self.0.changes.send_replace(room.revision);
+    }
+}
+impl Drop for ImportProgress {
+    fn drop(&mut self) {
+        self.set(None);
+    }
+}
+
 pub async fn load_pack(
     State(state): State<Lobby>,
     headers: HeaderMap,
@@ -557,8 +924,17 @@ pub async fn load_pack(
         .await
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "PACK_CHECK_FAILED"))?;
     let file = archive::receive(body, &photos).await?;
-    let (name, board, ids) = tokio::task::spawn_blocking(move || {
-        let pack = archive::decode(file, &photos, true)?;
+    let progress = ImportProgress(state.clone());
+    progress.set(Some((32, None)));
+    let worker = state.clone();
+    let (pack, board, ids, _import) = tokio::task::spawn_blocking(move || {
+        let _progress = progress;
+        let pack = archive::decode_with_progress(file, &photos, true, |percent, name| {
+            let mut room = worker.inner.lock().unwrap();
+            room.import_progress = Some((percent, name.map(str::to_owned)));
+            room.revision += 1;
+            worker.changes.send_replace(room.revision);
+        })?;
         let mut ids = HashMap::<String, Vec<String>>::new();
         for topic in &pack.topics {
             for (index, card) in topic.questions.iter().enumerate() {
@@ -576,14 +952,16 @@ pub async fn load_pack(
                 }
             }
         }
-        Ok::<_, ApiError>((pack.title.clone(), Board::from_pack(pack), ids))
+        let board = Board::from_pack(pack.clone());
+        Ok::<_, ApiError>((pack, board, ids, _import))
     })
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED"))??;
     let id = {
         let mut room = state.inner.lock().unwrap();
         room.game = Some(Game::new(board));
-        room.pack_name = Some(name);
+        room.pack_name = Some(pack.title.clone());
+        room.pack = Some(pack);
         room.pack_photos = ids;
         room.revision += 1;
         state.changes.send_replace(room.revision);
@@ -591,6 +969,35 @@ pub async fn load_pack(
     };
     let view = state.view(&id, &Role::default().session(&headers)?)?;
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+pub async fn reset_game(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    state.verify_host(&headers)?;
+    let pack = {
+        let room = state.inner.lock().unwrap();
+        if room.id != id {
+            return Err(room_missing());
+        }
+        if !room.game.as_ref().is_some_and(Game::finished) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "GAME_ACTIVE"));
+        }
+        room.pack.clone().ok_or_else(room_missing)?
+    };
+    let board = tokio::task::spawn_blocking(move || Board::from_pack(pack))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED"))?;
+    let mut room = state.inner.lock().unwrap();
+    if !room.game.as_ref().is_some_and(Game::finished) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "GAME_ACTIVE"));
+    }
+    room.game = Some(Game::new(board));
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn media(
@@ -608,6 +1015,7 @@ pub async fn media(
         let is_host = match &session {
             Session::Host(key) if inner.host_session.as_ref() == Some(key) => true,
             Session::Player(key) if inner.seats.contains_key(key) => false,
+            Session::Display(key) if inner.display_session.as_ref() == Some(key) => false,
             _ => return Err(unauthorized()),
         };
         let preflight = is_host

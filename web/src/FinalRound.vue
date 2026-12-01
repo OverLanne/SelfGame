@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
+import UiIcon from './UiIcon.vue'
 import { mediaPath, type FinalView, type Snapshot } from './api'
 
 const props = defineProps<{ final: FinalView; snapshot: Snapshot; connected: boolean }>()
@@ -10,6 +11,7 @@ const answer = ref('')
 const showList = ref(false)
 const me = computed(() => props.snapshot.playerId ?? '')
 const host = computed(() => props.snapshot.role === 'host')
+const playerView = computed(() => props.snapshot.role === 'player')
 const points = computed(() => Math.max(0, props.snapshot.game?.scores[me.value] ?? 0))
 const ready = computed(() => props.final.stage === 'bets' ? props.final.betReady : props.final.answerReady)
 const name = (id: string) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
@@ -18,36 +20,40 @@ watch(() => props.final.stage, () => { showList.value = false })
 
 <template>
   <article class="live-question final-scene">
-    <small>Финал</small>
-    <h2>{{ final.stage === 'themes' ? 'Исключение тем' : final.stage === 'bets' ? 'Закрытые ставки' : final.stage === 'answers' ? 'Последний вопрос' : 'Пошаговый разбор' }}</h2>
+    <div class="game-panel-head"><h2>{{ final.stage === 'themes' ? 'Исключение тем' : final.stage === 'bets' ? 'Закрытые ставки' : final.stage === 'answers' ? 'Последний вопрос' : 'Пошаговый разбор' }}</h2><small v-if="final.stage !== 'themes'">{{ final.themes[0] }}</small></div>
     <template v-if="final.stage === 'themes'">
-      <p>Исключает тему · {{ name(final.turn ?? '') }}</p>
-      <div class="topicCards">
-        <button v-for="(theme, index) in final.themes" :key="theme" :disabled="!connected || final.turn !== me"
-          @click="emit('command','final.exclude',{index})">{{ theme }}</button>
+      <div class="final-stage-card"><small>Темы финала</small><strong>Исключение тем</strong><p>Исключает тему · {{ name(final.turn ?? '') }}</p>
+        <div class="topicCards">
+          <button v-for="(theme, index) in final.themes" :key="theme" :disabled="!connected || final.turn !== me"
+            @click="emit('command','final.exclude',{index})">{{ theme }}</button>
+        </div>
       </div>
     </template>
     <template v-else>
-      <p>{{ final.themes[0] }}</p>
-      <h3 v-if="final.prompt">{{ final.prompt }}</h3>
-      <MediaView v-if="final.promptPhoto && (host || !final.promptMime || final.promptMime.startsWith('image/'))"
-        :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" />
-      <div v-if="final.stage === 'bets' || final.stage === 'answers'" class="question-meta">
-        <span>Готовы · {{ ready.length }} / {{ final.participants.length }}</span>
-        <button v-if="host" title="Открыть список" aria-label="Открыть список" :aria-expanded="showList" @click="showList = !showList">☷</button>
+      <div class="final-stage-card">
+        <small>{{ final.stage === 'bets' ? 'Тема финала' : final.themes[0] }}</small>
+        <strong v-if="final.stage === 'bets'">{{ final.themes[0] }}</strong>
+        <h3 v-if="final.prompt">{{ final.prompt }}</h3>
+        <p v-if="final.stage === 'bets'">Каждый ставит от 0 до своего счёта.</p>
+        <MediaView v-if="final.promptPhoto && (host || !final.promptMime || final.promptMime.startsWith('image/'))"
+          :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" />
       </div>
-      <ul v-if="host && showList" class="players">
+      <div v-if="final.stage === 'bets' || final.stage === 'answers'" class="final-controls">
+        <strong>{{ final.stage === 'bets' ? 'Ставки приняты' : 'Ответы получены' }}　{{ ready.length }} / {{ final.participants.length }}</strong>
+        <button v-if="host" class="icon-button" title="Открыть список" aria-label="Открыть список" :aria-expanded="showList" @click="showList = !showList"><UiIcon name="list"/></button>
+      </div>
+      <ul v-if="host && showList" class="players final-private-list">
         <li v-for="id in final.participants" :key="id">
           <strong>{{ name(id) }}</strong>
           <span v-if="final.stage === 'bets'">{{ final.bets?.[id] ?? 'Ожидаем ставку' }}</span>
           <span v-else>{{ ready.includes(id) ? final.answers?.[id] ?? 'Пропуск' : 'Ожидаем ответ' }}</span>
         </li>
       </ul>
-      <form v-if="!host && final.stage === 'bets' && !final.betReady.includes(me)" class="edit" @submit.prevent="emit('command','final.bet',{amount:bet})">
+      <form v-if="playerView && final.stage === 'bets' && !final.betReady.includes(me)" class="edit" @submit.prevent="emit('command','final.bet',{amount:bet})">
         <label>Ваша ставка<input v-model.number="bet" type="number" min="0" :max="points" required></label>
         <button class="primary" :disabled="!connected">Подтвердить ставку</button>
       </form>
-      <form v-if="!host && final.stage === 'answers' && !final.answerReady.includes(me)" class="edit" @submit.prevent="emit('command','final.answer',{answer})">
+      <form v-if="playerView && final.stage === 'answers' && !final.answerReady.includes(me)" class="edit" @submit.prevent="emit('command','final.answer',{answer})">
         <label>Ваш ответ<textarea v-model="answer" required maxlength="4000"></textarea></label>
         <div class="host-actions"><button type="button" :disabled="!connected" @click="emit('command','final.answer',{answer:null})">Пропустить</button>
           <button class="primary" :disabled="!connected">Отправить</button></div>
