@@ -16,6 +16,8 @@ pub struct FinalRound {
     phase_id: Uuid,
     themes: Vec<(String, Vec<Question>)>,
     participants: Vec<String>,
+    excluded: Vec<(String, String)>,
+    reviewed: HashMap<String, i64>,
     index: usize,
     bets: HashMap<String, i64>,
     answers: HashMap<String, Option<String>>,
@@ -47,6 +49,8 @@ impl FinalRound {
             phase_id: Uuid::new_v4(),
             themes,
             participants,
+            excluded: Vec::new(),
+            reviewed: HashMap::new(),
             index: 0,
             bets: HashMap::new(),
             answers: HashMap::new(),
@@ -71,7 +75,9 @@ impl FinalRound {
         {
             return Err("CANNOT_EXCLUDE");
         }
-        self.themes.remove(index);
+        let (theme, _) = self.themes.remove(index);
+        self.excluded
+            .push((self.participants[self.index].clone(), theme));
         self.index += 1;
         if self.themes.len() == 1 {
             self.index = 0;
@@ -148,6 +154,7 @@ impl FinalRound {
         } else {
             -self.bets[&id]
         };
+        self.reviewed.insert(id.clone(), delta);
         self.decision = Some(delta);
         self.change(Stage::Reveal);
         Ok((id, delta))
@@ -201,11 +208,13 @@ impl FinalRound {
         };
         let revealed = self.shown.then(|| {
             let id = &self.participants[self.index];
-            json!({"player":id,"bet":self.bets[id],"answer":self.answers[id],"delta":self.decision})
+            json!({"player":id,"ordinal":self.index+1,"bet":self.bets[id],"answer":self.answers[id],"delta":self.decision})
         });
         json!({
             "stage":stage, "themes":self.themes.iter().map(|(name,_)| name).collect::<Vec<_>>(),
             "turn":self.participants.get(self.index), "participants":self.participants,
+            "excluded":self.excluded.iter().map(|(player,theme)| json!({"player":player,"theme":theme})).collect::<Vec<_>>(),
+            "reviewed":(self.stage == Stage::Reveal).then_some(&self.reviewed),
             "betReady":self.bets.keys().collect::<Vec<_>>(), "answerReady":self.answers.keys().collect::<Vec<_>>(),
             "bets":(host && self.stage == Stage::Bets).then_some(&self.bets),
             "answers":(host && self.stage == Stage::Answers).then_some(&self.answers),

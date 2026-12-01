@@ -439,6 +439,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .find(|question| question.id == question_id)
                 .ok_or_else(missing)?;
             if answer {
+                if question.answer_photo != photo_id || photo_id != question.prompt_photo {
+                    question.cutoff_ms = None;
+                }
                 question.answer_photo = photo_id;
             } else {
                 question.prompt_photo = photo_id;
@@ -455,7 +458,10 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .find(|question| question.id == question_id)
                 .ok_or_else(missing)?;
             if cutoff_ms.is_some_and(|ms| ms == 0 || ms > 24 * 60 * 60 * 1000)
-                || cutoff_ms.is_some() && card.prompt_mime.as_deref().is_none_or(assets::is_picture)
+                || cutoff_ms.is_some()
+                    && (card.prompt_photo.is_none()
+                        || card.prompt_photo != card.answer_photo
+                        || card.prompt_mime.as_deref().is_none_or(assets::is_picture))
             {
                 return Err(invalid());
             }
@@ -658,4 +664,51 @@ async fn preview_photo(
         })
         .await?;
     assets::serve(&store.photos, &photo, &headers).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cutoff_is_only_editable_for_a_shared_recording() {
+        let mut draft = Draft::new("Пак".into());
+        let question_id = Uuid::new_v4();
+        draft.topics.push(Topic {
+            id: Uuid::new_v4(),
+            round_id: Some(draft.rounds[0]),
+            round_slot: Some(0),
+            pool_slot: None,
+            name: "Тема".into(),
+            questions: vec![crate::pack::Question {
+                id: question_id,
+                difficulty: Difficulty::Easy,
+                slot: Some(0),
+                prompt: "Вопрос".into(),
+                answer: "Ответ".into(),
+                prompt_photo: Some("recording".into()),
+                answer_photo: None,
+                prompt_mime: Some("audio/wav".into()),
+                answer_mime: None,
+                cutoff_ms: None,
+            }],
+        });
+        let set_cutoff = || Edit::SetCutoff {
+            question_id,
+            cutoff_ms: Some(1500),
+        };
+        let attach = |id: &str| Edit::SetPhoto {
+            question_id,
+            answer: true,
+            photo_id: Some(id.into()),
+        };
+
+        assert!(edit(&mut draft, set_cutoff()).is_err());
+        edit(&mut draft, attach("recording")).unwrap();
+        edit(&mut draft, set_cutoff()).unwrap();
+        assert_eq!(draft.topics[0].questions[0].cutoff_ms, Some(1500));
+        edit(&mut draft, attach("another-recording")).unwrap();
+        assert_eq!(draft.topics[0].questions[0].cutoff_ms, None);
+        assert!(edit(&mut draft, set_cutoff()).is_err());
+    }
 }

@@ -87,6 +87,8 @@ export interface FinalView {
   themes: string[]
   turn: string | null
   participants: string[]
+  excluded?: {player: string; theme: string}[]
+  reviewed?: Record<string, number> | null
   betReady: string[]
   answerReady: string[]
   bets: Record<string, number> | null
@@ -97,7 +99,7 @@ export interface FinalView {
   promptMime: string | null
   answerMime: string | null
   solution: string | null
-  revealed: { player: string; bet: number; answer: string | null; delta: number | null } | null
+  revealed: { player: string; ordinal?: number; bet: number; answer: string | null; delta: number | null } | null
   canFinish: boolean
 }
 

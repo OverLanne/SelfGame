@@ -21,11 +21,11 @@ const mediaPosition = ref(0)
 const promptReduced = ref(false)
 const answerReduced = ref(false)
 const fullPromptPlayback = ref(false)
-const fullAnswerPlayback = ref(false)
+const continueRecording = ref(false)
 watch(() => props.game.phaseId, () => {
   mediaPosition.value = 0
   fullPromptPlayback.value = false
-  fullAnswerPlayback.value = false
+  continueRecording.value = false
 })
 const playableQuestion = computed(() => !!props.game.question?.promptMime && !props.game.question.promptMime.startsWith('image/'))
 const showJournal = ref(false)
@@ -36,25 +36,21 @@ const reviewing = computed(() => props.game.phase === 'review')
 const reading = computed(() => props.game.phase === 'reading')
 const readingTimer = computed(() => host.value && reading.value && !props.game.paused && !playableQuestion.value && (time.value ?? 0) > 0)
 const judging = computed(() => host.value && props.game.phase === 'answer' && !props.game.paused)
-const promptCutoff = computed(() => fullPromptPlayback.value ? null : props.game.question?.cutoffMs)
+const sharedRecording = computed(() => {
+  const q = props.game.question
+  return !!q?.promptPhoto && q.answerPhoto === q.promptPhoto && playableQuestion.value
+})
+const configuredCutoff = computed(() => sharedRecording.value ? props.game.question?.cutoffMs : null)
+const promptCutoff = computed(() => reading.value && !fullPromptPlayback.value ? configuredCutoff.value : null)
 const hostPromptMedia = computed(() => {
-  const question = props.game.question
-  return question?.promptPhoto && (!playableQuestion.value || reading.value) ? question.promptPhoto : null
+  const q = props.game.question
+  return q?.promptPhoto && (!playableQuestion.value || reading.value || reviewing.value && sharedRecording.value) ? q.promptPhoto : null
 })
 const hostAnswerMedia = computed(() => {
   const q = props.game.question
-  if (!q) return null
-  const sameAsset = q.answerPhoto && q.answerPhoto === q.promptPhoto
-  if (q.answerPhoto && (!sameAsset || !playableQuestion.value)) {
-    return { id: q.answerPhoto, mime: q.answerMime, reused: false }
-  }
-  if (reviewing.value && playableQuestion.value && q.promptPhoto && (sameAsset || q.cutoffMs)) {
-    return { id: q.promptPhoto, mime: q.promptMime, reused: true }
-  }
-  return null
+  return q?.answerPhoto && !sharedRecording.value ? { id: q.answerPhoto, mime: q.answerMime } : null
 })
-const answerCutoff = computed(() => hostAnswerMedia.value?.reused && !fullAnswerPlayback.value ? props.game.question?.cutoffMs : null)
-const fullRecordingLabel = (mime?: string | null) => mime?.startsWith('audio/') ? 'Слушать полную запись' : 'Смотреть полную запись'
+const continueLabel = computed(() => questionKind.value === 'Аудио' ? 'Продолжить прослушивание' : 'Продолжить воспроизведение')
 function mediaKind(mime?: string | null) {
   return mime?.startsWith('video/') ? 'Видео' : mime?.startsWith('audio/') ? 'Аудио' : mime?.startsWith('image/') ? 'Фото' : ''
 }
@@ -85,6 +81,11 @@ function confirmCommand() {
   emit('command', confirmationDetails[confirmAction.value].command)
   confirmAction.value = null
 }
+const auctionProgress = computed(() => {
+  const remaining = props.game.remainingMs
+  if (remaining === null) return 0
+  return Math.max(0, Math.min(100, (remaining - Math.max(0, now.value - props.receivedAt)) / (props.game.settings.buzz * 10)))
+})
 const clock = computed(() => time.value === null ? '' : Math.floor(time.value / 60) + ':' + String(time.value % 60).padStart(2,'0'))
 const timerLabel = computed(() => props.game.phase === 'reading' ? 'Чтение вопроса'
   : props.game.phase === 'buzz' ? 'Приём сигналов'
@@ -137,7 +138,28 @@ const buzzProgress = computed(() => {
     : props.game.phase === 'answer' ? props.game.settings.answer : props.game.settings.buzz
   return Math.min(100, (time.value / total) * 100)
 })
-const results = computed(() => [...props.snapshot.players].sort((a, b) => points(b.id) - points(a.id)))
+const results = computed(() => props.game.phase === 'final' ? props.snapshot.players
+  : [...props.snapshot.players].sort((a, b) => points(b.id) - points(a.id)))
+const roundRanking = computed(() => {
+  let rank = 1
+  return results.value.map((player, index, players) => {
+    if (index && points(player.id) !== points(players[index - 1].id)) rank = index + 1
+    return { ...player, rank, delta: props.game.roundChanges?.[player.id] ?? 0 }
+  })
+})
+const roundScale = computed(() => Math.max(1, ...roundRanking.value.map(row => Math.abs(row.delta))))
+function finalStatus(id: string) {
+  const final = props.game.finalRound
+  if (!final) return ''
+  if (final.stage === 'themes') return final.turn === id ? 'Исключает тему' : final.excluded?.some(item => item.player === id) ? 'Ход сделан' : ''
+  if (final.stage === 'bets') return final.betReady.includes(id) ? 'Ставка принята' : 'Выбирает ставку'
+  if (final.stage === 'answers') return final.answerReady.includes(id) ? 'Ответ принят' : 'Обдумывает ответ'
+  const delta = final.reviewed?.[id]
+  return delta !== undefined ? 'Учтено · ' + (delta > 0 ? '+' : '') + delta : final.revealed?.player === id ? 'Идёт разбор' : 'В очереди'
+}
+const finalSteps = ['themes', 'bets', 'answers', 'reveal'] as const
+const finalStepLabels = ['Темы', 'Ставки', 'Вопрос', 'Разбор']
+const finalIndex = computed(() => finalStage.value ? finalSteps.indexOf(finalStage.value) : -1)
 const points = (id: string) => props.game.scores[id] ?? 0
 const maximumBid = computed(() => props.game.event?.bidLimit ?? 0)
 const answered = computed(() => props.game.speaker === props.snapshot.playerId)
@@ -154,7 +176,7 @@ function buzz() {
   <section v-if="game.paused && !host" class="panel pause-stage">
     <span class="pause-symbol"><UiIcon name="pause"/></span><h1>Игра на паузе</h1><p>Ведущий приостановил игру.</p>
   </section>
-  <div v-else-if="!game.paused && (['round','themes','roundComplete'].includes(game.phase))" class="round-wrap">
+  <div v-else-if="!game.paused && (['round','themes','roundComplete'].includes(game.phase))" class="round-wrap" :class="{ 'round-completion': host && game.phase === 'roundComplete' }">
     <div v-if="host && game.phase !== 'roundComplete'" class="round-announcement-meta"><small>{{ snapshot.packName }}</small><small>{{ roundCountLabel }}</small></div>
     <section class="panel announcement" :key="game.phaseId">
       <small>{{ game.phase === 'round' && host ? 'Начало раунда' : game.phase === 'themes' ? 'Раунд ' + game.round + ' · Темы' : snapshot.packName }}</small>
@@ -163,19 +185,24 @@ function buzz() {
       <p v-if="game.phase === 'round'" class="firstTurn">Первым выбирает <b>{{ playerName(game.chooser) }}</b></p>
       <div v-else-if="game.phase === 'themes'" class="topicCards"><b v-for="(row, i) in game.rows" :key="row.name" :style="{ '--i': i }">{{ row.name }}</b></div>
       <p v-if="host && game.phase === 'themes'" class="round-size">{{ roundSizeLabel }}</p>
+      <template v-if="host && game.phase === 'roundComplete'">
+        <p class="round-size">{{ game.roundTopics ?? game.rows?.length ?? 4 }} темы · Закрыто ячеек {{ game.played ?? game.roundQuestions ?? 20 }} из {{ game.roundQuestions ?? 20 }}</p>
+        <div v-if="game.rows?.length" class="completed-topics"><span v-for="row in game.rows" :key="row.name">{{ row.name }}</span></div>
+        <button class="primary" :disabled="!connected" @click="emit('command','phase.advance')">Показать итоги раунда →</button>
+      </template>
     </section>
-    <div v-if="host" class="hostRoundActions">
+    <div v-if="host && game.phase !== 'roundComplete'" class="hostRoundActions">
       <button :disabled="!connected" @click="emit('command','game.pause')">Ⅱ Пауза</button>
-      <button :disabled="!connected" @click="emit('command', 'phase.advance')">{{ game.phase === 'roundComplete' ? 'Промежуточный итог →' : game.phase === 'round' ? 'К темам →' : 'Открыть поле →' }}</button>
+      <button :disabled="!connected" @click="emit('command', 'phase.advance')">{{ game.phase === 'round' ? 'К темам →' : 'Открыть поле →' }}</button>
     </div>
   </div>
-  <section v-else class="round-game" :class="roundWrap">
+  <section v-else class="round-game" :class="[roundWrap, { 'round-summary-screen': host && game.phase === 'roundSummary', 'finished-screen': game.phase === 'finished' }]">
     <div class="round-title">
-      <div v-if="!playerView"><small>{{ snapshot.packName }}</small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? 'Промежуточный итог' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
+      <div v-if="!playerView"><small>{{ snapshot.packName }}<template v-if="host && game.phase === 'roundSummary'"> · {{ roundCountLabel }}</template></small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? 'Итоги раунда' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
       <div v-else class="player-score"><strong>{{ own?.name }}</strong><small>{{ points(own?.id || '') }} очков</small></div>
       <span v-if="!connected" class="status">Соединение восстанавливается…</span>
       <button v-else-if="game.phase === 'finished' && host" @click="emit('lobby')">В лобби</button>
-      <div v-else-if="finalStage && host" class="final-steps"><span v-for="item in [['themes','Темы'],['bets','Ставки'],['answers','Вопрос'],['reveal','Разбор']]" :key="item[0]" :class="{ active: game.finalRound?.stage === item[0] }">{{ item[1] }}</span></div>
+      <div v-else-if="finalStage && host" class="final-steps"><span v-for="(label, index) in finalStepLabels" :key="label" :class="{ active: finalIndex === index, done: index < finalIndex }"><template v-if="index < finalIndex">✓ </template>{{ label }}</span></div>
       <span v-else-if="host && game.phase === 'answer' && !game.paused" class="status">Отвечает <strong>{{ playerName(game.speaker) }}</strong></span>
       <span v-else-if="(game.phase === 'field' || host && game.question) && !playerView" class="status">Выбирает <strong>{{ playerName(game.chooser) }}</strong></span>
       <small v-else-if="playerView">Раунд {{ game.round }} из {{ game.rounds }}</small>
@@ -185,22 +212,29 @@ function buzz() {
     </div>
     <Results v-if="game.phase === 'finished'" :players="snapshot.players" :game="game" />
     <section v-else-if="game.phase === 'roundSummary'" class="builder-panel round-results">
-      <table class="matrix-table"><thead><tr><th>Игрок</th><th>За раунд</th><th>Общий счёт</th></tr></thead><tbody>
-      <tr v-for="player in results" :key="player.id"><th>{{ player.name }}</th><td :class="{good:(game.roundChanges?.[player.id] ?? 0)>0}">{{ (game.roundChanges?.[player.id] ?? 0)>0 ? '+' : '' }}{{ game.roundChanges?.[player.id] ?? 0 }}</td><td>{{ points(player.id) }}</td></tr>
-      </tbody></table>
-      <div v-if="host" class="host-actions"><button class="primary" :disabled="!connected" @click="emit('command','phase.advance')">{{ game.round === game.rounds ? 'К финалу →' : 'Начать следующий раунд →' }}</button></div>
+      <table class="round-summary-table">
+        <thead><tr><th scope="col">Место</th><th scope="col">Игрок</th><th scope="col">За раунд</th><th scope="col">Общий счёт</th></tr></thead>
+        <tbody>
+          <tr v-for="row in roundRanking" :key="row.id">
+            <td><span class="round-rank">{{ row.rank }}</span></td><th scope="row">{{ row.name }}</th>
+            <td><div class="round-delta" :class="{ positive: row.delta > 0, negative: row.delta < 0 }"><b>{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}</b><progress :value="Math.abs(row.delta)" :max="roundScale" :aria-label="'Изменение за раунд: ' + row.delta"></progress></div></td>
+            <td><strong>{{ points(row.id) }}</strong></td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="host" class="host-actions"><button class="primary" :disabled="!connected" @click="emit('command','phase.advance')">{{ game.round === game.rounds ? 'К финалу →' : 'Начать раунд ' + (game.round + 1) + ' →' }}</button></div>
     </section>
     <div v-else class="columns round-columns" :class="{ 'player-round': playerView, 'question-active': playerView && game.question }">
       <aside class="game-roster">
         <details :open="host || wideScreen">
           <summary>Игроки <small>{{ results.length }}<template v-if="host"> / 8</template></small></summary>
           <ol class="players round-roster">
-            <li v-for="player in results" :key="player.id" :class="{ selected: game.chooser === player.id || game.speaker === player.id }">
+            <li v-for="player in results" :key="player.id" :class="{ selected: finalStage ? game.finalRound?.stage === 'themes' && game.finalRound.turn === player.id || game.finalRound?.revealed?.player === player.id : game.chooser === player.id || game.speaker === player.id }">
               <span>
                 <span v-if="game.finalRound?.betReady.includes(player.id) && game.finalRound.stage === 'bets' || game.finalRound?.answerReady.includes(player.id) && game.finalRound.stage === 'answers'" class="ready-check" aria-label="Готово">✓</span>
                 <span v-else-if="finalStage" class="player-avatar">{{ player.name.slice(0,1).toUpperCase() }}</span>
                 <span v-else-if="!player.connected" class="offline" aria-label="Нет соединения" title="Нет соединения">○</span>
-                {{ player.name }}
+                <span :class="{ 'final-roster-name': finalStage }">{{ player.name }}<small v-if="finalStage && finalStatus(player.id)">{{ finalStatus(player.id) }}</small></span>
               </span>
               <b>{{ points(player.id) }}</b>
             </li>
@@ -219,22 +253,24 @@ function buzz() {
         </div>
         <div v-if="host && game.phase === 'waiting'" class="host-actions"><button class="primary" :disabled="!connected" @click="emit('command','phase.advance')">Разрешить выбор</button></div>
       </div>
-      <article v-else-if="game.event" class="live-question special-event">
+      <article v-else-if="game.event" class="live-question special-event" :class="{ 'host-event': host }">
         <div class="game-panel-head"><h2>Особое событие</h2><small>{{ game.played ?? 0 }} / 20 сыграно</small></div>
-        <div class="question-meta"><span>{{ game.event.topic }}　/　{{ game.event.points }} очков</span><span v-if="clock">До конца торгов　{{ clock }}</span></div>
+        <div class="question-meta"><span>{{ game.event.topic }}　/　{{ game.event.points }} очков</span><span v-if="game.phase === 'cat' && host">Передаёт <b>{{ playerName(game.chooser) }}</b></span><span v-else-if="clock">До конца торгов　<b>{{ clock }}</b></span></div>
+        <div v-if="game.phase === 'auction' && clock" class="timer-track auction-timer" role="progressbar" aria-label="До конца торгов" :aria-valuenow="Math.round(auctionProgress)"><i :style="{width:auctionProgress+'%'}"></i></div>
         <h3>{{ game.phase === 'cat' ? 'Кот в мешке' : 'Аукцион' }}</h3>
         <template v-if="game.phase === 'cat'">
           <p class="muted">{{ playerName(game.chooser) }} выбирает, кому передать вопрос.</p>
-          <div class="cat-handoff"><div><small>От кого</small><strong>{{ playerName(game.chooser) }}</strong></div><span>→</span><div><small>Кому</small><strong>{{ catRecipient ? playerName(catRecipient) : 'Ожидаем выбор' }}</strong></div></div>
+          <div class="cat-handoff"><div><small>От кого</small><strong>{{ playerName(game.chooser) }}</strong></div><UiIcon name="arrow"/><div><small>Кому</small><strong>{{ catRecipient ? playerName(catRecipient) : 'Ожидаем выбор' }}</strong></div></div>
           <template v-if="game.event.canAssign">
-            <div class="cat-options"><button v-for="player in snapshot.players" :key="player.id" :class="{current:catRecipient === player.id}" :disabled="!connected || !player.connected || player.id === game.chooser" @click="catRecipient = player.id">{{ player.name }} <small>{{ points(player.id) }} очк.</small></button></div>
-            <div class="host-actions"><button class="primary" :disabled="!connected || !catRecipient" @click="emit('command','cat.assign',{ player: catRecipient })">Подтвердить передачу</button></div>
+            <div class="cat-options"><button v-for="player in snapshot.players" :key="player.id" :class="{current:catRecipient === player.id}" :disabled="!connected || !player.connected || player.id === game.chooser" @click="catRecipient = player.id"><strong>{{ player.name }}</strong><small>{{ player.id === game.chooser ? 'передаёт' : catRecipient === player.id ? '✓ выбран' : points(player.id) + ' очк.' }}</small></button></div>
+            <div class="host-actions cat-actions"><div v-if="host"><small>Получатель</small><strong>{{ catRecipient ? playerName(catRecipient) : '—' }}</strong></div><button class="primary" :disabled="!connected || !catRecipient" @click="emit('command','cat.assign',{ player: catRecipient })">Подтвердить передачу</button></div>
           </template>
         </template>
         <template v-else>
+          <p v-if="host" class="auction-help muted">Игроки сами выбирают сумму повышения.</p>
           <div class="auction-body">
             <div class="top-bid"><small>Текущая ставка</small><strong>{{ game.event.top?.[1] ?? game.event.points }}</strong><p>{{ game.event.top ? playerName(game.event.top[0]) : 'Ожидаем первую ставку' }}</p></div>
-            <div class="bid-history"><h4>Ход торгов</h4><ol><li v-for="([id, bid], index) in game.event.bids ?? (game.event.top ? [game.event.top] : [])" :key="index"><span>{{ playerName(id) }}</span><strong>{{ bid }}</strong></li></ol></div>
+            <div class="bid-history"><h4>Ход торгов</h4><ol><li v-for="([id, bid], index) in game.event.bids ?? (game.event.top ? [game.event.top] : [])" :key="index"><small>{{ String(index + 1).padStart(2, '0') }}</small><span>{{ playerName(id) }}</span><strong>{{ bid }}</strong></li></ol></div>
           </div>
           <form v-if="game.event.canBid && maximumBid >= (game.event.top ? game.event.top[1] + 1 : game.event.points)" class="bid-form" @submit.prevent="emit('command','auction.bid',{ amount })">
             <label>Ваша ставка<input v-model.number="amount" type="number" required :min="game.event.top ? game.event.top[1] + 1 : game.event.points" :max="maximumBid"></label>
@@ -265,13 +301,15 @@ function buzz() {
               <MediaView v-if="!host && game.publicAnswer && game.question.answerPhoto" :src="mediaPath(snapshot,game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" />
             </section>
             <HostQuestionMedia v-if="host && hostPromptMedia" v-model:reduced="promptReduced"
+              :key="playableQuestion ? game.phaseId + ':' + continueRecording : hostPromptMedia" :idle="reviewing && sharedRecording && !continueRecording"
               :src="mediaPath(snapshot, hostPromptMedia)" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
-              :caption="playableQuestion ? (promptCutoff ? 'Фрагмент вопроса' : 'Полный вопрос') : undefined"
+              :caption="reviewing && sharedRecording ? 'Запись вопроса' : playableQuestion ? (promptCutoff ? 'Фрагмент вопроса' : 'Полный вопрос') : undefined"
               :timecode="promptCutoff ? timecode(promptCutoff) : undefined"
-              :full-label="reading && playableQuestion && promptCutoff ? 'Отключить таймкод' : undefined"
-              :connected="connected" :reading="reading" :paused="game.paused" :position="mediaPosition"
-              :autoplay="game.settings.autoplay && playableQuestion" :cutoff-ms="promptCutoff"
-              @position="mediaPosition = $event" @full="fullPromptPlayback = true" @skip="confirmAction = 'skip'"
+              :full-label="reviewing && sharedRecording && !continueRecording ? continueLabel : reading && promptCutoff ? 'Отключить таймкод' : undefined"
+              :connected="connected" :reading="reading" :paused="game.paused"
+              :position="reviewing ? (configuredCutoff ?? 0) / 1000 : mediaPosition"
+              :autoplay="reviewing ? continueRecording : game.settings.autoplay && playableQuestion" :cutoff-ms="promptCutoff"
+              @position="mediaPosition = $event" @full="reviewing ? continueRecording = true : fullPromptPlayback = true" @skip="confirmAction = 'skip'"
               @advance="emit('command','phase.advance')"
               @ended="reading && !game.paused && emit('command','phase.advance')" />
             <section v-if="playerView && ['reading','buzz','answer'].includes(game.phase)" class="player-buzzer">
@@ -297,12 +335,8 @@ function buzz() {
                 <button v-if="['reading','buzz','answer'].includes(game.phase)" class="icon-button" title="Пропустить вопрос" aria-label="Пропустить вопрос" :disabled="!connected || game.paused && game.phase !== 'reading'" @click="confirmAction = 'skip'"><UiIcon name="skip"/></button>
               </div>
               <HostQuestionMedia v-if="answerVisible && hostAnswerMedia" v-model:reduced="answerReduced"
-                :key="String(fullAnswerPlayback)" :src="mediaPath(snapshot, hostAnswerMedia.id)" :mime="hostAnswerMedia.mime"
-                side="ответ" :context="questionInfo" :connected="connected" :paused="game.paused" :cutoff-ms="answerCutoff"
-                :autoplay="fullAnswerPlayback"
-                :caption="hostAnswerMedia.reused ? (answerCutoff ? 'Фрагмент вопроса' : 'Полная запись') : 'Медиа ответа'"
-                :timecode="answerCutoff ? timecode(answerCutoff) : undefined"
-                :full-label="answerCutoff ? fullRecordingLabel(hostAnswerMedia.mime) : undefined" @full="fullAnswerPlayback = true" />
+                :src="mediaPath(snapshot, hostAnswerMedia.id)" :mime="hostAnswerMedia.mime"
+                side="ответ" :context="questionInfo" :connected="connected" :paused="game.paused" caption="Медиа ответа" />
             </section>
           </div>
           <div v-if="host" class="question-rail">
@@ -311,8 +345,8 @@ function buzz() {
             </Transition>
             <section v-if="judging" class="decision-rail">
               <div class="decision-player"><small>Отвечает</small><strong>{{ playerName(game.speaker) }}</strong><span>{{ points(game.speaker || '') }} очков</span></div>
-              <button class="accept-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ game.question.points }}</b></button>
-              <button class="reject-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>{{ game.settings.penalty ? '−' + game.question.points : '0' }}</b></button>
+              <div class="decision-actions"><button class="accept-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ game.question.points }}</b></button>
+              <button class="reject-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>{{ game.settings.penalty ? '−' + game.question.points : '0' }}</b></button></div>
             </section>
           </div>
         </div>

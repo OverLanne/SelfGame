@@ -24,7 +24,7 @@ const scale = computed(() => Math.max(1, ...rows.value.map(row => Math.abs(row.f
         <svg v-if="row.rank === 1" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" aria-label="Первое место">
           <path d="m2 7 5.5 4L12 4l4.5 7L22 7l-2 11H4Z" stroke-linejoin="round"/><path d="M5 21h14"/>
         </svg>
-        <small>{{ row.rank }} место</small><strong>{{ row.name }}</strong><b>{{ row.score }} очк.</b>
+        <div class="podium-label"><small>{{ row.rank }} место</small><strong>{{ row.name }}</strong><b>{{ row.score }} очк.</b></div>
         <div class="final-change" :class="row.final < 0 ? 'negative' : 'positive'"><progress :value="Math.abs(row.final)" :max="scale" :aria-label="'Изменение в финале, ' + row.final"></progress>
           <span>{{ row.final > 0 ? '+' : '' }}{{ row.final }}</span></div>
       </article>

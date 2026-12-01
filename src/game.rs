@@ -345,7 +345,7 @@ impl Game {
         );
         let rows = (matches!(
             self.phase,
-            Phase::Themes | Phase::Building | Phase::Waiting | Phase::Field
+            Phase::Themes | Phase::Building | Phase::Waiting | Phase::Field | Phase::RoundComplete
         ))
         .then(|| {
             self.board.rounds[self.round].iter().map(|row| json!({

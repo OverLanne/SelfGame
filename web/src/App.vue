@@ -522,8 +522,8 @@ async function copyInvite() {
     <p role="status">Соединение с сервером потеряно. После перезапуска сервера понадобится новая ссылка.</p>
     <button type="button" @click="reconnectManually">Повторить подключение</button>
   </aside>
-  <main :class="{ 'waiting-surface': waitingStage, 'playing-surface': playStage }">
-    <div v-if="waitingStage" class="ambient-shapes" aria-hidden="true"></div>
+  <main :class="{ 'waiting-surface': waitingStage, 'playing-surface': playStage, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
+    <div v-if="waitingStage || playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '')" class="ambient-shapes" aria-hidden="true"></div>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
     <Builder v-if="builderOpened" v-show="screen === 'builder'" />
     <Round v-if="screen === 'game' && snapshot?.game && snapshot.game.phase !== 'lobby'"
@@ -671,9 +671,9 @@ async function copyInvite() {
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <template #actions><button @click="renameOpen = false">Отмена</button><button class="primary" form="host-rename">Сохранить имя</button></template>
     </UiDialog>
-    <UiDialog v-if="isHost && pendingRecovery" title="Возврат места" @close="resolveRecovery(false)">
-      <div class="section-heading"><strong>{{ pendingRecovery.name }}</strong><small>Место {{ pendingRecovery.seat + 1 }}<template v-if="snapshot?.game"> · {{ snapshot.game.scores[pendingRecovery.player] ?? 0 }} очков</template></small></div>
-      <p>Игрок запрашивает доступ с другого устройства. После подтверждения он продолжит игру на своём месте.</p>
+    <UiDialog v-if="isHost && pendingRecovery" title="Возврат места" class="host-summary-dialog" @close="resolveRecovery(false)">
+      <div class="dialog-summary inline"><strong>{{ pendingRecovery.name }}</strong><small>Место {{ pendingRecovery.seat + 1 }}<template v-if="snapshot?.game"> · {{ snapshot.game.scores[pendingRecovery.player] ?? 0 }} очков</template></small></div>
+      <p>Игрок запрашивает доступ с другого устройства. Очки и право хода сохранятся. Управление перейдёт на новое устройство.</p>
       <template #actions><button @click="resolveRecovery(false)">Отмена</button><button class="primary" @click="resolveRecovery(true)">Передать место</button></template>
     </UiDialog>
     <UiDialog v-if="playerToRemove" title="Удалить игрока?" class="host-summary-dialog" @close="playerToRemove = undefined">

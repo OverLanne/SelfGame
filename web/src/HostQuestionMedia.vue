@@ -5,6 +5,7 @@ import MediaView from './MediaView.vue'
 
 const props = defineProps<{
   src: string
+  idle?: boolean
   mime?: string | null
   side: 'вопрос' | 'ответ'
   context: string
@@ -32,7 +33,7 @@ const resizable = computed(() => kind.value !== 'Аудио')
 
 <template>
   <figure class="host-media" :class="{ reduced }">
-    <MediaView :src="src" :mime="mime" :label="'Медиа · ' + side" show-error-dialog
+    <MediaView v-if="!idle" :src="src" :mime="mime" :label="'Медиа · ' + side" show-error-dialog
       :error-title="kind + ' · ' + side" :error-detail="context" :paused="paused"
       :autoplay="autoplay" :position="position" :cutoff-ms="cutoffMs"
       @position="emit('position', $event)" @ended="emit('ended')">
@@ -43,9 +44,11 @@ const resizable = computed(() => kind.value !== 'Аудио')
     </MediaView>
     <figcaption v-if="caption || timecode || fullLabel || resizable">
       <strong v-if="caption">{{ caption }}</strong>
-      <span v-if="timecode">До {{ timecode }}</span>
-      <button v-if="fullLabel" class="clip-unlock" :disabled="paused" @click="emit('full')">{{ fullLabel }}</button>
-      <MediaResize v-if="resizable" v-model:reduced="reduced"/>
+      <div v-if="timecode || fullLabel" class="clip-controls">
+        <span v-if="timecode" class="clip-time">До {{ timecode }}</span>
+        <button v-if="fullLabel" class="clip-unlock" :disabled="paused" @click="emit('full')">{{ fullLabel }}</button>
+      </div>
+      <MediaResize v-if="resizable && !idle" v-model:reduced="reduced"/>
     </figcaption>
   </figure>
 </template>

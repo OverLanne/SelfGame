@@ -266,6 +266,7 @@ const promptMime = computed(() => current.value?.question?.promptMime)
 const canReusePrompt = computed(() => !!current.value?.question?.promptPhoto && !!promptMime.value && !promptMime.value.startsWith('image/'))
 const previewMedia = computed(() => {
   const q = current.value?.question
+  if (previewSide.value === 'answer' && sharedPrompt.value) return null
   const id = previewSide.value === 'prompt' ? q?.promptPhoto : q?.answerPhoto
   const mime = previewSide.value === 'prompt' ? q?.promptMime : q?.answerMime
   return id ? { id, mime } : null
@@ -306,7 +307,7 @@ const cutoffPercent = computed(() => {
   const limit = duration.value ?? Math.max(cutoff.value ?? 0, 1)
   return Math.max(0, Math.min(100, 100 * (cutoff.value ?? limit) / limit))
 })
-const invalidCutoff = computed(() => mediaSide.value === 'prompt' && cutoff.value !== undefined &&
+const invalidCutoff = computed(() => canEditCutoff.value && cutoff.value !== undefined &&
   (cutoff.value < 0.001 || cutoff.value > (duration.value ?? 24 * 60 * 60)))
 function setCutoff(event: Event) {
   const value = (event.target as HTMLInputElement).valueAsNumber
@@ -314,7 +315,9 @@ function setCutoff(event: Event) {
 }
 const mediaHasSettings = computed(() => !!selectedMedia.value || (mediaSide.value === 'answer' && canReusePrompt.value))
 const reusesPrompt = computed(() => !!selectedMedia.value && selectedMedia.value.id === current.value?.question?.promptPhoto)
-const previewCutoff = computed(() => previewSide.value === 'prompt' ? current.value?.question?.cutoffMs : undefined)
+const sharedPrompt = computed(() => canReusePrompt.value && current.value?.question?.promptPhoto === current.value?.question?.answerPhoto)
+const canEditCutoff = computed(() => mediaSide.value === 'answer' && sharedPrompt.value)
+const previewCutoff = computed(() => previewSide.value === 'prompt' && sharedPrompt.value ? current.value?.question?.cutoffMs : undefined)
 function mediaTime(ms: number) {
   const seconds = Math.floor(ms / 1000)
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0')
@@ -329,12 +332,12 @@ function openPreview() { previewSide.value = 'prompt'; previewOpen.value = true 
 async function reusePrompt() {
   const q = current.value?.question
   if (q?.promptPhoto && !saving.value && !reusesPrompt.value) {
-    await patch('setPhoto', { questionId: q.id, answer: true, photoId: q.promptPhoto })
+    if (await patch('setPhoto', { questionId: q.id, answer: true, photoId: q.promptPhoto })) cutoff.value = undefined
   }
 }
 async function saveMedia() {
   if (invalidCutoff.value) return
-  if (mediaSide.value === 'prompt' && current.value?.question && promptMime.value && !promptMime.value.startsWith('image/')) {
+  if (canEditCutoff.value && current.value?.question) {
     const ms = cutoff.value && Number.isFinite(cutoff.value) ? Math.round(cutoff.value * 1000) : null
     if (ms !== (current.value.question.cutoffMs ?? null) && !await patch('setCutoff', { questionId: current.value.question.id, cutoffMs: ms })) return
   }
@@ -343,7 +346,7 @@ async function saveMedia() {
 function openMedia(side: 'prompt' | 'answer') {
   duration.value = undefined
   mediaPosition.value = 0
-  cutoff.value = current.value?.question?.cutoffMs ? current.value.question.cutoffMs / 1000 : undefined
+  cutoff.value = sharedPrompt.value && current.value?.question?.cutoffMs ? current.value.question.cutoffMs / 1000 : undefined
   mediaSide.value = side
 }
 function pickMedia(accept: string) {
@@ -835,14 +838,15 @@ async function close() {
   </UiDialog>
   <UiDialog v-if="mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" @close="mediaSide = null">
     <div v-if="mediaSide === 'answer' && canReusePrompt" class="media-origin">
-      <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Запись вопроса целиком</strong><small>С начала до конца</small></button>
+      <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Та же запись, что в вопросе</strong><small>На разборе продолжится с точки остановки</small></button>
       <button :aria-pressed="!!selectedMedia && !reusesPrompt" :disabled="saving" @click="pickMedia(fileTypes)"><strong>Отдельный файл…</strong><small>Выбрать на устройстве</small></button>
     </div>
     <template v-if="selectedMedia">
       <MediaView :key="selectedMedia.id" :src="photoPath(selectedMedia.id)" :mime="selectedMedia.mime" label="Вложение" @duration="duration = $event" @position="mediaPosition = $event" />
       <div class="section-heading media-file"><small>{{ selectedMedia.mime || 'Изображение' }}</small><button @click="pickMedia(fileTypes)">Заменить…</button></div>
-      <section v-if="mediaSide === 'prompt' && selectedMedia.mime && !selectedMedia.mime.startsWith('image/')" class="builder-panel cutoff-panel">
-        <div class="section-heading"><h3>Фрагмент вопроса</h3><button type="button" @click="cutoff = undefined">Убрать границу</button></div>
+      <p v-if="mediaSide === 'prompt' && sharedPrompt && current?.question?.cutoffMs" class="muted">Остановка на {{ mediaTime(current.question.cutoffMs) }}. Настройка находится в медиа ответа.</p>
+      <section v-if="canEditCutoff" class="builder-panel cutoff-panel">
+        <div class="section-heading"><h3>Остановка при чтении вопроса</h3><button type="button" @click="cutoff = undefined">Убрать границу</button></div>
         <div class="cutoff-values">
           <small>Начало 0:00</small>
           <input :disabled="!duration" :value="cutoff ?? duration ?? 0" :style="{ '--cutoff-progress': cutoffPercent + '%' }" type="range" min="0.001" :max="duration ?? Math.max(cutoff ?? 0, 1)" step="0.001" aria-label="Граница фрагмента" @input="setCutoff">

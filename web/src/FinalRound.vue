@@ -25,71 +25,89 @@ watch(() => props.final.stage, () => { showList.value = false })
 
 <template>
   <article class="live-question final-scene">
-    <div class="game-panel-head"><h2>{{ final.stage === 'themes' ? 'Исключение тем' : final.stage === 'bets' ? 'Закрытые ставки' : final.stage === 'answers' ? 'Последний вопрос' : 'Пошаговый разбор' }}</h2><small v-if="final.stage !== 'themes'">{{ final.themes[0] }}</small></div>
-    <template v-if="final.stage === 'themes'">
-      <div class="final-stage-card"><small>Темы финала</small><strong>Исключение тем</strong><p>Исключает тему · {{ name(final.turn ?? '') }}</p>
-        <div class="topicCards">
-          <button v-for="(theme, index) in final.themes" :key="theme" :disabled="!connected || final.turn !== me"
-            @click="emit('command','final.exclude',{index})">{{ theme }}</button>
-        </div>
+    <div class="game-panel-head">
+      <h2>{{ final.stage === 'themes' ? 'Исключение тем' : final.stage === 'bets' ? 'Закрытые ставки' : final.stage === 'answers' ? 'Последний вопрос' : 'Проверка ответов' }}</h2>
+      <small>{{ final.stage === 'themes' ? 'Осталось тем · ' + final.themes.length : final.themes[0] }}</small>
+    </div>
+    <section v-if="final.stage === 'themes'" class="final-stage-card">
+      <small>Исключает {{ name(final.turn ?? '') }}</small><h3>Какую тему убрать?</h3>
+      <div class="topicCards">
+        <button v-for="(theme, index) in final.themes" :key="theme" :disabled="!connected || final.turn !== me"
+          @click="emit('command','final.exclude',{index})">{{ theme }} <span aria-hidden="true">×</span></button>
       </div>
-    </template>
-    <template v-else>
-      <div class="final-stage-card">
-        <small>{{ final.stage === 'bets' ? 'Тема финала' : final.themes[0] }}</small>
-        <strong v-if="final.stage === 'bets'">{{ final.themes[0] }}</strong>
-        <h3 v-if="final.prompt">{{ final.prompt }}</h3>
-        <p v-if="final.stage === 'bets'">Каждый ставит от 0 до своего счёта.</p>
+    </section>
+    <div v-if="final.stage === 'themes' && final.excluded?.length" class="final-excluded">
+      <strong>Исключены</strong><ul><li v-for="item in final.excluded" :key="item.theme">{{ name(item.player) }} <del>{{ item.theme }}</del></li></ul>
+    </div>
+    <template v-if="final.stage === 'bets' || final.stage === 'answers'">
+      <section class="final-stage-card">
+        <small>{{ final.stage === 'bets' ? 'Тема финала' : 'Сложный вопрос' }}</small>
+        <h3>{{ final.stage === 'bets' ? final.themes[0] : final.prompt }}</h3>
+        <p>{{ final.stage === 'bets' ? 'Каждый ставит от 0 до своего счёта.' : 'Ответы принимаются индивидуально.' }}</p>
         <div v-if="final.promptPhoto && (host || !final.promptMime || final.promptMime.startsWith('image/'))"
           :class="{ 'host-media': host, reduced: mediaReduced }">
           <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" />
           <div v-if="resizable(final.promptMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
-      </div>
-      <div v-if="final.stage === 'bets' || final.stage === 'answers'" class="final-controls">
-        <strong>{{ final.stage === 'bets' ? 'Ставки приняты' : 'Ответы получены' }}　{{ ready.length }} / {{ final.participants.length }}</strong>
-        <button v-if="host" class="icon-button" title="Открыть список" aria-label="Открыть список" :aria-expanded="showList" @click="showList = !showList"><UiIcon name="list"/></button>
-      </div>
-      <ul v-if="host && showList" class="players final-private-list">
-        <li v-for="id in final.participants" :key="id">
-          <strong>{{ name(id) }}</strong>
-          <span v-if="final.stage === 'bets'">{{ final.bets?.[id] ?? 'Ожидаем ставку' }}</span>
-          <span v-else>{{ ready.includes(id) ? final.answers?.[id] ?? 'Пропуск' : 'Ожидаем ответ' }}</span>
-        </li>
-      </ul>
-      <form v-if="playerView && final.stage === 'bets' && !final.betReady.includes(me)" class="edit" @submit.prevent="emit('command','final.bet',{amount:bet})">
-        <label>Ваша ставка<input v-model.number="bet" type="number" min="0" :max="points" required></label>
-        <button class="primary" :disabled="!connected">Подтвердить ставку</button>
-      </form>
-      <form v-if="playerView && final.stage === 'answers' && !final.answerReady.includes(me)" class="edit" @submit.prevent="emit('command','final.answer',{answer})">
-        <label>Ваш ответ<textarea v-model="answer" required maxlength="4000"></textarea></label>
-        <div class="host-actions"><button type="button" :disabled="!connected" @click="emit('command','final.answer',{answer:null})">Пропустить</button>
-          <button class="primary" :disabled="!connected">Отправить</button></div>
-      </form>
-      <template v-if="final.stage === 'reveal'">
-        <p v-if="final.solution">Ответ · {{ final.solution }}</p>
+      </section>
+      <section class="final-state-panel">
+        <div class="final-controls">
+          <strong>{{ final.stage === 'bets' ? 'Ставки приняты' : 'Ответы приняты' }} <span>{{ ready.length }} / {{ final.participants.length }}</span></strong>
+          <button v-if="host" class="icon-button" :title="showList ? 'Скрыть список' : 'Открыть список'" :aria-label="showList ? 'Скрыть список' : 'Открыть список'" :aria-expanded="showList" @click="showList = !showList"><UiIcon name="list"/></button>
+        </div>
+        <div v-if="host && showList" class="final-list-panel">
+          <small>Только ведущему</small>
+          <ul class="final-private-list">
+            <li v-for="id in final.participants" :key="id" :class="{ complete: ready.includes(id) }">
+              <small>{{ name(id) }}</small>
+              <strong v-if="final.stage === 'bets'">{{ ready.includes(id) ? (final.bets?.[id] ?? 0) + ' очк.' : 'Ожидаем ставку' }}</strong>
+              <strong v-else>{{ ready.includes(id) ? final.answers?.[id] ?? 'Пропуск' : 'Ожидаем ответ' }}</strong>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </template>
+    <form v-if="playerView && final.stage === 'bets' && !final.betReady.includes(me)" class="edit" @submit.prevent="emit('command','final.bet',{amount:bet})">
+      <label>Ваша ставка<input v-model.number="bet" type="number" min="0" :max="points" required></label>
+      <button class="primary" :disabled="!connected">Подтвердить ставку</button>
+    </form>
+    <form v-if="playerView && final.stage === 'answers' && !final.answerReady.includes(me)" class="edit" @submit.prevent="emit('command','final.answer',{answer})">
+      <label>Ваш ответ<textarea v-model="answer" required maxlength="4000"></textarea></label>
+      <div class="host-actions"><button type="button" :disabled="!connected" @click="emit('command','final.answer',{answer:null})">Пропустить</button>
+        <button class="primary" :disabled="!connected">Отправить</button></div>
+    </form>
+    <template v-if="final.stage === 'reveal'">
+      <section class="final-stage-card">
+        <template v-if="final.revealed">
+          <small>Ответ {{ final.revealed.ordinal ?? Math.max(1, final.participants.indexOf(final.revealed.player) + 1) }} из {{ final.participants.length }} · {{ name(final.revealed.player) }}</small>
+          <h3>{{ final.revealed.answer ?? 'Пропуск' }}</h3>
+          <p v-if="final.solution">Ответ из пака <b>{{ final.solution }}</b></p>
+        </template>
+        <template v-else>
+          <small>Последний вопрос</small><h3>{{ final.prompt }}</h3>
+          <p>Ответы открываются по одному.</p>
+        </template>
         <div v-if="final.answerPhoto && (host || !final.answerMime || final.answerMime.startsWith('image/'))"
           :class="{ 'host-media': host, reduced: mediaReduced }">
           <MediaView :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" />
           <div v-if="resizable(final.answerMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
-        <div v-if="final.revealed" class="revealed">
-          <h3>{{ name(final.revealed.player) }}</h3>
-          <p>{{ final.revealed.answer ?? 'Пропуск' }}</p>
-          <small>Ставка · {{ final.revealed.bet }}</small>
-          <strong v-if="final.revealed.delta !== null">{{ final.revealed.delta > 0 ? '+' : '' }}{{ final.revealed.delta }} очков</strong>
+      </section>
+      <div v-if="host || final.revealed" class="final-result-actions">
+        <div v-if="final.revealed" class="final-result-player">
+          <strong>{{ name(final.revealed.player) }}</strong><span>Ставка <b>{{ final.revealed.bet }}</b></span>
+          <b v-if="final.revealed.delta !== null" :class="final.revealed.delta < 0 ? 'negative' : 'good'">{{ final.revealed.delta > 0 ? '+' : '' }}{{ final.revealed.delta }}</b>
         </div>
-        <div v-if="host" class="host-actions">
+        <div v-if="host" class="final-review-buttons">
           <template v-if="final.revealed && final.revealed.delta === null">
-            <button :disabled="!connected || final.revealed.answer === null" @click="emit('command','final.judge',{correct:true})">✓ Верно</button>
-            <button :disabled="!connected" @click="emit('command','final.judge',{correct:false})">× Неверно</button>
+            <button class="accept-answer" :disabled="!connected || final.revealed.answer === null" @click="emit('command','final.judge',{correct:true})">✓ Верно <b>+{{ final.revealed.bet }}</b></button>
+            <button class="reject-answer" :disabled="!connected" @click="emit('command','final.judge',{correct:false})">× Неверно <b>−{{ final.revealed.bet }}</b></button>
           </template>
           <button v-else class="primary" :disabled="!connected" @click="emit('command','final.next')">
             {{ final.canFinish ? 'Подвести итоги' : final.revealed ? 'Показать следующий ответ' : 'Показать первый ответ' }}
           </button>
         </div>
-        <p v-else-if="!final.revealed">Ведущий открывает ответы по очереди.</p>
-      </template>
+      </div>
     </template>
   </article>
 </template>
