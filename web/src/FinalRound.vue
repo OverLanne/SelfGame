@@ -18,6 +18,7 @@ const me = computed(() => props.snapshot.playerId ?? '')
 const host = computed(() => props.snapshot.role === 'host')
 const playerView = computed(() => props.snapshot.role === 'player')
 const points = computed(() => Math.max(0, props.snapshot.game?.scores[me.value] ?? 0))
+const participates = computed(() => props.final.participants.includes(me.value))
 const ready = computed(() => props.final.stage === 'bets' ? props.final.betReady : props.final.answerReady)
 const name = (id: string) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 watch(() => props.final.stage, () => { showList.value = false })
@@ -30,7 +31,7 @@ watch(() => props.final.stage, () => { showList.value = false })
       <small>{{ final.stage === 'themes' ? 'Осталось тем · ' + final.themes.length : final.themes[0] }}</small>
     </div>
     <section v-if="final.stage === 'themes'" class="final-stage-card">
-      <small>Исключает {{ name(final.turn ?? '') }}</small><h3>Какую тему убрать?</h3>
+      <small>Исключает {{ name(final.turn ?? '') }}</small><h3>{{ playerView && final.turn !== me ? 'Ожидаем выбора темы' : 'Какую тему убрать?' }}</h3>
       <div class="topicCards">
         <button v-for="(theme, index) in final.themes" :key="theme" :disabled="!connected || final.turn !== me"
           @click="emit('command','final.exclude',{index})">{{ theme }} <span aria-hidden="true">×</span></button>
@@ -44,9 +45,10 @@ watch(() => props.final.stage, () => { showList.value = false })
         <small>{{ final.stage === 'bets' ? 'Тема финала' : 'Сложный вопрос' }}</small>
         <h3>{{ final.stage === 'bets' ? final.themes[0] : final.prompt }}</h3>
         <p>{{ final.stage === 'bets' ? 'Каждый ставит от 0 до своего счёта.' : 'Ответы принимаются индивидуально.' }}</p>
-        <div v-if="final.promptPhoto && (host || !final.promptMime || final.promptMime.startsWith('image/'))"
+        <div v-if="final.promptPhoto"
           :class="{ 'host-media': host, reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" />
+          <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" :cutoff-ms="playerView ? final.cutoffMs : null" :player-playback="playerView" />
+          <small v-if="playerView && final.promptMime && !final.promptMime.startsWith('image/')">У ведущего</small>
           <div v-if="resizable(final.promptMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
       </section>
@@ -67,15 +69,17 @@ watch(() => props.final.stage, () => { showList.value = false })
         </div>
       </section>
     </template>
-    <form v-if="playerView && final.stage === 'bets' && !final.betReady.includes(me)" class="edit" @submit.prevent="emit('command','final.bet',{amount:bet})">
-      <label>Ваша ставка<input v-model.number="bet" type="number" min="0" :max="points" required></label>
+    <form v-if="playerView && participates && final.stage === 'bets' && !final.betReady.includes(me)" class="edit" @submit.prevent="emit('command','final.bet',{amount:bet})">
+      <label>Ваша ставка<input v-model.number="bet" type="number" inputmode="numeric" min="0" :max="points" required></label>
       <button class="primary" :disabled="!connected">Подтвердить ставку</button>
     </form>
-    <form v-if="playerView && final.stage === 'answers' && !final.answerReady.includes(me)" class="edit" @submit.prevent="emit('command','final.answer',{answer})">
+    <form v-if="playerView && participates && final.stage === 'answers' && !final.answerReady.includes(me)" class="edit" @submit.prevent="emit('command','final.answer',{answer})">
       <label>Ваш ответ<textarea v-model="answer" required maxlength="4000"></textarea></label>
       <div class="host-actions"><button type="button" :disabled="!connected" @click="emit('command','final.answer',{answer:null})">Пропустить</button>
         <button class="primary" :disabled="!connected">Отправить</button></div>
     </form>
+    <p v-if="playerView && final.stage === 'bets' && final.betReady.includes(me)" class="player-final-status" role="status">Ставка принята. Ожидаем остальных игроков.</p>
+    <p v-if="playerView && final.stage === 'answers' && final.answerReady.includes(me)" class="player-final-status" role="status">Ответ принят. Ожидаем разбора.</p>
     <template v-if="final.stage === 'reveal'">
       <section class="final-stage-card">
         <template v-if="final.revealed">
@@ -87,9 +91,9 @@ watch(() => props.final.stage, () => { showList.value = false })
           <small>Последний вопрос</small><h3>{{ final.prompt }}</h3>
           <p>Ответы открываются по одному.</p>
         </template>
-        <div v-if="final.answerPhoto && (host || !final.answerMime || final.answerMime.startsWith('image/'))"
+        <div v-if="final.answerPhoto"
           :class="{ 'host-media': host, reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" />
+          <MediaView :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" :player-playback="playerView" />
           <div v-if="resizable(final.answerMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
       </section>

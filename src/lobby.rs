@@ -342,10 +342,31 @@ impl Lobby {
         if let Some(revision) = room.receipts.get(&key) {
             return Ok(*revision);
         }
+        if command.cat_recipient().is_some_and(|target| {
+            !room
+                .seats
+                .values()
+                .any(|seat| seat.id == target && seat.connected)
+        }) {
+            return Err("INVALID_RECIPIENT");
+        }
+        let has_multiple_online = room
+            .seats
+            .values()
+            .filter(|seat| seat.connected)
+            .nth(1)
+            .is_some();
         let game = room.game.as_mut().ok_or("COMMAND_UNAVAILABLE")?;
         let now = Instant::now();
         let advanced = game.tick(now);
-        let result = game.apply(command, host, player.as_deref(), &players, now);
+        let result = game.apply(
+            command,
+            host,
+            player.as_deref(),
+            &players,
+            has_multiple_online,
+            now,
+        );
         if advanced || matches!(result, Ok(true)) {
             room.check_offline_recipient(now);
             room.revision += 1;
@@ -1093,6 +1114,7 @@ pub async fn media(
         if inner.id != room {
             return Err(room_missing());
         }
+        let is_player = matches!(&session, Session::Player(_));
         let is_host = match &session {
             Session::Host(key) if inner.host_session.as_ref() == Some(key) => true,
             Session::Player(key) if inner.seats.contains_key(key) => false,
@@ -1107,7 +1129,7 @@ pub async fn media(
             && !inner
                 .game
                 .as_ref()
-                .is_some_and(|game| game.allows_photo(&id, is_host))
+                .is_some_and(|game| game.allows_photo(&id, is_host, is_player))
         {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"));
         }

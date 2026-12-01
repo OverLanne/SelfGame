@@ -143,7 +143,8 @@ const isHost = computed(() => snapshot.value?.role === 'host')
 const playStage = computed(() => screen.value === 'game' && !!snapshot.value?.game && snapshot.value.game.phase !== 'lobby')
 const waitingStage = computed(() => screen.value === 'game' && !playStage.value)
 const playerSurface = computed(() => (room || snapshot.value?.role === 'player') && (
-  !playStage.value || restoringSeat.value || ['round', 'themes', 'building', 'waiting', 'field'].includes(snapshot.value?.game?.phase ?? '')
+  !playStage.value || restoringSeat.value || snapshot.value?.game?.paused || snapshot.value?.game?.question || snapshot.value?.game?.event
+  || ['round', 'themes', 'building', 'waiting', 'field', 'roundComplete', 'roundSummary', 'final', 'finished'].includes(snapshot.value?.game?.phase ?? '')
 ))
 const ownName = computed(() => snapshot.value?.players.find(player => player.id === snapshot.value?.playerId)?.name)
 const lobbyStatus = computed(() => !connected.value ? 'Подключаемся…' : snapshot.value?.game?.startReview ? 'Ведущий проверяет пак' : 'Ожидаем старта игры')

@@ -75,7 +75,7 @@ export interface GameView {
   finalScores: Record<string, number> | null
   journalCount: number | null
   settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; autoplay: boolean; first: string | null }
-  event: {topic: string; points: number; top: [string, number] | null; bids?: [string,number][]; canBid: boolean; bidLimit: number | null; canAssign: boolean} | null
+  event: {topic: string; points: number; top: [string, number] | null; bids?: [string,number][]; canBid: boolean; bidLimit: number | null; canAssign: boolean; nominee?: string | null} | null
   played?: number
   roundChanges?: Record<string,number> | null
   roundScoreProgress?: Record<string, { peak: number; lastDelta: number }> | null
@@ -97,6 +97,7 @@ export interface GameView {
 }
 
 export interface FinalView {
+  cutoffMs?: number | null
   stage: 'themes' | 'bets' | 'answers' | 'reveal'
   themes: string[]
   turn: string | null

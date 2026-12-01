@@ -224,6 +224,15 @@ pub struct Command {
     action: Action,
 }
 
+impl Command {
+    pub fn cat_recipient(&self) -> Option<&str> {
+        match &self.action {
+            Action::Assign { player } => Some(player),
+            _ => None,
+        }
+    }
+}
+
 struct Race {
     id: Uuid,
     start: Instant,
@@ -256,6 +265,7 @@ pub struct Game {
     settings: Settings,
     paused_at: Option<Instant>,
     exclusive: Option<String>,
+    cat_nominee: Option<String>,
     top_bid: Option<(String, i64)>,
     auction_limits: HashMap<String, i64>,
     public_answer: bool,
@@ -287,6 +297,7 @@ impl Game {
             settings: Settings::default(),
             paused_at: None,
             exclusive: None,
+            cat_nominee: None,
             top_bid: None,
             auction_limits: HashMap::new(),
             public_answer: false,
@@ -379,11 +390,11 @@ impl Game {
                 "topic":self.board.rounds[self.round][self.selection.0].name,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "points": self.top_bid.as_ref().map_or_else(|| self.value(self.selection.1), |(_, value)| *value),
-            "promptPhoto": (host || self.current().question.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.prompt_photo.as_deref()).flatten(),
+            "promptPhoto": (host || player.is_some() || self.current().question.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.prompt_photo.as_deref()).flatten(),
             "promptMime": self.current().question.prompt_mime,
             "cutoffMs": self.current().question.cutoff_ms,
             "answerMime": (host || self.public_answer).then(|| self.current().question.answer_mime.as_deref()).flatten(),
-            "answerPhoto": (host || self.public_answer && self.current().question.answer_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.answer_photo.as_deref()).flatten(),
+            "answerPhoto": (host || self.public_answer && (player.is_some() || self.current().question.answer_mime.as_deref().is_none_or(crate::assets::is_picture))).then(|| self.current().question.answer_photo.as_deref()).flatten(),
             })
         });
         let race = self.race.as_ref();
@@ -392,7 +403,8 @@ impl Game {
             "points": self.value(self.selection.1), "top": self.top_bid, "bids":self.bids,
             "canBid": self.phase == Phase::Auction && player.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
             "bidLimit": player.and_then(|id| self.auction_limits.get(id)),
-            "canAssign": self.phase == Phase::Cat && (host || player == self.chooser.as_deref())
+            "nominee": (self.phase == Phase::Cat).then_some(self.cat_nominee.as_deref()).flatten(),
+            "canAssign": self.phase == Phase::Cat && (host || (player.is_some() && player == self.chooser.as_deref() && self.cat_nominee.is_none()))
         }));
         let signal_missing = (host)
             .then(|| {
@@ -413,7 +425,7 @@ impl Game {
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
             "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
             "journalCount":host.then_some(self.journal.len()), "publicAnswer":self.public_answer,
-            "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
+            "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host, player.is_some())),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
             "roundTopics": self.board.rounds[self.round].len(),
@@ -500,6 +512,7 @@ impl Game {
         host: bool,
         player: Option<&str>,
         players: &[String],
+        has_multiple_online: bool,
         now: Instant,
     ) -> Result<bool, &'static str> {
         if matches!(command.action, Action::Pause {})
@@ -703,13 +716,21 @@ impl Game {
                 self.settings = settings;
             }
             Action::Assign { player: target }
-                if self.phase == Phase::Cat && (host || player == self.chooser.as_deref()) =>
+                if self.phase == Phase::Cat
+                    && (host
+                        || (player.is_some()
+                            && player == self.chooser.as_deref()
+                            && self.cat_nominee.is_none())) =>
             {
                 if !players.contains(&target) || Some(&target) == self.chooser.as_ref() {
                     return Err("INVALID_RECIPIENT");
                 }
-                self.exclusive = Some(target);
-                self.begin_reading(now);
+                if host {
+                    self.exclusive = Some(target);
+                    self.begin_reading(now);
+                } else {
+                    self.cat_nominee = Some(target);
+                }
             }
             Action::Bid { amount } if self.phase == Phase::Auction && player.is_some() => {
                 let id = player.unwrap();
@@ -761,13 +782,16 @@ impl Game {
                 self.selection = (row, column);
                 self.speaker = None;
                 self.exclusive = None;
+                self.cat_nominee = None;
                 self.top_bid = None;
                 self.bids.clear();
                 self.verdict = None;
                 self.public_answer = false;
                 self.attempted.clear();
                 match event {
-                    Some(Event::Cat) if players.len() > 1 => self.set_phase(Phase::Cat, None, now),
+                    Some(Event::Cat) if has_multiple_online => {
+                        self.set_phase(Phase::Cat, None, now)
+                    }
                     Some(Event::Auction) => {
                         let nominal = self.value(column);
                         self.auction_limits = players
@@ -853,12 +877,12 @@ impl Game {
         Ok(true)
     }
 
-    pub fn allows_photo(&self, id: &str, host: bool) -> bool {
+    pub fn allows_photo(&self, id: &str, host: bool, player: bool) -> bool {
         if self.phase == Phase::Final {
             return self
                 .final_round
                 .as_ref()
-                .is_some_and(|round| round.allows_photo(id, host));
+                .is_some_and(|round| round.allows_photo(id, host, player));
         }
         if !matches!(
             self.phase,
@@ -869,6 +893,7 @@ impl Game {
         let question = &self.current().question;
         (question.prompt_photo.as_deref() == Some(id)
             && (host
+                || player
                 || question
                     .prompt_mime
                     .as_deref()
@@ -876,10 +901,11 @@ impl Game {
             || (question.answer_photo.as_deref() == Some(id)
                 && (host
                     || self.public_answer
-                        && question
-                            .answer_mime
-                            .as_deref()
-                            .is_none_or(crate::assets::is_picture)))
+                        && (player
+                            || question
+                                .answer_mime
+                                .as_deref()
+                                .is_none_or(crate::assets::is_picture))))
     }
 
     pub fn pause_if_recipient_offline(

@@ -160,7 +160,7 @@ impl FinalRound {
         Ok((id, delta))
     }
 
-    pub fn allows_photo(&self, id: &str, host: bool) -> bool {
+    pub fn allows_photo(&self, id: &str, host: bool, player: bool) -> bool {
         let Some(card) = self
             .themes
             .first()
@@ -171,6 +171,7 @@ impl FinalRound {
         (matches!(self.stage, Stage::Answers | Stage::Reveal)
             && card.prompt_photo.as_deref() == Some(id)
             && (host
+                || player
                 || card
                     .prompt_mime
                     .as_deref()
@@ -179,13 +180,14 @@ impl FinalRound {
                 && (host || self.decision.is_some())
                 && card.answer_photo.as_deref() == Some(id)
                 && (host
+                    || player
                     || card
                         .answer_mime
                         .as_deref()
                         .is_none_or(crate::assets::is_picture)))
     }
 
-    pub fn view(&self, host: bool) -> Value {
+    pub fn view(&self, host: bool, player: bool) -> Value {
         let stage = match self.stage {
             Stage::Themes => "themes",
             Stage::Bets => "bets",
@@ -219,9 +221,10 @@ impl FinalRound {
             "bets":(host && self.stage == Stage::Bets).then_some(&self.bets),
             "answers":(host && self.stage == Stage::Answers).then_some(&self.answers),
             "prompt":prompt,"solution":solution,"revealed":revealed,
-            "promptPhoto":prompt.and_then(|_| card.filter(|q| host || q.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.prompt_photo.as_deref())),
+            "promptPhoto":prompt.and_then(|_| card.filter(|q| host || player || q.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.prompt_photo.as_deref())),
+            "cutoffMs":prompt.and_then(|_| card.and_then(|q| q.cutoff_ms)),
             "promptMime":prompt.and_then(|_| card.and_then(|q| q.prompt_mime.as_deref())),"answerMime":solution.and_then(|_| card.and_then(|q| q.answer_mime.as_deref())),
-            "answerPhoto":solution.and_then(|_| card.filter(|q| host || q.answer_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.answer_photo.as_deref())),
+            "answerPhoto":solution.and_then(|_| card.filter(|q| host || player || q.answer_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.answer_photo.as_deref())),
             "canFinish":self.shown && self.decision.is_some() && self.index+1 == self.participants.len()
         })
     }

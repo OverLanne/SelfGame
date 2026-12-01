@@ -7,15 +7,17 @@ function playerEvent(){
  const bids=[{name:'Анна',amount:300},{name:'Маша',amount:400},{name:'Илья',amount:500}]
  let nominee=eligible.includes('Илья')?'Илья':eligible[0],sent=watch,confirmed=false,closed=false
  const deadline=performance.now()+10000
+ const scores={Анна:600,Илья:950,Маша:400,Лена:200}
  const latest=()=>bids[bids.length-1]
  function label(name){return name===me?'Вы':name}
  function button(text,attr,disabled=false){return '<button type="button" '+attr+(disabled?' disabled':'')+'>'+text+'</button>'}
  function candidate(name){
   const sel=nominee===name
-  return button('<span class="token">'+name[0]+'</span><b>'+name+'</b><span class="choiceMark">'+(sel?'✓':'')+'</span>','class="candidate" data-name="'+name+'" aria-pressed="'+sel+'"',sent)
+  const contents=layout===2?'<small>'+name+'</small><strong>'+scores[name]+' очков'+(sel?' <span class="choiceMark">✓</span>':'')+'</strong>':'<span class="token">'+name[0]+'</span><b>'+name+'</b><span class="choiceMark">'+(sel?'✓':'')+'</span>'
+  return button(contents,'class="candidate" data-name="'+name+'" aria-pressed="'+sel+'"',sent)
  }
  function cat(){
-  const route='<div class="exchange"><div><small>Передаёт</small><b>'+label(giver)+'</b></div><i>→</i><div><small>Получает</small><b>'+label(nominee)+'</b></div></div>'
+  const route='<div class="exchange"><div><small>От кого</small><b>'+label(giver)+'</b></div><i>→</i><div><small>Кому</small><b>'+label(nominee)+'</b></div></div>'
   if(watch)return '<h2>'+(confirmed?'Передача подтверждена':'Выбор получателя')+'</h2>'+route+'<div class="eventAction"><small role="status">'+(confirmed?'Илья отвечает на вопрос.':'Ожидаем подтверждения ведущего.')+'</small></div>'
   const choices='<div class="candidates">'+eligible.map(candidate).join('')+'</div>'
   const heading=sent?(confirmed?'Передача подтверждена':'Выбор отправлен'):'Кому передать вопрос?'

@@ -23,6 +23,10 @@ const paths = {
   more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
   copy: 'M10 8h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zm5-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1',
   chevron: 'm6 9 6 6 6-6',
+  lock: 'M7 10h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zm1 0V7a4 4 0 0 1 8 0v3',
+  signal: 'm13 2-8 12h6l-1 8 9-13h-6z',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 4v5l3 2',
+  mic: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zm-4 5v2a7 7 0 0 0 14 0v-2m-7 9v3m-4 0h8',
 }
 </script>
 <template><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path :d="paths[name]"/></svg></template>
