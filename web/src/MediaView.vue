@@ -7,9 +7,11 @@ const props = withDefaults(defineProps<{
   mime?: string | null
   label: string
   autoplay?: boolean
+  paused?: boolean
   position?: number
   cutoffMs?: number | null
   showErrorDialog?: boolean
+  errorDetail?: string
 }>(), { position: 0 })
 const emit = defineEmits<{ ended: []; position: [seconds: number]; duration: [seconds: number] }>()
 const player = ref<HTMLMediaElement>()
@@ -46,7 +48,7 @@ function visualize() {
 }
 async function toggleAudio() {
   const element = player.value
-  if (!element) return
+  if (!element || props.paused) return
   if (!element.paused) { element.pause(); return }
   try {
     if (!context && element.currentTime === 0 && typeof AudioContext !== 'undefined') {
@@ -68,6 +70,7 @@ function retry() {
   releaseWaveform()
   failed.value = false
   errorDialog.value = false
+  completed.value = false
   retryKey.value++
 }
 function seek(event: Event) {
@@ -79,6 +82,9 @@ function formatTime(seconds: number) {
 onBeforeUnmount(releaseWaveform)
 
 const completed = ref(false)
+watch(() => props.paused, paused => {
+  if (paused) player.value?.pause()
+})
 const isImage = computed(() => !props.mime || props.mime.startsWith('image/'))
 const tag = computed(() => props.mime?.startsWith('audio/') ? 'audio' : 'video')
 watch(() => props.src, () => { releaseWaveform(); failed.value = false; errorDialog.value = false; completed.value = false; position.value = 0; duration.value = 0 })
@@ -91,7 +97,7 @@ function ready() {
     emit('duration', element.duration)
     if (props.position > 0) element.currentTime = Math.min(props.position, element.duration)
   }
-  if (props.autoplay) void element.play().catch(() => {})
+  if (props.autoplay && !props.paused) void element.play().catch(() => {})
 }
 
 function finish() {
@@ -100,12 +106,26 @@ function finish() {
   emit('ended')
 }
 
+function playbackStarted() {
+  const element = player.value
+  if (props.paused) { element?.pause(); return }
+  if (element && props.cutoffMs && element.currentTime * 1000 >= props.cutoffMs) element.currentTime = 0
+  isPlaying.value = true
+}
+
+function limitSeek() {
+  const element = player.value
+  if (element && props.cutoffMs && element.currentTime * 1000 > props.cutoffMs + 1) {
+    element.currentTime = props.cutoffMs / 1000
+  }
+}
+
 function progress() {
   const element = player.value
   if (!element) return
   position.value = element.currentTime
   emit('position', element.currentTime)
-  if (!completed.value && props.cutoffMs && element.currentTime * 1000 >= props.cutoffMs) {
+  if (props.cutoffMs && element.currentTime * 1000 >= props.cutoffMs) {
     element.pause()
     finish()
   }
@@ -117,17 +137,21 @@ function progress() {
     <img v-if="isImage" :key="src+retryKey" :src="src" :alt="label" class="game-photo" @error="fail">
     <template v-else-if="tag === 'audio'">
       <audio :key="src+retryKey" ref="player" :src="src" preload="metadata" @loadedmetadata="ready"
-        @play="isPlaying = true" @pause="isPlaying = false" @timeupdate="progress" @ended="finish" @error="fail" />
+        @play="playbackStarted" @seeking="limitSeek" @pause="isPlaying = false" @timeupdate="progress" @ended="finish" @error="fail" />
       <div class="audio-wave" aria-hidden="true"><i v-for="(bar,index) in bars" :key="index" :style="{ height: bar + '%' }" :class="{ elapsed: position / (duration || 1) >= index / bars.length }"/></div>
-      <div class="audio-controls"><button type="button" :aria-label="isPlaying ? 'Пауза' : 'Воспроизвести'" @click="toggleAudio">{{ isPlaying ? 'Ⅱ' : '▶' }}</button>
-        <small>{{ formatTime(position) }} / {{ formatTime(duration) }}</small><input type="range" min="0" :max="duration" :value="position" step=".1" aria-label="Позиция записи" @input="seek"></div>
+      <div class="audio-controls"><button type="button" :disabled="paused" :aria-label="isPlaying ? 'Пауза' : 'Воспроизвести'" @click="toggleAudio">{{ isPlaying ? 'Ⅱ' : '▶' }}</button>
+        <small>{{ formatTime(position) }} / {{ formatTime(duration) }}</small><input type="range" min="0" :max="duration" :value="position" step=".1" :disabled="paused" aria-label="Позиция записи" @input="seek"></div>
     </template>
-    <video v-else :key="src+retryKey" ref="player" :src="src" :aria-label="label" controls playsinline preload="metadata"
-      @loadedmetadata="ready" @timeupdate="progress" @ended="finish" @error="fail" />
+    <video v-else :key="src+retryKey" ref="player" :src="src" :aria-label="label" :controls="!paused" playsinline preload="metadata"
+      @loadedmetadata="ready" @play="playbackStarted" @seeking="limitSeek" @timeupdate="progress" @ended="finish" @error="fail" />
     <p v-if="failed" role="alert" class="error">Не удалось открыть вложение. <button type="button" @click="retry">Повторить</button></p>
-    <UiDialog v-if="errorDialog" title="Медиа · Ошибка воспроизведения" @close="errorDialog = false">
-      <p>Браузер не смог открыть вложение. Можно повторить попытку или продолжить с текстом вопроса.</p>
-      <template #actions><button @click="errorDialog = false">Закрыть</button><button class="primary" @click="retry">Повторить</button></template>
+    <UiDialog v-if="errorDialog" title="Ошибка воспроизведения" class="host-summary-dialog media-error-dialog" @close="errorDialog = false">
+      <p>Браузер не смог воспроизвести вложение. Можно повторить попытку или продолжить с текстом вопроса.</p>
+      <div v-if="errorDetail" class="dialog-summary"><strong>{{ errorDetail }}</strong></div>
+      <template #actions>
+        <slot name="error-actions" :dismiss="() => errorDialog = false"><button type="button" @click="errorDialog = false">Закрыть</button></slot>
+        <button class="primary" type="button" @click="retry">Повторить</button>
+      </template>
     </UiDialog>
   </div>
 </template>

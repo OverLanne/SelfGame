@@ -34,6 +34,14 @@ pub struct Lobby {
     pack_import: Arc<tokio::sync::Semaphore>,
 }
 
+#[derive(Clone, Default)]
+struct PackAttachment {
+    cards: Vec<String>,
+    mime: Option<String>,
+}
+
+type ImportStatus = (u8, Option<String>, Option<(usize, usize)>);
+
 struct Room {
     id: String,
     startup_secret: Option<String>,
@@ -44,8 +52,9 @@ struct Room {
     game: Option<Game>,
     pack: Option<crate::pack::Draft>,
     pack_name: Option<String>,
-    import_progress: Option<(u8, Option<String>)>,
-    pack_photos: HashMap<String, Vec<String>>,
+    import_progress: Option<ImportStatus>,
+    active_import: Option<(Uuid, bool)>,
+    pack_photos: HashMap<String, PackAttachment>,
     seats: HashMap<String, Player>,
     recovery: HashMap<String, String>,
     requests: HashMap<String, SeatRequest>,
@@ -109,7 +118,7 @@ pub struct Snapshot {
     players: Vec<Player>,
     recovery_code: Option<String>,
     pack_topics: Vec<String>,
-    import_progress: Option<(u8, Option<String>)>,
+    import_progress: Option<ImportStatus>,
     recovery_requests: Vec<RecoveryNotice>,
 }
 
@@ -158,6 +167,7 @@ impl Lobby {
                     pack: None,
                     pack_name: None,
                     import_progress: None,
+                    active_import: None,
                     pack_photos: HashMap::new(),
                     seats: HashMap::new(),
                     recovery: HashMap::new(),
@@ -893,19 +903,54 @@ async fn stream(
     state.socket_presence(&session, false);
 }
 
-struct ImportProgress(Lobby);
-impl ImportProgress {
-    fn set(&self, value: Option<(u8, Option<String>)>) {
-        let mut room = self.0.inner.lock().unwrap();
-        room.import_progress = value;
-        room.revision += 1;
-        self.0.changes.send_replace(room.revision);
-    }
-}
+struct ImportProgress(Lobby, Uuid);
 impl Drop for ImportProgress {
     fn drop(&mut self) {
-        self.set(None);
+        let mut room = self.0.inner.lock().unwrap();
+        if room.active_import.is_some_and(|(id, _)| id == self.1) {
+            room.active_import = None;
+            room.import_progress = None;
+            room.revision += 1;
+            self.0.changes.send_replace(room.revision);
+        }
     }
+}
+
+fn report_import(
+    state: &Lobby,
+    id: Uuid,
+    percent: u8,
+    topic: Option<(&str, usize, usize)>,
+) -> Result<(), ApiError> {
+    let mut room = state.inner.lock().unwrap();
+    if room.active_import != Some((id, false)) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "IMPORT_CANCELLED"));
+    }
+    room.import_progress = Some((
+        percent,
+        topic.map(|(name, _, _)| name.to_owned()),
+        topic.map(|(_, index, count)| (index, count)),
+    ));
+    room.revision += 1;
+    state.changes.send_replace(room.revision);
+    Ok(())
+}
+
+pub async fn cancel_import(
+    State(state): State<Lobby>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    state.verify_host(&headers)?;
+    let mut room = state.inner.lock().unwrap();
+    let Some((active, cancelled)) = room.active_import.as_mut() else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "IMPORT_NOT_ACTIVE"));
+    };
+    if *active != id {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "IMPORT_NOT_ACTIVE"));
+    }
+    *cancelled = true;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn load_pack(
@@ -921,27 +966,36 @@ pub async fn load_pack(
         .acquire_owned()
         .await
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "PACK_CHECK_FAILED"))?;
+    let import_id = headers
+        .get("x-selfgame-import")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .unwrap_or_else(Uuid::new_v4);
+    {
+        let mut room = state.inner.lock().unwrap();
+        room.active_import = Some((import_id, false));
+        room.import_progress = None;
+    }
+    let _progress = ImportProgress(state.clone(), import_id);
     let file = archive::receive(body, &photos).await?;
-    let progress = ImportProgress(state.clone());
-    progress.set(Some((32, None)));
+    report_import(&state, import_id, 32, None)?;
     let worker = state.clone();
     let (pack, board, ids, _import) = tokio::task::spawn_blocking(move || {
-        let _progress = progress;
-        let pack = archive::decode_with_progress(file, &photos, true, |percent, name| {
-            let mut room = worker.inner.lock().unwrap();
-            room.import_progress = Some((percent, name.map(str::to_owned)));
-            room.revision += 1;
-            worker.changes.send_replace(room.revision);
+        let pack = archive::decode_with_progress(file, &photos, true, |percent, topic| {
+            report_import(&worker, import_id, percent, topic)
         })?;
-        let mut ids = HashMap::<String, Vec<String>>::new();
+        report_import(&worker, import_id, 94, None)?;
+        let mut ids = HashMap::<String, PackAttachment>::new();
         for topic in &pack.topics {
             for (index, card) in topic.questions.iter().enumerate() {
-                for (side, photo) in [
-                    ("вопрос", &card.prompt_photo),
-                    ("ответ", &card.answer_photo),
+                for (side, photo, mime) in [
+                    ("вопрос", &card.prompt_photo, &card.prompt_mime),
+                    ("ответ", &card.answer_photo, &card.answer_mime),
                 ] {
                     if let Some(id) = photo {
-                        ids.entry(id.clone()).or_default().push(format!(
+                        let attachment = ids.entry(id.clone()).or_default();
+                        attachment.mime.clone_from(mime);
+                        attachment.cards.push(format!(
                             "{} · Карточка {} · {side}",
                             topic.name,
                             index + 1
@@ -957,6 +1011,11 @@ pub async fn load_pack(
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED"))??;
     let id = {
         let mut room = state.inner.lock().unwrap();
+        if room.active_import != Some((import_id, false)) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "IMPORT_CANCELLED"));
+        }
+        room.active_import = None;
+        room.import_progress = None;
         room.game = Some(Game::new(board));
         room.pack_name = Some(pack.title.clone());
         room.pack = Some(pack);
@@ -1072,7 +1131,7 @@ pub async fn check_pack(
     };
     let total = photos.len();
     let mut checks = tokio::task::JoinSet::new();
-    for (id, cards) in photos {
+    for (id, attachment) in photos {
         let folder = state.photos.clone();
         let workers = state.photo_workers.clone();
         checks.spawn(async move {
@@ -1080,7 +1139,7 @@ pub async fn check_pack(
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 let loaded = assets::inspect(&folder, &id);
-                Some((id, cards, loaded))
+                Some((id, attachment, loaded))
             })
             .await
             .ok()
@@ -1091,13 +1150,13 @@ pub async fn check_pack(
     let mut media = Vec::new();
     while let Some(result) = checks.join_next().await {
         match result {
-            Ok(Some((id, cards, Ok(asset)))) if id == asset.id => {
+            Ok(Some((id, attachment, Ok(asset)))) if id == asset.id => {
                 if query.probe == Some(true) {
-                    media.push(serde_json::json!({"id":id,"mime":asset.mime,"cards":cards}));
+                    media.push(serde_json::json!({"id":id,"mime":asset.mime,"cards":attachment.cards}));
                 }
             }
-            Ok(Some((id, cards, _))) => {
-                issues.push(serde_json::json!({"id":id,"cards":cards,"code":"MEDIA_UNREADABLE"}))
+            Ok(Some((id, attachment, _))) => {
+                issues.push(serde_json::json!({"id": id, "cards": attachment.cards, "mime": attachment.mime, "code": "MEDIA_UNREADABLE"}))
             }
             _ => issues.push(serde_json::json!({"code":"PACK_CHECK_FAILED"})),
         }

@@ -14,6 +14,12 @@ const paths = {
   settings: 'M10 3h4l1 3 3 1 3 3-2 2 1 3-2 3-3-1-2 3h-3l-2-3-3 1-2-3 1-3-2-2 3-3 3-1zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
   list: 'M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1',
   edit: 'm4 17 12-12 3 3L7 20H4zm10-10 3 3',
+  arrow: 'M4 12h15m-6-6 6 6-6 6',
+  check: 'm5 12 4 4L19 6',
+  close: 'm6 6 12 12M18 6 6 18',
+  play: 'm8 5 12 7-12 7z',
+  expand: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
+  shrink: 'M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5',
   more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
 }
 </script>

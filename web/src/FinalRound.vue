@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
+import MediaResize from './MediaResize.vue'
 import UiIcon from './UiIcon.vue'
 import { mediaPath, type FinalView, type Snapshot } from './api'
 
@@ -9,6 +10,10 @@ const emit = defineEmits<{command: [type: string, payload?: object]}>()
 const bet = ref<number>(0)
 const answer = ref('')
 const showList = ref(false)
+const mediaReduced = ref(false)
+function resizable(mime?: string | null) {
+  return host.value && (!mime || mime.startsWith('image/') || mime.startsWith('video/'))
+}
 const me = computed(() => props.snapshot.playerId ?? '')
 const host = computed(() => props.snapshot.role === 'host')
 const playerView = computed(() => props.snapshot.role === 'player')
@@ -35,8 +40,11 @@ watch(() => props.final.stage, () => { showList.value = false })
         <strong v-if="final.stage === 'bets'">{{ final.themes[0] }}</strong>
         <h3 v-if="final.prompt">{{ final.prompt }}</h3>
         <p v-if="final.stage === 'bets'">Каждый ставит от 0 до своего счёта.</p>
-        <MediaView v-if="final.promptPhoto && (host || !final.promptMime || final.promptMime.startsWith('image/'))"
-          :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" />
+        <div v-if="final.promptPhoto && (host || !final.promptMime || final.promptMime.startsWith('image/'))"
+          :class="{ 'host-media': host, reduced: mediaReduced }">
+          <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" />
+          <div v-if="resizable(final.promptMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
+        </div>
       </div>
       <div v-if="final.stage === 'bets' || final.stage === 'answers'" class="final-controls">
         <strong>{{ final.stage === 'bets' ? 'Ставки приняты' : 'Ответы получены' }}　{{ ready.length }} / {{ final.participants.length }}</strong>
@@ -60,8 +68,11 @@ watch(() => props.final.stage, () => { showList.value = false })
       </form>
       <template v-if="final.stage === 'reveal'">
         <p v-if="final.solution">Ответ · {{ final.solution }}</p>
-        <MediaView v-if="final.answerPhoto && (host || !final.answerMime || final.answerMime.startsWith('image/'))"
-          :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" />
+        <div v-if="final.answerPhoto && (host || !final.answerMime || final.answerMime.startsWith('image/'))"
+          :class="{ 'host-media': host, reduced: mediaReduced }">
+          <MediaView :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" />
+          <div v-if="resizable(final.answerMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
+        </div>
         <div v-if="final.revealed" class="revealed">
           <h3>{{ name(final.revealed.player) }}</h3>
           <p>{{ final.revealed.answer ?? 'Пропуск' }}</p>

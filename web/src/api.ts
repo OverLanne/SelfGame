@@ -18,7 +18,7 @@ export interface Snapshot {
   game: GameView | null
   packName: string | null
   packTopics?: string[]
-  importProgress?: [number, string | null] | null
+  importProgress?: [number, string | null, topics?: [number, number] | null] | null
   recoveryCode?: string | null
   recoveryRequests?: SeatRecovery[]
 }
@@ -68,6 +68,8 @@ export interface GameView {
   verdict?: {player:string;correct:boolean;delta:number} | null
   round: number
   rounds: number
+  roundTopics?: number
+  roundQuestions?: number
   rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
   question: { topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
@@ -103,6 +105,6 @@ export function mediaPath(snapshot: Snapshot, id: string) {
   return '/api/v1/rooms/' + snapshot.roomId + '/media/' + id + '?role=' + snapshot.role
 }
 
-export interface JournalEntry { player: string; delta: number; reason: string }
+export interface JournalEntry { player: string; delta: number; reason: string; round?: number; from?: string | null }
 
 export interface SeatRecovery { id: string; player: string; name: string; seat: number }

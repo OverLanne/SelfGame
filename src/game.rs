@@ -397,6 +397,8 @@ impl Game {
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
+            "roundTopics": self.board.rounds[self.round].len(),
+            "roundQuestions": self.board.rounds[self.round].iter().map(|row| row.cells.len()).sum::<usize>(),
             "played":self.board.rounds[self.round].iter().flat_map(|row| &row.cells).filter(|cell| cell.used).count(),
             "verdict":self.verdict,"roundChanges":matches!(self.phase, Phase::RoundComplete | Phase::RoundSummary).then(||
                 self.participants.iter().map(|id| (id, self.scores.get(id).copied().unwrap_or(0)-self.round_start_scores.get(id).copied().unwrap_or(0))).collect::<HashMap<_,_>>()),
@@ -514,8 +516,9 @@ impl Game {
                         return Err("INVALID_ADJUSTMENT");
                     }
                     *self.scores.entry(player.clone()).or_default() += delta;
-                    self.journal
-                        .push(json!({"player":player,"delta":delta,"reason":reason}));
+                    self.journal.push(
+                        json!({"player":player,"delta":delta,"reason":reason,"round":self.round+1}),
+                    );
                     return Ok(true);
                 }
                 Action::Skip {} if self.paused_at.is_some() && self.phase == Phase::Reading => {
@@ -542,8 +545,8 @@ impl Game {
                     *self.scores.entry(from.clone()).or_default() -= amount;
                     *self.scores.entry(to.clone()).or_default() += amount;
                     self.journal.extend([
-                        json!({"player":from,"delta":-amount,"reason":reason}),
-                        json!({"player":to,"delta":amount,"reason":reason}),
+                        json!({"player":from,"delta":-amount,"reason":reason,"round":self.round+1}),
+                        json!({"player":to,"delta":amount,"reason":reason,"round":self.round+1}),
                     ]);
                     return Ok(true);
                 }
@@ -551,9 +554,8 @@ impl Game {
                     if !players.contains(player) {
                         return Err("INVALID_RECIPIENT");
                     }
-                    self.chooser = Some(player.clone());
-                    self.journal
-                        .push(json!({"player":player,"delta":0,"reason":"Передача хода"}));
+                    let from = self.chooser.replace(player.clone());
+                    self.journal.push(json!({"player":player,"from":from,"delta":0,"reason":"Передача хода","round":self.round+1}));
                     return Ok(true);
                 }
                 Action::Finish {} => {
@@ -809,7 +811,7 @@ impl Game {
                     0
                 };
                 *self.scores.entry(speaker.clone()).or_default() += delta;
-                self.journal.push(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"}}));
+                self.journal.push(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"},"round":self.round+1}));
                 self.verdict = Some(json!({"player":speaker,"correct":correct,"delta":delta}));
                 self.attempted.insert(speaker.clone());
                 if correct {

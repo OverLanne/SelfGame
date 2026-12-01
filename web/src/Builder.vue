@@ -219,11 +219,11 @@ async function nextTopics() {
 }
 
 const separators = [
-  { label: 'Новая строка', pattern: /[\r\n]+/g }, { label: 'Табуляция', pattern: /\t+/g },
-  { label: 'Запятая', pattern: /,+/g }, { label: 'Точка', pattern: /\.+/g },
-  { label: 'Точка с запятой', pattern: /;+/g }, { label: 'Вертикальная черта', pattern: /\|+/g },
-  { label: 'Маркеры списка', pattern: /[•●▪]+/g }, { label: 'Косая черта', pattern: /\/+/g },
-  { label: 'Двоеточие', pattern: /:+/g }, { label: 'Тире', pattern: /[—–]+/g },
+  { label: 'Новая строка', symbol: '↵', pattern: /[\r\n]+/g }, { label: 'Табуляция', symbol: '⇥', pattern: /\t+/g },
+  { label: 'Запятая', symbol: ',', pattern: /,+/g }, { label: 'Точка', symbol: '.', pattern: /\.+/g },
+  { label: 'Точка с запятой', symbol: ';', pattern: /;+/g }, { label: 'Вертикальная черта', symbol: '|', pattern: /\|+/g },
+  { label: 'Маркеры списка', symbol: '•', pattern: /[•●▪]+/g }, { label: 'Косая черта', symbol: '/', pattern: /\/+/g },
+  { label: 'Двоеточие', symbol: ':', pattern: /:+/g }, { label: 'Тире', symbol: '—', pattern: /[—–]+/g },
 ]
 const selectedSeparators = ref(separators.slice(0, 7).map(item => item.label))
 const pasteOpen = ref(false)
@@ -641,7 +641,7 @@ async function close() {
 </script>
 
 <template>
-  <section v-if="!draft" class="builder workspace">
+  <section v-if="!draft" class="builder workspace" :class="{ 'matrix-pool-screen': step === 3 && matrix && pooled }">
     <h1>Конструктор паков</h1>
     <div class="routes">
       <button class="route-create" :disabled="saving" @click="open()"><UiIcon name="plus"/><strong>Создать пак</strong><span>Настроить раунды, темы и вопросы　→</span></button>
@@ -650,13 +650,13 @@ async function close() {
     <input ref="archiveInput" type="file" accept=".zip,application/zip" hidden @change="importArchive">
     <div class="section-heading"><h2>{{ showLibrary ? 'Все сохранённые паки' : 'Недавние черновики' }}</h2><button v-if="!showLibrary && visibleLibrary.length" @click="clearRecent">Очистить список</button></div>
     <ul class="draft-library">
-      <li v-for="item in visibleLibrary" :key="item.id"><strong>{{ item.title || 'Без названия' }}</strong><small v-if="item.rounds">Раундов · {{ item.rounds }}</small><div v-if="item.progress" class="draft-mini"><small>{{ item.progress.ready }} из {{ item.progress.required }}</small><progress :value="item.progress.ready" :max="item.progress.required"></progress></div><button :disabled="saving" @click="open(item.id)">Открыть ↗</button></li>
+      <li v-for="item in visibleLibrary" :key="item.id"><strong>{{ item.title || 'Без названия' }}</strong><small v-if="item.rounds">Раундов · {{ item.rounds }}</small><div v-if="item.progress" class="draft-mini"><small>{{ item.progress.ready }} из {{ item.progress.required }}</small><progress aria-label="Готовые вопросы" :value="item.progress.ready" :max="item.progress.required"></progress></div><button :disabled="saving" @click="open(item.id)">Открыть ↗</button></li>
     </ul>
     <p v-if="!visibleLibrary.length" class="muted">Черновиков пока нет.</p>
     <button class="library-link" @click="showLibrary = !showLibrary">{{ showLibrary ? '← Недавние черновики' : 'Все сохранённые паки →' }}</button>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
   </section>
-  <section v-else class="builder workspace">
+  <section v-else class="builder workspace" :class="{ 'matrix-pool-screen': step === 3 && matrix && pooled }">
     <nav class="steps wizard-steps" aria-label="Шаги конструктора">
       <button v-for="(label, index) in stages" :key="label" :class="{ current: index === step, done: index < step }"
         :aria-current="index === step ? 'step' : undefined"
@@ -708,11 +708,13 @@ async function close() {
                 <button v-if="item" type="button" :aria-label="'Удалить тему ' + (slot + 1)" title="Удалить тему" @click="removeTopic(item)">×</button>
               </div>
             </div>
-            <button class="add-topic" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
           </div>
         </section>
       </div>
-      <button class="primary next-rounds" :disabled="pooled && !draft.themesReady" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
+      <div class="topic-actions" :class="{ 'with-rounds': !pooled }">
+        <button class="add-topic" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
+        <button class="primary next-rounds" :disabled="pooled && !draft.themesReady" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
+      </div>
     </div>
     <div v-else-if="step === 2" class="edit">
       <template v-if="selection">
@@ -765,7 +767,7 @@ async function close() {
         </div>
       </template>
     </div>
-    <div v-else class="edit">
+    <div v-else class="edit matrix-review">
       <p v-if="!matrix" class="muted review-caption">{{ draft.draft.title }} <span aria-hidden="true">/</span> {{ draft.progress.ready }} из {{ draft.progress.required }} вопросов готовы</p>
       <template v-if="matrix">
         <div class="topic-layout matrix-layout">
@@ -775,7 +777,7 @@ async function close() {
           </nav>
           <div class="builder-panel matrix-scroll">
             <div class="section-heading matrix-heading"><h2>{{ pooled ? 'Все темы' : 'Раунд ' + (matrixRound + 1) }}</h2><div class="matrix-legend"><span v-for="(status, key) in matrixStatus" :key="key" :class="{ good: key === 'done', partial: key === 'partial' }">{{ status.symbol }} {{ status.label }}</span></div></div>
-            <table class="matrix-table">
+            <div class="matrix-table-scroll" tabindex="0" role="region" aria-label="Таблица вопросов"><table class="matrix-table">
               <thead><tr><th scope="col">Тема</th><th v-for="difficulty in difficulties" :key="difficulty" scope="col">{{ difficultyLabel[difficulty] }}</th></tr></thead>
               <tbody>
                 <tr v-if="!matrixRows.length"><td colspan="4">Пропусков нет</td></tr>
@@ -792,7 +794,7 @@ async function close() {
                   </td>
                 </tr>
               </tbody>
-            </table>
+            </table></div>
           </div>
         </div>
       </template>
@@ -824,9 +826,10 @@ async function close() {
     </ul>
     <template #actions><button @click="resolveConfirmation(false)">{{ confirmation.keep ?? 'Отмена' }}</button><button class="danger" @click="resolveConfirmation(true)">{{ confirmation.remove ?? 'Подтвердить' }}</button></template>
   </UiDialog>
-  <UiDialog v-if="pasteOpen" title="Вставить список тем" class="paste-dialog" @close="pasteOpen = false">
-    <label>Темы займут первые свободные поля.<textarea v-model="pasteText" autofocus placeholder="Кино, Музыка, Природа"></textarea></label>
-    <details><summary>Разделители <small>{{ selectedSeparators.length }} из {{ separators.length }}</small></summary><div class="separator-options"><label v-for="option in separators" :key="option.label"><input v-model="selectedSeparators" type="checkbox" :value="option.label"> {{ option.label }}</label></div></details>
+  <UiDialog v-if="pasteOpen" title="Вставить список тем" class="paste-dialog" :block-dismiss="saving" @close="pasteOpen = false">
+    <p class="paste-hint">Темы займут первые свободные поля.</p>
+    <label>Названия тем<textarea v-model="pasteText" autofocus placeholder="Кино, Музыка, Природа"></textarea></label>
+    <details><summary>Разделители <small>{{ selectedSeparators.length }} из {{ separators.length }}</small></summary><div class="separator-options"><label v-for="option in separators" :key="option.label"><input v-model="selectedSeparators" type="checkbox" :value="option.label"><span>{{ option.label }}</span><code aria-hidden="true">{{ option.symbol }}</code></label></div></details>
     <h3>Предпросмотр</h3><ol class="paste-preview"><li v-for="name in pastedTopics" :key="name">{{ name }}</li></ol>
     <template #actions><small class="paste-count">К вставке: {{ pastedTopics.length }}</small><button @click="pasteOpen = false">Отмена</button><button class="primary" :disabled="!pastedTopics.length || saving" @click="insertTopics">Вставить ({{ pastedTopics.length }})</button></template>
   </UiDialog>

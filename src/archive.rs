@@ -136,15 +136,17 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
     writer.finish().map_err(|_| storage())
 }
 
+type ImportTopic<'a> = (&'a str, usize, usize);
+
 pub fn decode(file: File, folder: &Path, play: bool) -> Result<Draft, ApiError> {
-    decode_with_progress(file, folder, play, |_, _| {})
+    decode_with_progress(file, folder, play, |_, _| Ok(()))
 }
 
 pub fn decode_with_progress(
     file: File,
     folder: &Path,
     play: bool,
-    mut notify: impl FnMut(u8, Option<&str>),
+    mut notify: impl FnMut(u8, Option<ImportTopic<'_>>) -> Result<(), ApiError>,
 ) -> Result<Draft, ApiError> {
     let mut archive = ZipArchive::new(file).map_err(|_| invalid())?;
     let body = entry(&mut archive, "manifest.json", MANIFEST_LIMIT)?;
@@ -162,8 +164,11 @@ pub fn decode_with_progress(
     let required = manifest.pack.photo_ids();
     let mut unpacked = body.len();
     let mut staged = Vec::new();
+    notify(65, None)?;
     for (index, media) in manifest.media.iter().enumerate() {
-        notify((65 + index * 28 / manifest.media.len()) as u8, None);
+        if index > 0 {
+            notify((65 + index * 28 / manifest.media.len()) as u8, None)?;
+        }
         if !assets::valid_id(&media.id)
             || !declared.insert(media.id.as_str())
             || !required.contains(media.id.as_str())
@@ -259,7 +264,10 @@ fn entry<R: Read + Seek>(
     Ok(content)
 }
 
-fn read(bytes: &[u8], notify: &mut impl FnMut(u8, Option<&str>)) -> Result<Manifest, ApiError> {
+fn read(
+    bytes: &[u8],
+    notify: &mut impl FnMut(u8, Option<ImportTopic<'_>>) -> Result<(), ApiError>,
+) -> Result<Manifest, ApiError> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let pack = &manifest.pack;
     let mut ids = HashSet::new();
@@ -277,8 +285,8 @@ fn read(bytes: &[u8], notify: &mut impl FnMut(u8, Option<&str>)) -> Result<Manif
     for (index, topic) in pack.topics.iter().enumerate() {
         notify(
             (35 + index * 29 / pack.topics.len()) as u8,
-            Some(&topic.name),
-        );
+            Some((&topic.name, index + 1, pack.topics.len())),
+        )?;
         if !ids.insert(topic.id)
             || topic.name.chars().count() > 120
             || topic.questions.len() > 100
