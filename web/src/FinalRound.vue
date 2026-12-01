@@ -57,8 +57,8 @@ watch(() => props.final.stage, () => { showList.value = false })
         </div>
         <div v-if="host && showList" class="final-list-panel">
           <small>Только ведущему</small>
-          <ul class="final-private-list">
-            <li v-for="id in final.participants" :key="id" :class="{ complete: ready.includes(id) }">
+          <ul class="final-private-list player-cards">
+            <li v-for="id in final.participants" :key="id" class="player-card" :class="{ highlighted: ready.includes(id) }">
               <small>{{ name(id) }}</small>
               <strong v-if="final.stage === 'bets'">{{ ready.includes(id) ? (final.bets?.[id] ?? 0) + ' очк.' : 'Ожидаем ставку' }}</strong>
               <strong v-else>{{ ready.includes(id) ? final.answers?.[id] ?? 'Пропуск' : 'Ожидаем ответ' }}</strong>

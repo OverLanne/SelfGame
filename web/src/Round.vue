@@ -240,7 +240,20 @@ function buzz() {
           <p class="muted">{{ playerName(game.chooser) }} выбирает, кому передать вопрос.</p>
           <div class="cat-handoff"><div><small>От кого</small><strong>{{ playerName(game.chooser) }}</strong></div><UiIcon name="arrow"/><div><small>Кому</small><strong>{{ catRecipient ? playerName(catRecipient) : 'Ожидаем выбор' }}</strong></div></div>
           <template v-if="game.event.canAssign">
-            <div class="cat-options"><button v-for="player in snapshot.players" :key="player.id" :class="{current:catRecipient === player.id}" :disabled="!connected || !player.connected || player.id === game.chooser" @click="catRecipient = player.id"><strong>{{ player.name }}</strong><small>{{ player.id === game.chooser ? 'передаёт' : catRecipient === player.id ? '✓ выбран' : points(player.id) + ' очк.' }}</small></button></div>
+            <div class="cat-options" :class="{ 'player-cards': host }" role="group" aria-label="Кому передать вопрос">
+              <button v-for="player in snapshot.players" :key="player.id" type="button"
+                :class="{ 'player-card': host, highlighted: host && catRecipient === player.id, current: !host && catRecipient === player.id }"
+                :aria-pressed="catRecipient === player.id" :disabled="!connected || !player.connected || player.id === game.chooser"
+                @click="catRecipient = player.id">
+                <template v-if="host">
+                  <small>{{ player.name }}</small>
+                  <strong>{{ player.id === game.chooser ? 'Передаёт вопрос' : points(player.id) + ' очк.' }}<UiIcon v-if="catRecipient === player.id" name="check"/></strong>
+                </template>
+                <template v-else>
+                  <strong>{{ player.name }}</strong><small>{{ player.id === game.chooser ? 'передаёт' : catRecipient === player.id ? '✓ выбран' : points(player.id) + ' очк.' }}</small>
+                </template>
+              </button>
+            </div>
             <div class="host-actions cat-actions"><div v-if="host"><small>Получатель</small><strong>{{ catRecipient ? playerName(catRecipient) : '—' }}</strong></div><button class="primary" :disabled="!connected || !catRecipient" @click="emit('command','cat.assign',{ player: catRecipient })">Подтвердить передачу</button></div>
           </template>
         </template>
