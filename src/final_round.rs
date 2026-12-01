@@ -11,6 +11,11 @@ enum Stage {
     Reveal,
 }
 
+struct Decision {
+    delta: i64,
+    correct: bool,
+}
+
 pub struct FinalRound {
     stage: Stage,
     phase_id: Uuid,
@@ -22,7 +27,7 @@ pub struct FinalRound {
     bets: HashMap<String, i64>,
     answers: HashMap<String, Option<String>>,
     shown: bool,
-    decision: Option<i64>,
+    decision: Option<Decision>,
 }
 
 impl FinalRound {
@@ -149,13 +154,14 @@ impl FinalRound {
             return Err("FINISH_CURRENT_REVIEW");
         }
         let id = self.participants[self.index].clone();
-        let delta = if correct && self.answers[&id].is_some() {
+        let correct = correct && self.answers[&id].is_some();
+        let delta = if correct {
             self.bets[&id]
         } else {
             -self.bets[&id]
         };
         self.reviewed.insert(id.clone(), delta);
-        self.decision = Some(delta);
+        self.decision = Some(Decision { delta, correct });
         self.change(Stage::Reveal);
         Ok((id, delta))
     }
@@ -210,7 +216,12 @@ impl FinalRound {
         };
         let revealed = self.shown.then(|| {
             let id = &self.participants[self.index];
-            json!({"player":id,"ordinal":self.index+1,"bet":self.bets[id],"answer":self.answers[id],"delta":self.decision})
+            let decision = self.decision.as_ref();
+            json!({
+                "player":id,"ordinal":self.index+1,"bet":self.bets[id],"answer":self.answers[id],
+                "delta":decision.map(|value| value.delta),
+                "correct":decision.map(|value| value.correct)
+            })
         });
         json!({
             "stage":stage, "themes":self.themes.iter().map(|(name,_)| name).collect::<Vec<_>>(),

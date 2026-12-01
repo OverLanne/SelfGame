@@ -519,11 +519,43 @@ button:not(:disabled):hover{border-color:#60628b}
 .player-card :is(small,strong){overflow-wrap:anywhere;min-width:0;max-width:100%}
 .player-card strong{font-size:13px}
 .final-private-list .player-card:not(.highlighted) strong{font-weight:500;color:#aaaebd}
-.final-result-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 15px}
-.final-result-player,.final-review-buttons{display:flex;align-items:center;gap:10px}
-.final-review-buttons{margin-left:auto;flex-wrap:wrap}
-.final-review-buttons button{margin:0;padding:7px 10px;font-size:13px}
-.final-review-buttons b{margin-left:5px}
+.final-review{padding:15px}
+.final-review .game-panel-head{margin-bottom:16px}
+.final-review .final-review-card{min-height:210px;margin-bottom:12px;padding:30px 20px;background:radial-gradient(ellipse at 50% 113%,#25283d,#181920 76%)}
+.final-review-card>p{line-height:1.5}
+.final-review-card>p b{display:inline-block;margin-inline-start:10px;overflow-wrap:anywhere}
+.final-result-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:15px 18px;min-height:65px}
+.final-result-player,.final-review-buttons,.final-verdict{display:flex;align-items:center;gap:10px}
+.final-result-player{flex:1;flex-wrap:wrap;min-width:0}
+.final-result-player>strong{overflow-wrap:anywhere}
+.final-result-player>span{white-space:nowrap}
+.final-result-player>span b{margin-left:5px;font-variant-numeric:tabular-nums}
+.final-review-buttons{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
+.final-review-buttons button,.final-verdict{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:39px;margin:0;padding:7px 10px;font-size:14px;white-space:nowrap}
+.final-review-buttons button .ui-icon,.final-verdict .ui-icon{width:14px;height:14px}
+.final-review-buttons b,.final-verdict b{margin-left:5px;font-variant-numeric:tabular-nums}
+.final-verdict{margin-left:auto;border:1px solid;border-radius:8px}
+.final-verdict.accept-answer{border-color:#3f705a}
+.final-verdict.reject-answer{border-color:#66424b}
+.host-final-review{--round-rail:clamp(175px,20vw,224px)}
+.host-final-review .game-roster{padding:0;border:0;background:transparent}
+.host-final-review .game-roster .player-roster-scroll{max-height:min(540px,60svh)}
+.host-final-review .round-roster{margin:0}
+.host-final-review .round-roster li{min-height:49px}
+.host-final-review .final-steps .done{white-space:nowrap}
+@media(max-width:650px){
+  .final-review{padding:12px}
+  .final-review .game-panel-head{margin-bottom:10px}
+  .final-review .final-review-card{min-height:160px;margin-bottom:9px;padding:20px 12px}
+  .final-result-actions{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-height:0;padding:10px 12px}
+  .final-result-player{gap:7px}
+  .final-verdict{min-height:33px;padding:5px 7px;font-size:12px}
+  .final-review-buttons{margin:0}
+  .final-review-buttons button{flex:1;min-width:0;font-size:13px;padding-inline:5px}
+  .host-final-review .round-title{flex-wrap:wrap;align-items:center}
+  .host-final-review .final-steps{gap:3px}
+  .host-final-review .final-steps span{padding:3px 5px}
+}
 .results .podium .result{position:relative;display:flex;flex-direction:column;align-items:stretch;justify-content:space-between;gap:12px;border-top-width:2px;padding:14px 15px 12px}
 .podium-label{display:grid;gap:3px}
 .podium-label small{font-size:12px;color:#afb1bf}

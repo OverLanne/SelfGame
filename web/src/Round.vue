@@ -18,7 +18,8 @@ const host = computed(() => props.snapshot.role === 'host')
 const display = computed(() => props.snapshot.role === 'display')
 const playerView = computed(() => props.snapshot.role === 'player')
 const playerBoard = computed(() => playerView.value && ['building', 'waiting', 'field'].includes(props.game.phase))
-const playerRoster = computed(() => playerBoard.value || (playerView.value && props.game.phase === 'final'))
+const hostFinalReview = computed(() => host.value && props.game.finalRound?.stage === 'reveal')
+const collapsibleRoster = computed(() => playerBoard.value || (playerView.value && props.game.phase === 'final') || hostFinalReview.value)
 const wideScreen = matchMedia('(min-width: 641px)').matches
 const now = ref(performance.now())
 const amount = ref<number>()
@@ -212,7 +213,7 @@ onUnmounted(() => window.clearInterval(tick))
       <button :disabled="!connected" @click="emit('command', 'phase.advance')">{{ game.phase === 'roundComplete' ? 'Промежуточный итог →' : game.phase === 'round' ? 'К темам →' : 'Открыть поле →' }}</button>
     </div>
   </div>
-  <section v-else class="round-game" :class="[roundWrap, { 'player-board': playerBoard, 'player-final': playerView && game.phase === 'final', 'round-summary-screen': game.phase === 'roundSummary', 'finished-screen': game.phase === 'finished' }]">
+  <section v-else class="round-game" :class="[roundWrap, { 'player-board': playerBoard, 'player-final': playerView && game.phase === 'final', 'host-final-review': hostFinalReview, 'round-summary-screen': game.phase === 'roundSummary', 'finished-screen': game.phase === 'finished' }]">
     <div class="round-title" :class="{ 'player-round-meta': playerBoard }">
       <div v-if="!playerView"><small>{{ snapshot.packName }}<template v-if="game.phase === 'roundSummary'"> · {{ roundCountLabel }}</template></small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? 'Промежуточный итог' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
       <div v-else class="player-score"><strong>{{ own?.name }}</strong><small>{{ scoreLabel(points(own?.id || '')) }}</small></div>
@@ -234,8 +235,8 @@ onUnmounted(() => window.clearInterval(tick))
     </RoundSummary>
     <div v-else class="columns round-columns" :class="{ 'player-round': playerView, 'question-active': playerView && game.question }">
       <aside class="game-roster">
-        <component :is="playerRoster ? PlayerRoster : 'details'" v-bind="playerRoster ? { count: String(results.length), label: 'Игроки и очки' } : { open: host || wideScreen }">
-          <summary v-if="!playerRoster">Игроки <small>{{ results.length }}<template v-if="host"> / {{ snapshot.playerLimit ?? DEFAULT_PLAYER_LIMIT }}</template></small></summary>
+        <component :is="collapsibleRoster ? PlayerRoster : 'details'" v-bind="collapsibleRoster ? { count: String(results.length), label: 'Игроки и очки' } : { open: host || wideScreen }">
+          <summary v-if="!collapsibleRoster">Игроки <small>{{ results.length }}<template v-if="host"> / {{ snapshot.playerLimit ?? DEFAULT_PLAYER_LIMIT }}</template></small></summary>
           <ol class="players round-roster">
             <li v-for="player in results" :key="player.id" :class="{ selected: rosterSelected(player.id) }">
               <span>

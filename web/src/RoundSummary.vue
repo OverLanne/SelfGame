@@ -73,7 +73,8 @@ function signed(value: number) {
 .gold { --medal-color: #e6c975; --medal-bg: #2c261a }
 .silver { --medal-color: #d2d9eb; --medal-bg: #242836 }
 .bronze { --medal-color: #e5ae8e; --medal-bg: #30251f }
-:is(.gold,.silver,.bronze) .round-score strong { display: inline-block; min-width: 60px; padding: 4px 9px; background: var(--medal-bg); color: var(--medal-color); border-radius: 6px }
+.round-score strong { display: inline-block; padding: 4px 9px; text-align: right }
+:is(.gold,.silver,.bronze) .round-score strong { min-width: 60px; background: var(--medal-bg); color: var(--medal-color); border-radius: 6px }
 .round-player-name { display: inline-flex; align-items: center; gap: 8px; overflow-wrap: anywhere }
 .round-player-name svg { flex: none; color: var(--medal-color) }
 .round-summary-table .final-change { gap: 11px }
@@ -89,6 +90,7 @@ function signed(value: number) {
   .round-summary-table .final-change { display: grid; grid-template-columns: auto 1fr; gap: 1px 5px }
   .final-change progress { grid-area: 2 / 1 / 3 / -1; width: 100% }
   .final-change small { grid-area: 1 / 2; justify-self: end; font-size: 11px }
-  :is(.gold,.silver,.bronze) .round-score strong { min-width: 0; padding-inline: 5px }
+  .round-score strong { padding-inline: 5px }
+  :is(.gold,.silver,.bronze) .round-score strong { min-width: 0 }
 }
 </style>

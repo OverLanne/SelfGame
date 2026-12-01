@@ -114,7 +114,7 @@ export interface FinalView {
   promptMime: string | null
   answerMime: string | null
   solution: string | null
-  revealed: { player: string; ordinal?: number; bet: number; answer: string | null; delta: number | null } | null
+  revealed: { player: string; ordinal?: number; bet: number; answer: string | null; delta: number | null; correct?: boolean | null } | null
   canFinish: boolean
 }
 

@@ -20,12 +20,18 @@ const playerView = computed(() => props.snapshot.role === 'player')
 const points = computed(() => Math.max(0, props.snapshot.game?.scores[me.value] ?? 0))
 const participates = computed(() => props.final.participants.includes(me.value))
 const ready = computed(() => props.final.stage === 'bets' ? props.final.betReady : props.final.answerReady)
+const verdict = computed(() => {
+  const revealed = props.final.revealed
+  if (!revealed || revealed.delta === null) return null
+  const correct = revealed.correct ?? (revealed.delta >= 0)
+  return { correct, label: (correct ? '+' : '−') + Math.abs(revealed.delta) }
+})
 const name = (id: string) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 watch(() => props.final.stage, () => { showList.value = false })
 </script>
 
 <template>
-  <article class="live-question final-scene">
+  <article class="live-question final-scene" :class="{ 'final-review': final.stage === 'reveal' }">
     <div class="game-panel-head">
       <h2>{{ final.stage === 'themes' ? 'Исключение тем' : final.stage === 'bets' ? 'Закрытые ставки' : final.stage === 'answers' ? 'Последний вопрос' : 'Проверка ответов' }}</h2>
       <small>{{ final.stage === 'themes' ? 'Осталось тем · ' + final.themes.length : final.themes[0] }}</small>
@@ -69,7 +75,7 @@ watch(() => props.final.stage, () => { showList.value = false })
         </div>
       </section>
     </template>
-    <form v-if="playerView && participates && final.stage === 'bets' && !final.betReady.includes(me)" class="edit" @submit.prevent="emit('command','final.bet',{amount:bet})">
+    <form v-if="playerView && participates && final.stage === 'bets' && !final.betReady.includes(me)" class="edit final-bet-form" @submit.prevent="emit('command','final.bet',{amount:bet})">
       <label>Ваша ставка<input v-model.number="bet" type="number" inputmode="numeric" min="0" :max="points" required></label>
       <button class="primary" :disabled="!connected">Подтвердить ставку</button>
     </form>
@@ -81,7 +87,7 @@ watch(() => props.final.stage, () => { showList.value = false })
     <p v-if="playerView && final.stage === 'bets' && final.betReady.includes(me)" class="player-final-status" role="status">Ставка принята. Ожидаем остальных игроков.</p>
     <p v-if="playerView && final.stage === 'answers' && final.answerReady.includes(me)" class="player-final-status" role="status">Ответ принят. Ожидаем разбора.</p>
     <template v-if="final.stage === 'reveal'">
-      <section class="final-stage-card">
+      <section class="final-stage-card final-review-card">
         <template v-if="final.revealed">
           <small>Ответ {{ final.revealed.ordinal ?? Math.max(1, final.participants.indexOf(final.revealed.player) + 1) }} из {{ final.participants.length }} · {{ name(final.revealed.player) }}</small>
           <h3>{{ final.revealed.answer ?? 'Пропуск' }}</h3>
@@ -100,12 +106,14 @@ watch(() => props.final.stage, () => { showList.value = false })
       <div v-if="host || final.revealed" class="final-result-actions">
         <div v-if="final.revealed" class="final-result-player">
           <strong>{{ name(final.revealed.player) }}</strong><span>Ставка <b>{{ final.revealed.bet }}</b></span>
-          <b v-if="final.revealed.delta !== null" :class="final.revealed.delta < 0 ? 'negative' : 'good'">{{ final.revealed.delta > 0 ? '+' : '' }}{{ final.revealed.delta }}</b>
+          <div v-if="verdict" class="final-verdict" :class="verdict.correct ? 'accept-answer' : 'reject-answer'" role="status">
+            <UiIcon :name="verdict.correct ? 'check' : 'close'"/><span>{{ verdict.correct ? 'Верно' : 'Неверно' }}</span><b>{{ verdict.label }}</b>
+          </div>
         </div>
         <div v-if="host" class="final-review-buttons">
           <template v-if="final.revealed && final.revealed.delta === null">
-            <button class="accept-answer" :disabled="!connected || final.revealed.answer === null" @click="emit('command','final.judge',{correct:true})">✓ Верно <b>+{{ final.revealed.bet }}</b></button>
-            <button class="reject-answer" :disabled="!connected" @click="emit('command','final.judge',{correct:false})">× Неверно <b>−{{ final.revealed.bet }}</b></button>
+            <button class="accept-answer" :disabled="!connected || final.revealed.answer === null" @click="emit('command','final.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ final.revealed.bet }}</b></button>
+            <button class="reject-answer" :disabled="!connected" @click="emit('command','final.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>−{{ final.revealed.bet }}</b></button>
           </template>
           <button v-else class="primary" :disabled="!connected" @click="emit('command','final.next')">
             {{ final.canFinish ? 'Подвести итоги' : final.revealed ? 'Показать следующий ответ' : 'Показать первый ответ' }}

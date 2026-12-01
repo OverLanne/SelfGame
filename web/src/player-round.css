@@ -217,6 +217,11 @@
 .player-final .final-scene .edit > label { margin: 0; }
 .player-final .final-scene .edit > button { margin-top: 0; }
 .player-final .final-scene .edit .host-actions { margin-top: 0; }
+.player-final .final-scene .final-bet-form {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+.player-final .final-bet-form > button { white-space: nowrap; }
 .player-final-status { margin-top: 10px; color: #a8dabc; }
 .player-result-title { margin: 0 0 12px; font-size: clamp(24px, 4vw, 34px); }
 
@@ -252,9 +257,32 @@
   .player-event-actions button { width: 100%; }
   .player-bid-form { gap: 7px; }
   .player-final .round-columns { grid-template-columns: minmax(0, 1fr); }
-  .player-final .final-scene .final-stage-card { min-height: 140px; padding: 18px 11px; }
-  .finished-screen.player-game .results .podium { gap: 5px; }
-  .finished-screen.player-game .results .podium .result { min-width: 0; padding-inline: 7px; }
-  .finished-screen.player-game .podium .result strong { overflow-wrap: anywhere; }
+  .player-final .final-scene .final-stage-card:not(.final-review-card) { min-height: 140px; padding: 18px 11px; }
+  .player-final .final-scene .final-bet-form { grid-template-columns: minmax(0, 1fr); }
+  .player-final .final-bet-form > button { justify-self: center; }
+  .finished-screen.player-game .results .podium {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 8px;
+  }
+  .finished-screen.player-game .results .podium .result {
+    order: 0;
+    grid-column: 1 / -1;
+    min-width: 0;
+    min-height: 0;
+    padding: 11px 12px;
+    gap: 11px;
+  }
+  .finished-screen.player-game .podium:has(> .rank-1 + .rank-2 + .rank-3):not(:has(> :nth-child(4))) .result:not(.rank-1) { grid-column: auto; }
+  .finished-screen.player-game .rank-1 .podium-label {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 4px 12px;
+  }
+  .finished-screen.player-game .rank-1 .podium-label small { grid-column: 1 / -1; padding-right: 28px; }
+  .finished-screen.player-game .rank-1 .podium-label strong { font-size: 22px; }
+  .finished-screen.player-game .podium .result :is(strong,b) { overflow-wrap: anywhere; }
+  .finished-screen.player-game .podium .result .final-change { margin-top: auto; min-width: 0; font-variant-numeric: tabular-nums; }
   .finished-screen.player-game .result-table :is(th,td) { padding-inline: 5px; }
 }
