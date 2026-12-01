@@ -4,7 +4,7 @@ import { api, mediaPath, type GameView, type JournalEntry, type Snapshot } from 
 import FinalRound from './FinalRound.vue'
 import Results from './Results.vue'
 import MediaView from './MediaView.vue'
-import MediaResize from './MediaResize.vue'
+import HostQuestionMedia from './HostQuestionMedia.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
 
@@ -18,39 +18,43 @@ const now = ref(performance.now())
 const sent = ref('')
 const amount = ref<number>()
 const mediaPosition = ref(0)
-const mediaReduced = ref(false)
-const fullQuestionPlayback = ref(false)
-watch(() => props.game.phaseId, () => { mediaPosition.value = 0; fullQuestionPlayback.value = false })
+const promptReduced = ref(false)
+const answerReduced = ref(false)
+const fullPromptPlayback = ref(false)
+const fullAnswerPlayback = ref(false)
+watch(() => props.game.phaseId, () => {
+  mediaPosition.value = 0
+  fullPromptPlayback.value = false
+  fullAnswerPlayback.value = false
+})
 const playableQuestion = computed(() => !!props.game.question?.promptMime && !props.game.question.promptMime.startsWith('image/'))
 const showJournal = ref(false)
 const journalView = ref<'table' | 'cards'>('table')
 const questionKind = computed(() => mediaKind(props.game.question?.promptMime))
 const questionTitle = computed(() => (questionKind.value + 'вопрос').toLocaleLowerCase('ru').replace(/^./u, c => c.toLocaleUpperCase('ru')))
-const reviewMedia = computed(() => {
+const reviewing = computed(() => props.game.phase === 'review')
+const reading = computed(() => props.game.phase === 'reading')
+const readingTimer = computed(() => host.value && reading.value && !props.game.paused && !playableQuestion.value && (time.value ?? 0) > 0)
+const judging = computed(() => host.value && props.game.phase === 'answer' && !props.game.paused)
+const promptCutoff = computed(() => fullPromptPlayback.value ? null : props.game.question?.cutoffMs)
+const hostPromptMedia = computed(() => {
+  const question = props.game.question
+  return question?.promptPhoto && (!playableQuestion.value || reading.value) ? question.promptPhoto : null
+})
+const hostAnswerMedia = computed(() => {
   const q = props.game.question
-  if (!q || props.game.phase !== 'review') return null
-  if (q.answerPhoto && q.answerPhoto !== q.promptPhoto) return { id: q.answerPhoto, mime: q.answerMime, reused: false }
-  if (q.promptPhoto && q.promptMime?.startsWith('video/') && (q.answerPhoto === q.promptPhoto || q.cutoffMs)) {
+  if (!q) return null
+  const sameAsset = q.answerPhoto && q.answerPhoto === q.promptPhoto
+  if (q.answerPhoto && (!sameAsset || !playableQuestion.value)) {
+    return { id: q.answerPhoto, mime: q.answerMime, reused: false }
+  }
+  if (reviewing.value && playableQuestion.value && q.promptPhoto && (sameAsset || q.cutoffMs)) {
     return { id: q.promptPhoto, mime: q.promptMime, reused: true }
   }
-  return q.answerPhoto ? { id: q.answerPhoto, mime: q.answerMime, reused: false } : null
+  return null
 })
-const hostPromptMedia = computed(() => {
-  const q = props.game.question
-  return q?.promptPhoto && (!playableQuestion.value || props.game.phase === 'reading') && !reviewMedia.value ? q.promptPhoto : null
-})
-const privateAnswerMedia = computed(() => {
-  const q = props.game.question
-  if (!q?.answerPhoto || props.game.phase === 'review' || q.answerPhoto === q.promptPhoto) return null
-  return { id: q.answerPhoto, mime: q.answerMime }
-})
-function visualMedia(mime?: string | null) {
-  return mime?.startsWith('image/') || mime?.startsWith('video/')
-}
-const canToggleMediaSize = computed(() => {
-  const mime = reviewMedia.value?.mime ?? (hostPromptMedia.value && props.game.question?.promptMime)
-  return !!mime && visualMedia(mime)
-})
+const answerCutoff = computed(() => hostAnswerMedia.value?.reused && !fullAnswerPlayback.value ? props.game.question?.cutoffMs : null)
+const fullRecordingLabel = (mime?: string | null) => mime?.startsWith('audio/') ? 'Слушать полную запись' : 'Смотреть полную запись'
 function mediaKind(mime?: string | null) {
   return mime?.startsWith('video/') ? 'Видео' : mime?.startsWith('audio/') ? 'Аудио' : mime?.startsWith('image/') ? 'Фото' : ''
 }
@@ -241,86 +245,77 @@ function buzz() {
       </article>
       <article v-else-if="game.question" class="live-question" :class="{ 'host-question': host, 'player-question': playerView }">
         <div v-if="host || display" class="game-panel-head">
-          <h2>{{ game.phase === 'review' && (game.publicAnswer || host && reviewMedia) ? 'Ответ' : host && questionKind && game.phase === 'reading' ? questionTitle : 'Вопрос' }}</h2>
+          <h2>{{ !host && reviewing && game.publicAnswer ? 'Ответ' : host && questionKind && reading ? questionTitle : 'Вопрос' }}</h2>
           <small>{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small>
         </div>
-        <div v-if="!playerView && !game.paused && game.phase !== 'reading' && clock" class="linear-timer">
+        <div v-if="!playerView && !game.paused && !reading && clock" class="linear-timer">
           <div><small>{{ timerLabel }}</small><strong>{{ clock }}</strong></div><div class="timer-track"><i :style="{width:buzzProgress+'%'}"></i></div>
         </div>
-        <div class="question-main" :class="{ 'with-rail': host && !game.paused && (game.phase === 'answer' || game.phase === 'reading' && clock && !playableQuestion), 'photo-reading': host && game.phase === 'reading' && questionKind === 'Фото', 'media-question': host && (hostPromptMedia || reviewMedia) }">
-          <section class="question-stage">
-            <div class="question-meta">
-              <template v-if="host && game.question.topic"><span>{{ game.question.topic }}</span><span aria-hidden="true">/</span></template>
-              <span>{{ !host && game.question.topic ? game.question.topic + ' / ' : '' }}{{ game.question.points }} очков</span>
+        <div class="question-layout-live" :class="{ 'has-rail': readingTimer || judging, 'is-reading': readingTimer, 'is-judging': judging }">
+          <div class="question-stack">
+            <section class="question-stage" :class="{ 'media-prompt': host && !!hostPromptMedia }">
+              <div class="question-meta">
+                <template v-if="host && game.question.topic"><span>{{ game.question.topic }}</span><span aria-hidden="true">/</span></template>
+                <span>{{ !host && game.question.topic ? game.question.topic + ' / ' : '' }}{{ game.question.points }} очков</span>
+              </div>
+              <h3>{{ !host && game.publicAnswer && game.question.answer || game.question.prompt }}</h3>
+              <MediaView v-if="!host && game.question.promptPhoto && !game.publicAnswer && !playableQuestion"
+                :src="mediaPath(snapshot,game.question.promptPhoto)" :mime="game.question.promptMime" label="Медиа вопроса" />
+              <p v-else-if="playableQuestion && reading && !host">Запись воспроизводится у ведущего.</p>
+              <MediaView v-if="!host && game.publicAnswer && game.question.answerPhoto" :src="mediaPath(snapshot,game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" />
+            </section>
+            <HostQuestionMedia v-if="host && hostPromptMedia" v-model:reduced="promptReduced"
+              :src="mediaPath(snapshot, hostPromptMedia)" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
+              :caption="playableQuestion ? (promptCutoff ? 'Фрагмент вопроса' : 'Полный вопрос') : undefined"
+              :timecode="promptCutoff ? timecode(promptCutoff) : undefined"
+              :full-label="reading && playableQuestion && promptCutoff ? 'Отключить таймкод' : undefined"
+              :connected="connected" :reading="reading" :paused="game.paused" :position="mediaPosition"
+              :autoplay="game.settings.autoplay && playableQuestion" :cutoff-ms="promptCutoff"
+              @position="mediaPosition = $event" @full="fullPromptPlayback = true" @skip="confirmAction = 'skip'"
+              @advance="emit('command','phase.advance')"
+              @ended="reading && !game.paused && emit('command','phase.advance')" />
+            <section v-if="playerView && ['reading','buzz','answer'].includes(game.phase)" class="player-buzzer">
+              <div class="buzz-ring" :style="{ '--remaining': buzzProgress + '%' }">
+                <button class="buzz" :disabled="!connected || !game.canBuzz || sent === game.phaseId" @click="buzz">
+                  <span aria-hidden="true">{{ game.phase === 'buzz' ? 'ϟ' : '◷' }}</span>{{ game.phase === 'answer' ? (time === null ? 'Ожидаем' : 'Сигнал закрыт') : 'Ответить' }}
+                </button>
+              </div>
+              <div><small>{{ timerLabel }}</small><strong v-if="clock">{{ clock }}</strong><p>{{ game.phase === 'buzz' ? 'Можно отвечать' : game.phase === 'reading' ? 'Дождитесь сигнала' : time === null ? 'Ведущий оценивает ответ' : answered ? 'Ваш ответ' : 'Отвечает ' + playerName(game.speaker) }}</p></div>
+            </section>
+            <p v-if="display && game.phase === 'answer'" class="display-speaker">Отвечает <strong>{{ playerName(game.speaker) }}</strong></p>
+            <div v-if="game.verdict" class="verdict" :class="{good:game.verdict.correct, 'host-verdict': host}">
+              <div><strong>{{ playerName(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><small v-if="host">{{ game.verdict.correct ? 'Выбирает следующий вопрос' : game.phase === 'buzz' ? 'Приём сигналов открыт для остальных' : 'Попытка завершена' }}</small></div>
+              <div><strong>{{ game.verdict.delta > 0 ? '+' : game.verdict.delta < 0 ? '−' : '' }}{{ Math.abs(game.verdict.delta) }}</strong><small v-if="host">Счёт {{ points(game.verdict.player) }}</small></div>
             </div>
-            <h3>{{ !host && game.publicAnswer && game.question.answer || host && reviewMedia && answerVisible && game.question.answer || game.question.prompt }}</h3>
-            <MediaView v-if="!host && game.question.promptPhoto && !game.publicAnswer && !playableQuestion"
-              :src="mediaPath(snapshot,game.question.promptPhoto)" :mime="game.question.promptMime" label="Медиа вопроса" />
-            <p v-else-if="playableQuestion && game.phase === 'reading' && !host">Запись воспроизводится у ведущего.</p>
-            <MediaView v-if="!host && game.publicAnswer && game.question.answerPhoto" :src="mediaPath(snapshot,game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" />
-          </section>
-          <section v-if="host && game.phase === 'reading' && clock && !game.paused && !playableQuestion" class="timer-rail"><small>Чтение вопроса</small><div class="clock-ring" :style="{ '--remaining': buzzProgress + '%' }"><strong>{{ clock }}</strong></div></section>
-          <section v-if="host && game.phase === 'answer' && !game.paused" class="decision-rail">
-            <div class="decision-player"><small>Отвечает</small><strong>{{ playerName(game.speaker) }}</strong><span>{{ points(game.speaker || '') }} очков</span></div>
-            <button class="accept-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ game.question.points }}</b></button>
-            <button class="reject-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>{{ game.settings.penalty ? '−' + game.question.points : '0' }}</b></button>
-          </section>
-        </div>
-        <figure v-if="host && hostPromptMedia" class="host-media" :class="{ reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot, hostPromptMedia)" :mime="game.question.promptMime" label="Медиа вопроса" show-error-dialog
-            :error-detail="questionInfo + ' · ' + questionKind + ' · вопрос'" :paused="game.paused"
-            :autoplay="game.settings.autoplay && playableQuestion" :position="mediaPosition" :cutoff-ms="game.question.cutoffMs"
-            @position="mediaPosition = $event" @ended="game.phase === 'reading' && !game.paused && emit('command','phase.advance')">
-            <template v-if="game.phase === 'reading'" #error-actions="{ dismiss }">
-              <button :disabled="!connected" @click="dismiss(); confirmAction = 'skip'">Пропустить вопрос</button>
-              <button :disabled="!connected" @click="dismiss(); emit('command','phase.advance')">Открыть приём сигналов</button>
-            </template>
-          </MediaView>
-          <figcaption v-if="playableQuestion || canToggleMediaSize">
-            <strong v-if="playableQuestion">{{ game.question.cutoffMs ? 'Фрагмент вопроса' : 'Полный вопрос' }}</strong>
-            <span v-if="game.question.cutoffMs">До {{ timecode(game.question.cutoffMs) }}</span>
-            <MediaResize v-if="canToggleMediaSize" v-model:reduced="mediaReduced"/>
-          </figcaption>
-        </figure>
-        <figure v-if="host && answerVisible && reviewMedia" class="host-media" :class="{ reduced: mediaReduced }">
-          <MediaView :key="String(fullQuestionPlayback)" :src="mediaPath(snapshot, reviewMedia.id)" :mime="reviewMedia.mime" label="Медиа ответа" show-error-dialog
-            :error-detail="questionInfo + ' · ' + mediaKind(reviewMedia.mime) + ' · ответ'" :paused="game.paused"
-            :cutoff-ms="reviewMedia.reused && !fullQuestionPlayback ? game.question.cutoffMs : null"
-            :autoplay="fullQuestionPlayback" />
-          <figcaption v-if="canToggleMediaSize || mediaKind(reviewMedia.mime) === 'Аудио'">
-            <strong>{{ reviewMedia.reused ? (fullQuestionPlayback || !game.question.cutoffMs ? 'Полная запись' : 'Фрагмент вопроса') : 'Медиа ответа' }}</strong>
-            <button v-if="reviewMedia.reused && !fullQuestionPlayback && game.question.cutoffMs" class="clip-unlock" :disabled="game.paused" @click="fullQuestionPlayback = true">Смотреть полную запись</button>
-            <MediaResize v-if="canToggleMediaSize" v-model:reduced="mediaReduced"/>
-          </figcaption>
-        </figure>
-        <section v-if="playerView && ['reading','buzz','answer'].includes(game.phase)" class="player-buzzer">
-          <div class="buzz-ring" :style="{ '--remaining': buzzProgress + '%' }">
-            <button class="buzz" :disabled="!connected || !game.canBuzz || sent === game.phaseId" @click="buzz">
-              <span aria-hidden="true">{{ game.phase === 'buzz' ? 'ϟ' : '◷' }}</span>{{ game.phase === 'answer' ? (time === null ? 'Ожидаем' : 'Сигнал закрыт') : 'Ответить' }}
-            </button>
+            <section v-if="host" class="host-answer" :class="{ 'with-media': answerVisible && hostAnswerMedia }">
+              <div class="answer-toolbar">
+                <button class="icon-button answer-eye" :title="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-pressed="answerVisible" @click="answerVisible = !answerVisible"><UiIcon :name="answerVisible ? 'eye' : 'eyeOff'"/></button>
+                <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answerVisible ? game.question.answer : 'Скрыт' }}</strong></div>
+                <button v-if="game.phase === 'reading' && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">Открыть приём сигналов</button>
+                <button v-if="game.phase === 'review' && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">К полю →</button>
+                <button v-if="game.phase === 'review' && !game.publicAnswer && !game.paused" class="icon-button" title="Показать ответ всем" aria-label="Показать ответ всем" :disabled="!connected" @click="confirmAction = 'publish'"><UiIcon name="share"/></button>
+                <button v-if="['reading','buzz','answer'].includes(game.phase)" class="icon-button" title="Пропустить вопрос" aria-label="Пропустить вопрос" :disabled="!connected || game.paused && game.phase !== 'reading'" @click="confirmAction = 'skip'"><UiIcon name="skip"/></button>
+              </div>
+              <HostQuestionMedia v-if="answerVisible && hostAnswerMedia" v-model:reduced="answerReduced"
+                :key="String(fullAnswerPlayback)" :src="mediaPath(snapshot, hostAnswerMedia.id)" :mime="hostAnswerMedia.mime"
+                side="ответ" :context="questionInfo" :connected="connected" :paused="game.paused" :cutoff-ms="answerCutoff"
+                :autoplay="fullAnswerPlayback"
+                :caption="hostAnswerMedia.reused ? (answerCutoff ? 'Фрагмент вопроса' : 'Полная запись') : 'Медиа ответа'"
+                :timecode="answerCutoff ? timecode(answerCutoff) : undefined"
+                :full-label="answerCutoff ? fullRecordingLabel(hostAnswerMedia.mime) : undefined" @full="fullAnswerPlayback = true" />
+            </section>
           </div>
-          <div><small>{{ timerLabel }}</small><strong v-if="clock">{{ clock }}</strong><p>{{ game.phase === 'buzz' ? 'Можно отвечать' : game.phase === 'reading' ? 'Дождитесь сигнала' : time === null ? 'Ведущий оценивает ответ' : answered ? 'Ваш ответ' : 'Отвечает ' + playerName(game.speaker) }}</p></div>
-        </section>
-        <p v-if="display && game.phase === 'answer'" class="display-speaker">Отвечает <strong>{{ playerName(game.speaker) }}</strong></p>
-        <div v-if="game.verdict" class="verdict" :class="{good:game.verdict.correct, 'host-verdict': host}">
-          <div><strong>{{ playerName(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><small v-if="host">{{ game.verdict.correct ? 'Выбирает следующий вопрос' : game.phase === 'buzz' ? 'Приём сигналов открыт для остальных' : 'Попытка завершена' }}</small></div>
-          <div><strong>{{ game.verdict.delta > 0 ? '+' : game.verdict.delta < 0 ? '−' : '' }}{{ Math.abs(game.verdict.delta) }}</strong><small v-if="host">Счёт {{ points(game.verdict.player) }}</small></div>
+          <div v-if="host" class="question-rail">
+            <Transition name="reading-rail">
+              <section v-if="readingTimer" class="timer-rail"><small>Чтение вопроса</small><div class="clock-ring" :style="{ '--remaining': buzzProgress + '%' }"><strong>{{ clock }}</strong></div></section>
+            </Transition>
+            <section v-if="judging" class="decision-rail">
+              <div class="decision-player"><small>Отвечает</small><strong>{{ playerName(game.speaker) }}</strong><span>{{ points(game.speaker || '') }} очков</span></div>
+              <button class="accept-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ game.question.points }}</b></button>
+              <button class="reject-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>{{ game.settings.penalty ? '−' + game.question.points : '0' }}</b></button>
+            </section>
+          </div>
         </div>
-        <div v-if="host" class="answer-toolbar">
-          <button class="icon-button answer-eye" :title="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-pressed="answerVisible" @click="answerVisible = !answerVisible"><UiIcon :name="answerVisible ? 'eye' : 'eyeOff'"/></button>
-          <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answerVisible ? game.question.answer : 'Скрыт' }}</strong></div>
-          <button v-if="game.phase === 'reading' && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">Открыть приём сигналов</button>
-          <button v-if="game.phase === 'review' && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">К полю →</button>
-          <button v-if="game.phase === 'review' && !game.publicAnswer && !game.paused" class="icon-button" title="Показать ответ всем" aria-label="Показать ответ всем" :disabled="!connected" @click="confirmAction = 'publish'"><UiIcon name="share"/></button>
-          <button v-if="['reading','buzz','answer'].includes(game.phase)" class="icon-button" title="Пропустить вопрос" aria-label="Пропустить вопрос" :disabled="!connected || game.paused && game.phase !== 'reading'" @click="confirmAction = 'skip'"><UiIcon name="skip"/></button>
-        </div>
-        <figure v-if="host && answerVisible && privateAnswerMedia" class="host-media" :class="{ reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot, privateAnswerMedia.id)" :mime="privateAnswerMedia.mime" label="Медиа ответа" show-error-dialog :error-detail="questionInfo + ' · ответ'" :paused="game.paused"/>
-          <figcaption v-if="visualMedia(privateAnswerMedia.mime)">
-            <strong>Медиа ответа</strong>
-            <MediaResize v-model:reduced="mediaReduced"/>
-          </figcaption>
-        </figure>
         <section v-if="host && game.signalOrder?.length" class="signal-order">
           <div class="section-heading"><h3 id="signal-order-title">Порядок сигналов</h3><small>По времени получения</small></div>
           <table aria-labelledby="signal-order-title"><tbody>

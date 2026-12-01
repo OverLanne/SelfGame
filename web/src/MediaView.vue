@@ -11,6 +11,7 @@ const props = withDefaults(defineProps<{
   position?: number
   cutoffMs?: number | null
   showErrorDialog?: boolean
+  errorTitle?: string
   errorDetail?: string
 }>(), { position: 0 })
 const emit = defineEmits<{ ended: []; position: [seconds: number]; duration: [seconds: number] }>()
@@ -125,7 +126,7 @@ function progress() {
   if (!element) return
   position.value = element.currentTime
   emit('position', element.currentTime)
-  if (props.cutoffMs && element.currentTime * 1000 >= props.cutoffMs) {
+  if (!element.paused && props.cutoffMs && element.currentTime * 1000 >= props.cutoffMs) {
     element.pause()
     finish()
   }
@@ -146,8 +147,8 @@ function progress() {
       @loadedmetadata="ready" @play="playbackStarted" @seeking="limitSeek" @timeupdate="progress" @ended="finish" @error="fail" />
     <p v-if="failed" role="alert" class="error">Не удалось открыть вложение. <button type="button" @click="retry">Повторить</button></p>
     <UiDialog v-if="errorDialog" title="Ошибка воспроизведения" class="host-summary-dialog media-error-dialog" @close="errorDialog = false">
-      <p>Браузер не смог воспроизвести вложение. Можно повторить попытку или продолжить с текстом вопроса.</p>
-      <div v-if="errorDetail" class="dialog-summary"><strong>{{ errorDetail }}</strong></div>
+      <p>{{ $slots['error-actions'] ? 'Запись вопроса не удалось воспроизвести. Можно повторить запуск или зачитать вопрос и открыть приём сигналов.' : 'Не удалось открыть вложение. Можно повторить попытку.' }}</p>
+      <div v-if="errorTitle" class="dialog-summary inline media-error-summary"><strong>{{ errorTitle }}</strong><small v-if="errorDetail">{{ errorDetail }}</small></div>
       <template #actions>
         <slot name="error-actions" :dismiss="() => errorDialog = false"><button type="button" @click="errorDialog = false">Закрыть</button></slot>
         <button class="primary" type="button" @click="retry">Повторить</button>
