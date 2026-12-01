@@ -478,7 +478,13 @@ pub async fn join(
         .values()
         .any(|player| player.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(ApiError(StatusCode::CONFLICT, "NAME_TAKEN"));
+        let mut response = (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": {"code": "NAME_TAKEN", "packName": room.pack_name}})),
+        )
+            .into_response();
+        response.extensions_mut().insert("NAME_TAKEN");
+        return Ok(response);
     }
     if room.seats.len() >= 8 {
         return Err(ApiError(StatusCode::CONFLICT, "ROOM_FULL"));

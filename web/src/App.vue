@@ -110,6 +110,20 @@ async function resolveRecovery(approve: boolean) {
 }
 
 const joinError = ref('')
+const joinConflictPackName = ref('')
+const nameConflictTitle = ref<HTMLElement>()
+const loginNameField = ref<HTMLInputElement>()
+const recoveryCodeField = ref<HTMLInputElement>()
+async function exitNameConflict(mode: 'name' | 'code') {
+  joinError.value = ''
+  error.value = ''
+  joinMode.value = mode
+  await nextTick()
+  if (mode === 'name') {
+    loginNameField.value?.focus()
+    loginNameField.value?.select()
+  } else recoveryCodeField.value?.focus()
+}
 const recoveryCopied = ref(false)
 const topicIndex = ref(0)
 const visibleTheme = computed(() => snapshot.value?.packTopics?.[topicIndex.value % (snapshot.value.packTopics?.length || 1)])
@@ -379,7 +393,6 @@ async function join() {
   } catch (failure) {
     const code = failure instanceof ApiError ? failure.code : ''
     const messages: Record<string, string> = {
-      NAME_TAKEN: 'Это имя уже занято. Введите другое.',
       ROOM_FULL: 'Все места заняты.',
       INVALID_NAME: 'Введите имя от 1 до 24 символов.',
       RECOVERY_CODE_INVALID: 'Проверьте код и попробуйте ещё раз.',
@@ -388,7 +401,11 @@ async function join() {
       RECOVERY_PENDING: 'Запрос по этому месту уже ждёт решения ведущего.',
     }
     joinError.value = code
-    error.value = messages[code] ?? 'Не удалось войти в комнату.'
+    if (code === 'NAME_TAKEN') {
+      joinConflictPackName.value = failure instanceof ApiError ? failure.packName ?? '' : ''
+      await nextTick()
+      nameConflictTitle.value?.focus()
+    } else error.value = messages[code] ?? 'Не удалось войти в комнату.'
   } finally {
     busy.value = false
   }
@@ -626,6 +643,16 @@ async function copyInvite() {
       </div>
       </div>
     </section>
+    <section v-else-if="!snapshot && joinError === 'NAME_TAKEN'" class="panel name-conflict-panel" aria-labelledby="name-conflict-title">
+      <small>{{ joinConflictPackName ? joinConflictPackName + ' · ' : '' }}Лобби</small>
+      <h1 id="name-conflict-title" ref="nameConflictTitle" tabindex="-1">Имя уже занято</h1>
+      <p>За этим именем закреплено место. Для возврата используйте личный код или запросите подтверждение у ведущего.</p>
+      <dl class="name-conflict-detail"><dt>Введённое имя</dt><dd>{{ name.trim() }}</dd></dl>
+      <div class="name-conflict-actions">
+        <button type="button" class="change-name" @click="exitNameConflict('name')">Сменить имя</button>
+        <button type="button" class="primary" @click="exitNameConflict('code')">Вернуть своё место</button>
+      </div>
+    </section>
     <section v-else-if="!snapshot" class="panel entry join-panel">
       <div class="panel-head"><div><small>Своя игра</small><h1>{{ room ? (joinMode !== 'name' ? 'Повторный вход' : joinError === 'ROOM_FULL' || joinError === 'GAME_STARTED' ? 'Вход недоступен' : 'Вход в игру') : displayRoom ? 'Общий экран' : 'Ведущий' }}</h1></div></div>
       <div class="join-body">
@@ -636,8 +663,8 @@ async function copyInvite() {
             <button type="button" :aria-pressed="joinMode === 'code'" @click="joinMode = 'code'; error = ''">По коду</button>
             <button type="button" :aria-pressed="joinMode === 'request'" @click="joinMode = 'request'; error = ''">Без кода</button>
           </div>
-          <template v-if="joinMode === 'code'"><label for="seat-code">Код восстановления</label><input id="seat-code" v-model="recovery" required maxlength="48" autocapitalize="characters" spellcheck="false"></template>
-          <template v-else><label for="name">Имя игрока</label><input id="name" v-model="name" required maxlength="24" autocomplete="nickname"></template>
+          <template v-if="joinMode === 'code'"><label for="seat-code">Код восстановления</label><input id="seat-code" ref="recoveryCodeField" v-model="recovery" required maxlength="48" autocapitalize="characters" spellcheck="false"></template>
+          <template v-else><label for="name">Имя игрока</label><input id="name" ref="loginNameField" v-model="name" required maxlength="24" autocomplete="nickname"></template>
           <small v-if="joinMode === 'request'">Введите имя, которое использовали в игре. Ведущий подтвердит возврат вашего места.</small>
           <button class="primary" :disabled="busy">{{ joinMode === 'name' ? 'Войти в игру' : joinMode === 'code' ? 'Вернуть место' : 'Запросить возврат' }}</button>
           <button type="button" @click="joinMode = joinMode === 'name' ? 'code' : 'name'; error = ''; joinError = ''">{{ joinMode === 'name' ? 'Повторный вход' : 'Вход нового игрока' }}</button>
@@ -653,10 +680,6 @@ async function copyInvite() {
       <p>Архив не удалось прочитать. Выберите другой ZIP или экспортируйте пак заново.</p>
       <div class="dialog-summary"><strong>{{ uploadName }}</strong><small class="summary-error">Ошибка чтения ZIP</small></div>
       <template #actions><button @click="uploadFailure = null">Закрыть</button><button class="primary" @click="uploadFailure = null; packInput?.click()">Выбрать другой файл</button></template>
-    </UiDialog>
-    <UiDialog v-if="!snapshot && joinError === 'NAME_TAKEN'" title="Имя уже занято" @close="joinError = ''">
-      <p>Имя <strong>{{ name }}</strong> уже используется в этой игре.</p>
-      <template #actions><button @click="joinError = ''; error = ''; joinMode = 'code'">Повторный вход</button><button class="primary" @click="joinError = ''; error = ''">Сменить имя</button></template>
     </UiDialog>
     <UiDialog v-if="displayLinkOpen" title="Общий экран" @close="displayLinkOpen = false">
       <label>Ссылка для отдельного экрана<input id="display-link" readonly :value="displayLink" @focus="($event.target as HTMLInputElement).select()"></label>

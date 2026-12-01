@@ -24,7 +24,7 @@ export interface Snapshot {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  constructor(readonly status: number, readonly code: string, readonly packName?: string) {
     super(code)
   }
 }
@@ -46,7 +46,9 @@ export async function api<T>(path: string, body?: unknown, method = 'POST'): Pro
   if (!response.ok) {
     diagnostic('http.rejected', { area, method: verb, status: response.status, elapsedMs: Math.round(performance.now() - start) })
     const payload = await response.json().catch(() => null)
-    throw new ApiError(response.status, payload?.error?.code ?? 'REQUEST_FAILED')
+    const packName = payload?.error?.packName
+    throw new ApiError(response.status, payload?.error?.code ?? 'REQUEST_FAILED',
+      typeof packName === 'string' ? packName : undefined)
   }
   return response.status === 204 ? undefined as T : response.json()
 }

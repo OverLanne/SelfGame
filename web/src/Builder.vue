@@ -832,7 +832,7 @@ async function close() {
   <UiDialog v-if="pasteOpen" title="Вставить список тем" class="paste-dialog" :block-dismiss="saving" @close="pasteOpen = false">
     <p class="paste-hint">Темы займут первые свободные поля.</p>
     <label>Названия тем<textarea v-model="pasteText" autofocus placeholder="Кино, Музыка, Природа"></textarea></label>
-    <details><summary>Разделители <small>{{ selectedSeparators.length }} из {{ separators.length }}</small></summary><div class="separator-options"><label v-for="option in separators" :key="option.label"><input v-model="selectedSeparators" type="checkbox" :value="option.label"><span>{{ option.label }}</span><code aria-hidden="true">{{ option.symbol }}</code></label></div></details>
+    <details><summary>Разделители <small>{{ selectedSeparators.length }} из {{ separators.length }}</small></summary><div class="separator-options"><label v-for="option in separators" :key="option.label"><input v-model="selectedSeparators" type="checkbox" :value="option.label"><code aria-hidden="true">{{ option.symbol }}</code><span>{{ option.label }}</span></label></div></details>
     <h3>Предпросмотр</h3><ol class="paste-preview"><li v-for="name in pastedTopics" :key="name">{{ name }}</li></ol>
     <template #actions><small class="paste-count">К вставке: {{ pastedTopics.length }}</small><button @click="pasteOpen = false">Отмена</button><button class="primary" :disabled="!pastedTopics.length || saving" @click="insertTopics">Вставить ({{ pastedTopics.length }})</button></template>
   </UiDialog>
