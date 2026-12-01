@@ -1,3 +1,4 @@
+use crate::diagnostics::{self, Logger};
 use crate::{
     archive, assets,
     game::{Board, Command, Game},
@@ -25,6 +26,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Lobby {
+    log: Logger,
     inner: Arc<Mutex<Room>>,
     changes: watch::Sender<u64>,
     photos: PathBuf,
@@ -92,7 +94,10 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(serde_json::json!({"error": {"code": self.1}}))).into_response()
+        let mut response =
+            (self.0, Json(serde_json::json!({"error": {"code": self.1}}))).into_response();
+        response.extensions_mut().insert(self.1);
+        response
     }
 }
 
@@ -107,10 +112,11 @@ fn token() -> String {
 }
 
 impl Lobby {
-    pub fn new(photos: PathBuf) -> (Self, String) {
+    pub fn new(photos: PathBuf, log: Logger) -> (Self, String) {
         let secret = token();
         (
             Self {
+                log,
                 inner: Arc::new(Mutex::new(Room {
                     id: token(),
                     startup_secret: Some(secret.clone()),
@@ -410,6 +416,7 @@ pub async fn join(
 pub struct Role {
     role: Option<String>,
     preflight: Option<bool>,
+    diag: Option<String>,
 }
 
 impl Role {
@@ -443,14 +450,39 @@ pub async fn live(
 ) -> Result<Response, ApiError> {
     check_origin(&headers)?;
     let session = role.session(&headers)?;
-    state.view(&id, &session)?;
+    let view = state.view(&id, &session)?;
+    let trace = SocketTrace {
+        connection: Uuid::new_v4(),
+        page: diagnostics::page_id(role.diag.as_deref()),
+        role: view.role,
+    };
+    trace.log(&state.log, "socket.upgrade", "accepted");
     Ok(ws
         .max_message_size(32 * 1024)
         .max_frame_size(32 * 1024)
-        .on_upgrade(move |socket| stream(socket, state, id, session)))
+        .on_upgrade(move |socket| stream(socket, state, id, session, trace)))
 }
 
-async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Session) {
+struct SocketTrace {
+    connection: Uuid,
+    page: Option<Uuid>,
+    role: &'static str,
+}
+
+impl SocketTrace {
+    fn log(&self, log: &Logger, event: &str, reason: &str) {
+        log.event(event, serde_json::json!({"socketId":self.connection,"pageId":self.page,"role":self.role,"reason":reason}));
+    }
+}
+
+async fn stream(
+    mut socket: WebSocket,
+    state: Lobby,
+    id: String,
+    session: Session,
+    trace: SocketTrace,
+) {
+    trace.log(&state.log, "socket.open", "upgraded");
     state.socket_presence(&session, true);
     let mut changes = state.changes.subscribe();
     let mut pending = true;
@@ -459,10 +491,10 @@ async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Sessio
         tokio::time::Instant::now() + Duration::from_secs(5),
         Duration::from_secs(5),
     );
-    loop {
+    let reason = loop {
         if pending {
             let Ok(view) = state.view(&id, &session) else {
-                break;
+                break "session_ended";
             };
             let message = serde_json::json!({"v":1,"kind":"snapshot","revision":view.revision,"payload":view});
             if socket
@@ -470,18 +502,18 @@ async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Sessio
                 .await
                 .is_err()
             {
-                break;
+                break "snapshot_send_failed";
             }
             pending = false;
         }
         tokio::select! {
             change = changes.changed() => {
-                if change.is_err() { break; }
+                if change.is_err() { break "revision_channel_closed"; }
                 pending = true;
             },
             _ = heartbeat.tick() => {
-                if last_seen.elapsed() >= Duration::from_secs(15)
-                    || socket.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
+                if last_seen.elapsed() >= Duration::from_secs(15) { break "heartbeat_timeout"; }
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break "ping_failed"; }
             },
             frame = socket.recv() => {
                 last_seen = Instant::now();
@@ -497,14 +529,17 @@ async fn stream(mut socket: WebSocket, state: Lobby, id: String, session: Sessio
                         }
                         Err(_) => serde_json::json!({"v":1,"kind":"error","code":"INVALID_COMMAND"}),
                     };
-                    if socket.send(Message::Text(response.to_string().into())).await.is_err() { break; }
+                    if socket.send(Message::Text(response.to_string().into())).await.is_err() { break "reply_failed"; }
                 },
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(Message::Close(_))) => break "peer_close",
+                None => break "stream_ended",
+                Some(Err(_)) => break "receive_failed",
                 _ => (),
                 }
             },
         }
-    }
+    };
+    trace.log(&state.log, "socket.closed", reason);
     state.socket_presence(&session, false);
 }
 

@@ -4,6 +4,7 @@ import Builder from './Builder.vue'
 import Round from './Round.vue'
 import LobbySettings from './LobbySettings.vue'
 import { newId } from './draft'
+import { diagnostic, downloadDiagnostics, pageId } from './diagnostics'
 import { api, ApiError, mediaPath, type Snapshot } from './api'
 
 const screen = ref<'game' | 'builder'>('game')
@@ -50,6 +51,7 @@ let retry: number | undefined
 let pageActive = true
 
 function cancelRetry() {
+  if (retry !== undefined) diagnostic('socket.retry_cancelled', { hidden: document.hidden })
   window.clearTimeout(retry)
   retry = undefined
 }
@@ -58,9 +60,11 @@ function scheduleReconnect() {
   if (!pageActive || document.hidden || retry !== undefined || channel || !snapshot.value) return
   const delay = reconnectDelays[reconnectAttempt]
   if (delay === undefined) {
+    if (!reconnectExhausted.value) diagnostic('socket.retry_exhausted', { attempts: reconnectAttempt })
     reconnectExhausted.value = true
     return
   }
+  diagnostic('socket.retry_scheduled', { attempt: reconnectAttempt + 1, delayMs: delay })
   retry = window.setTimeout(() => {
     retry = undefined
     if (!pageActive || document.hidden || !snapshot.value) return
@@ -78,8 +82,16 @@ function connect(view: Snapshot) {
   const url = new URL('/api/v1/rooms/' + view.roomId + '/live', location.origin)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('role', view.role)
+  url.searchParams.set('diag', pageId)
+  diagnostic('socket.connect', { attempt: reconnectAttempt, role: view.role })
   const socket = new WebSocket(url)
   channel = socket
+  socket.onopen = () => {
+    if (channel === socket) diagnostic('socket.open')
+  }
+  socket.onerror = () => {
+    if (channel === socket) diagnostic('socket.error')
+  }
   socket.onmessage = event => {
     if (channel !== socket) return
     const message = JSON.parse(event.data)
@@ -88,6 +100,7 @@ function connect(view: Snapshot) {
       error.value = message.code === 'INVALID_BID' ? 'Ставка недоступна. Проверьте ставку и свой предел.' : 'Действие не принято. Проверьте текущее состояние игры.'
     }
     if (message.kind === 'snapshot') {
+      if (!connected.value) diagnostic('socket.synchronized', { revision: message.revision })
       reconnectAttempt = 0
       reconnectExhausted.value = false
       connected.value = true
@@ -105,8 +118,9 @@ function connect(view: Snapshot) {
       }
     }
   }
-  socket.onclose = () => {
+  socket.onclose = event => {
     if (channel !== socket) return
+    diagnostic('socket.closed', { code: event.code, clean: event.wasClean, hidden: document.hidden })
     channel = undefined
     connected.value = false
     starting.value = false
@@ -116,6 +130,7 @@ function connect(view: Snapshot) {
 
 function reconnectManually() {
   if (!snapshot.value || channel) return
+  diagnostic('socket.manual_retry')
   reconnectAttempt = 0
   reconnectExhausted.value = false
   connect(snapshot.value)
@@ -128,7 +143,10 @@ function suspendConnection() {
   channel = undefined
   connected.value = false
   starting.value = false
-  socket?.close()
+  if (socket) {
+    diagnostic('socket.suspended')
+    socket.close()
+  }
 }
 
 function resumeConnection() {
@@ -157,6 +175,7 @@ onMounted(async () => {
       connect(await api<Snapshot>('/host/home'))
     }
   } catch (failure) {
+    diagnostic('session.initialization_failed', { status: failure instanceof ApiError ? failure.status : null, role: room ? 'player' : 'host' })
     if (!(room && failure instanceof ApiError && failure.status === 401)) {
       error.value = room ? 'Комната недоступна. Проверьте ссылку приглашения.' : 'Откройте ссылку ведущего из терминала.'
     }
@@ -362,4 +381,5 @@ async function copyInvite() {
       <p v-else-if="busy" role="status">Открываем лобби…</p>
     </section>
   </main>
+  <footer class="diagnostic-footer"><button type="button" @click="downloadDiagnostics">Скачать журнал диагностики</button></footer>
 </template>

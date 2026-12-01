@@ -168,3 +168,6 @@ textarea { width: 100%; min-height: 90px; resize: vertical; }
 .topic-slot > button { flex: none; padding-inline: 9px; }
 
 .connection-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; padding: 10px 15px; text-align: center; background: #191923; border-bottom: 1px solid #353543; }
+
+.diagnostic-footer { padding: 6px 16px 14px; text-align: right; }
+.diagnostic-footer button { font-size: 12px; }

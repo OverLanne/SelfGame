@@ -1,3 +1,5 @@
+import { diagnostic, pageId } from './diagnostics'
+
 export interface Player {
   id: string
   name: string
@@ -23,12 +25,21 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
-  const response = await fetch('/api/v1' + path, body === undefined ? {} : {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+  const headers = new Headers({ 'X-SelfGame-Page': pageId })
+  if (body !== undefined) headers.set('Content-Type', 'application/json')
+  const verb = body === undefined ? 'GET' : method
+  const area = ['/host/', '/rooms/', '/drafts'].find(prefix => path.startsWith(prefix)) ?? 'other'
+  const start = performance.now()
+  const response = await fetch('/api/v1' + path, {
+    method: verb,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(error => {
+    diagnostic('http.network_error', { area, method: verb, elapsedMs: Math.round(performance.now() - start) })
+    throw error
   })
   if (!response.ok) {
+    diagnostic('http.rejected', { area, method: verb, status: response.status, elapsedMs: Math.round(performance.now() - start) })
     const payload = await response.json().catch(() => null)
     throw new ApiError(response.status, payload?.error?.code ?? 'REQUEST_FAILED')
   }

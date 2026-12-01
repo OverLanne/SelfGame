@@ -1,5 +1,6 @@
 mod archive;
 mod assets;
+mod diagnostics;
 mod drafts;
 mod final_round;
 mod game;
@@ -7,9 +8,10 @@ mod lobby;
 mod pack;
 
 use axum::{
-    Router,
+    Router, middleware,
     routing::{get, post},
 };
+use serde_json::json;
 use std::{net::SocketAddr, path::PathBuf};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -19,6 +21,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse()?;
     let data = PathBuf::from(std::env::var("SELFGAME_DATA").unwrap_or_else(|_| "data".into()));
+    tokio::fs::create_dir_all(&data).await?;
+    let log = diagnostics::Logger::new(data.join("server.jsonl"));
+    log.event("server.starting", json!({"bind":addr}));
+    let result = serve(addr, data, log.clone()).await;
+    log.event("server.stopped", json!({"success":result.is_ok()}));
+    log.flush().await;
+    result
+}
+
+async fn serve(
+    addr: SocketAddr,
+    data: PathBuf,
+    log: diagnostics::Logger,
+) -> Result<(), Box<dyn std::error::Error>> {
     let database = data.join("selfgame.sqlite3");
     let photos = data.join("photos");
     tokio::task::spawn_blocking(move || -> Result<(), String> {
@@ -49,7 +65,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await??;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let port = listener.local_addr()?.port();
-    let (state, secret) = lobby::Lobby::new(photos.clone());
+    let (state, secret) = lobby::Lobby::new(photos.clone(), log.clone());
+    log.event(
+        "server.listening",
+        json!({"address":listener.local_addr()?}),
+    );
     let browser_ip = if addr.ip().is_unspecified() {
         "127.0.0.1".into()
     } else {
@@ -73,7 +93,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/rooms/{room}/live", get(lobby::live))
         .fallback_service(ServeDir::new("web/dist").fallback(ServeFile::new("web/dist/index.html")))
         .with_state(state.clone())
-        .merge(drafts::routes(state, database, photos));
-    axum::serve(listener, app).await?;
+        .merge(drafts::routes(state, database, photos))
+        .layer(middleware::from_fn_with_state(
+            log.clone(),
+            diagnostics::request,
+        ));
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let signal = shutdown_signal().await;
+            log.event("server.shutdown_requested", json!({"signal":signal}));
+        })
+        .await?;
     Ok(())
+}
+
+async fn shutdown_signal() -> &'static str {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        return tokio::select! {
+            _ = tokio::signal::ctrl_c() => "interrupt",
+            _ = terminate.recv() => "terminate",
+        };
+    }
+    let _ = tokio::signal::ctrl_c().await;
+    "interrupt"
 }
