@@ -1,6 +1,6 @@
 use crate::final_round::FinalRound;
 use crate::pack::{Difficulty, Draft, Question, TopicMode, field_quota};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -233,6 +233,13 @@ struct Race {
     closed: bool,
 }
 
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScoreProgress {
+    peak: i64,
+    last_delta: i64,
+}
+
 pub struct Game {
     board: Board,
     phase: Phase,
@@ -243,6 +250,7 @@ pub struct Game {
     chooser: Option<String>,
     speaker: Option<String>,
     scores: HashMap<String, i64>,
+    score_progress: HashMap<String, ScoreProgress>,
     attempted: HashSet<String>,
     race: Option<Race>,
     settings: Settings,
@@ -273,6 +281,7 @@ impl Game {
             chooser: None,
             speaker: None,
             scores: HashMap::new(),
+            score_progress: HashMap::new(),
             attempted: HashSet::new(),
             race: None,
             settings: Settings::default(),
@@ -289,6 +298,16 @@ impl Game {
             final_round: None,
             final_scores: HashMap::new(),
             participants: Vec::new(),
+        }
+    }
+
+    fn change_score(&mut self, player: &str, delta: i64) {
+        let score = self.scores.entry(player.to_owned()).or_default();
+        *score += delta;
+        if delta != 0 {
+            let progress = self.score_progress.entry(player.to_owned()).or_default();
+            progress.peak = progress.peak.max(*score);
+            progress.last_delta = delta;
         }
     }
 
@@ -403,6 +422,7 @@ impl Game {
             "verdict":self.verdict,"roundChanges":matches!(self.phase, Phase::RoundComplete | Phase::RoundSummary).then(||
                 self.participants.iter().map(|id| (id, self.scores.get(id).copied().unwrap_or(0)-self.round_start_scores.get(id).copied().unwrap_or(0))).collect::<HashMap<_,_>>()),
             "chooser":self.chooser,"speaker":self.speaker,"scores":self.scores,
+            "roundScoreProgress":(self.phase == Phase::RoundSummary).then_some(&self.score_progress),
             "canChoose":self.phase == Phase::Field && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())),
             "canBuzz":self.phase == Phase::Buzz && player.is_some_and(|id| !self.attempted.contains(id)),
             "signalOrder":signal_order,"signalWindow":race.map(|race| race.id),"signalMissing":signal_missing
@@ -515,7 +535,7 @@ impl Game {
                     {
                         return Err("INVALID_ADJUSTMENT");
                     }
-                    *self.scores.entry(player.clone()).or_default() += delta;
+                    self.change_score(player, *delta);
                     self.journal.push(
                         json!({"player":player,"delta":delta,"reason":reason,"round":self.round+1}),
                     );
@@ -542,8 +562,8 @@ impl Game {
                     {
                         return Err("INVALID_ADJUSTMENT");
                     }
-                    *self.scores.entry(from.clone()).or_default() -= amount;
-                    *self.scores.entry(to.clone()).or_default() += amount;
+                    self.change_score(from, -*amount);
+                    self.change_score(to, *amount);
                     self.journal.extend([
                         json!({"player":from,"delta":-amount,"reason":reason,"round":self.round+1}),
                         json!({"player":to,"delta":amount,"reason":reason,"round":self.round+1}),
@@ -631,7 +651,7 @@ impl Game {
             }
             Action::FinalJudge { correct } if host && self.phase == Phase::Final => {
                 let (player, delta) = self.final_round.as_mut().unwrap().judge(correct)?;
-                *self.scores.entry(player.clone()).or_default() += delta;
+                self.change_score(&player, delta);
                 self.final_scores.insert(player.clone(), delta);
                 self.journal
                     .push(json!({"player":player,"delta":delta,"reason":"Финальный вопрос"}));
@@ -810,7 +830,7 @@ impl Game {
                 } else {
                     0
                 };
-                *self.scores.entry(speaker.clone()).or_default() += delta;
+                self.change_score(&speaker, delta);
                 self.journal.push(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"},"round":self.round+1}));
                 self.verdict = Some(json!({"player":speaker,"correct":correct,"delta":delta}));
                 self.attempted.insert(speaker.clone());
@@ -901,5 +921,40 @@ impl Game {
 
     pub fn accepting_players(&self) -> bool {
         self.phase == Phase::Lobby
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_summary_tracks_peak_and_last_change_across_rounds() {
+        let now = Instant::now();
+        let mut game = Game::new(Board {
+            rounds: vec![Vec::new(), Vec::new()],
+            reserve: Vec::new(),
+        });
+        game.participants = vec!["player".into()];
+        game.set_phase(Phase::Field, None, now);
+
+        game.change_score("player", 200);
+        game.change_score("player", -100);
+        game.change_score("player", 0);
+        game.set_phase(Phase::RoundSummary, None, now);
+        let summary = game.view(true, None, now);
+        assert_eq!(summary["roundChanges"]["player"], 100);
+        assert_eq!(summary["roundScoreProgress"]["player"]["peak"], 200);
+        assert_eq!(summary["roundScoreProgress"]["player"]["lastDelta"], -100);
+
+        assert!(game.advance(now));
+        assert!(game.view(true, None, now)["roundScoreProgress"].is_null());
+        game.change_score("player", 150);
+        game.set_phase(Phase::RoundSummary, None, now);
+        let summary = game.view(false, Some("player"), now);
+        assert_eq!(summary["scores"]["player"], 250);
+        assert_eq!(summary["roundChanges"]["player"], 150);
+        assert_eq!(summary["roundScoreProgress"]["player"]["peak"], 250);
+        assert_eq!(summary["roundScoreProgress"]["player"]["lastDelta"], 150);
     }
 }

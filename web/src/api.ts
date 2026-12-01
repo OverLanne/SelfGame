@@ -67,6 +67,7 @@ export interface GameView {
   event: {topic: string; points: number; top: [string, number] | null; bids?: [string,number][]; canBid: boolean; bidLimit: number | null; canAssign: boolean} | null
   played?: number
   roundChanges?: Record<string,number> | null
+  roundScoreProgress?: Record<string, { peak: number; lastDelta: number }> | null
   verdict?: {player:string;correct:boolean;delta:number} | null
   round: number
   rounds: number

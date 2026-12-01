@@ -460,9 +460,8 @@ button:not(:disabled):hover{border-color:#60628b}
 .round-scene-surface .ambient-shapes::before,.round-scene-surface .ambient-shapes::after{opacity:.26}
 .round-completion .hostRoundActions{position:static;transform:none;width:auto}
 .host-round.finished-screen{width:min(920px,100%)}
-.host-round.round-summary-screen{display:block;min-height:0}
-.host-round.round-summary-screen .round-results{margin-bottom:0}
-.host-round.round-summary-screen .round-toolbar{position:static;margin-top:12px;box-shadow:none}
+.host-round.round-summary-screen{width:min(894px,100%)}
+.host-round.round-summary-screen .round-toolbar{margin-left:0}
 
 /* Media caption selected layout */
 .host-media figcaption{gap:8px 12px}

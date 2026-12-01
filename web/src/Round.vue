@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, mediaPath, type GameView, type JournalEntry, type Snapshot } from './api'
 import FinalRound from './FinalRound.vue'
 import Results from './Results.vue'
+import RoundSummary from './RoundSummary.vue'
 import MediaView from './MediaView.vue'
 import HostQuestionMedia from './HostQuestionMedia.vue'
 import UiDialog from './UiDialog.vue'
@@ -185,7 +186,7 @@ function buzz() {
   </div>
   <section v-else class="round-game" :class="[roundWrap, { 'round-summary-screen': host && game.phase === 'roundSummary', 'finished-screen': game.phase === 'finished' }]">
     <div class="round-title">
-      <div v-if="!playerView"><small>{{ snapshot.packName }}</small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? 'Промежуточный итог' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
+      <div v-if="!playerView"><small>{{ snapshot.packName }}<template v-if="game.phase === 'roundSummary'"> · {{ roundCountLabel }}</template></small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? 'Промежуточный итог' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
       <div v-else class="player-score"><strong>{{ own?.name }}</strong><small>{{ points(own?.id || '') }} очков</small></div>
       <span v-if="!connected" class="status">Соединение восстанавливается…</span>
       <button v-else-if="game.phase === 'finished' && host" @click="emit('lobby')">В лобби</button>
@@ -198,12 +199,9 @@ function buzz() {
       <span><UiIcon name="pause"/></span><div><strong>Игра на паузе</strong><small>{{ game.phase === 'field' ? 'Доступны изменение счёта и передача хода.' : 'Доступно изменение счёта.' }}</small></div>
     </div>
     <Results v-if="game.phase === 'finished'" :players="snapshot.players" :game="game" />
-    <section v-else-if="game.phase === 'roundSummary'" class="builder-panel round-results">
-      <table class="matrix-table"><thead><tr><th>Игрок</th><th>За раунд</th><th>Общий счёт</th></tr></thead><tbody>
-      <tr v-for="player in results" :key="player.id"><th>{{ player.name }}</th><td :class="{good:(game.roundChanges?.[player.id] ?? 0)>0}">{{ (game.roundChanges?.[player.id] ?? 0)>0 ? '+' : '' }}{{ game.roundChanges?.[player.id] ?? 0 }}</td><td>{{ points(player.id) }}</td></tr>
-      </tbody></table>
+    <RoundSummary v-else-if="game.phase === 'roundSummary'" :players="results" :game="game">
       <div v-if="host" class="host-actions"><button class="primary" :disabled="!connected" @click="emit('command','phase.advance')">{{ game.round === game.rounds ? 'К финалу →' : 'Начать следующий раунд →' }}</button></div>
-    </section>
+    </RoundSummary>
     <div v-else class="columns round-columns" :class="{ 'player-round': playerView, 'question-active': playerView && game.question }">
       <aside class="game-roster">
         <details :open="host || wideScreen">
