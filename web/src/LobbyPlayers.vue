@@ -3,16 +3,17 @@ import { computed } from 'vue'
 import type { Player } from './api'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ players: Player[]; capacity: number; mine?: string | null; host?: boolean }>()
+const props = defineProps<{ players: Player[]; capacity?: number; mine?: string | null; host?: boolean }>()
 const emit = defineEmits<{ remove: [player: Player] }>()
-const seats = computed(() => Array.from({ length: props.capacity }, (_, slot) => props.players.find((player, index) => (player.seat ?? index) === slot)))
+const seats = computed(() => props.capacity === undefined ? props.players :
+  Array.from({ length: props.capacity }, (_, slot) => props.players.find((player, index) => (player.seat ?? index) === slot)))
 </script>
 <template>
   <ul class="players lobby-players">
-    <li v-for="(player,index) in seats" :key="index" :class="{ empty: !player }">
+    <li v-for="(player,index) in seats" :key="index" :class="{ empty: !player, 'self-seat': player && player.id === mine }">
       <template v-if="player">
         <span class="player-avatar">{{ player.name.slice(0,1).toUpperCase() }}</span>
-        <span class="seat-info"><strong>{{ player.name }}</strong><small>{{ player.id === mine ? 'Вы' : player.connected ? 'В игре' : 'Нет связи' }}</small></span>
+        <span class="seat-info"><strong>{{ player.name }}</strong><small>{{ player.id === mine ? 'Вы' : player.connected ? (host ? 'В игре' : 'В лобби') : 'Нет связи' }}</small></span>
         <button v-if="host" class="quiet-icon" :aria-label="'Управлять местом ' + player.name" title="Управление местом" @click="emit('remove', player)"><UiIcon name="more"/></button>
       </template>
       <span v-else>Место {{ index + 1 }}</span>

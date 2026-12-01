@@ -2,6 +2,14 @@ import { diagnostic, pageId } from './diagnostics'
 
 export const DEFAULT_PLAYER_LIMIT = 10
 
+export interface Invitation {
+  packName: string | null
+  hostName: string
+  acceptingPlayers: boolean
+  playerCount: number
+  playerLimit: number
+}
+
 export interface Player {
   id: string
   name: string

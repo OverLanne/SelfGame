@@ -1,0 +1,337 @@
+.player-room-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #b1b1bf;
+}
+.player-room-id strong {
+  color: #dedfec;
+  font-family: ui-monospace, monospace;
+  letter-spacing: .08em;
+}
+
+.player-start-surface {
+  position: relative;
+  isolation: isolate;
+  place-items: center;
+  overflow: clip;
+  padding: 28px 20px;
+}
+.player-start-surface:has(.player-lobby) { padding-bottom: 105px; }
+.player-start-surface > .ambient-shapes {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  background: #0b0b0f;
+}
+.player-start-surface > .ambient-shapes::before {
+  inset: -12%;
+  width: auto;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  background: radial-gradient(ellipse at 6% 6%, #333a87, transparent 31%),
+    radial-gradient(ellipse at 93% 81%, #242a69, transparent 35%);
+  filter: blur(38px);
+  opacity: .65;
+  transform: none;
+  animation: player-ambient-drift 10s ease-in-out alternate infinite;
+}
+.player-start-surface > .ambient-shapes::after { content: none; }
+@keyframes player-ambient-drift { to { transform: scale(1.1) translate(2%, 2%); } }
+
+.player-entry,.player-lobby-card,.player-return,.player-board .game-board {
+  background: linear-gradient(125deg, #191a21, #15151a 70%);
+  border-color: #363640;
+  box-shadow: 0 22px 60px #0004;
+}
+.player-kicker,.player-announcement .announcement > small { color: #b3bdff; }
+.player-entry,.player-lobby { width: min(830px, 100%); }
+.player-entry {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: 15px;
+}
+.player-entry-intro,.player-join-form,.player-lobby-head,.player-lobby-body { padding: 25px 28px; }
+.player-entry-intro {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 250px;
+  border-right: 1px solid #35353f;
+}
+.player-entry h1,.player-lobby h1 {
+  margin: 7px 0 4px;
+  font-size: clamp(27px, 3vw, 37px);
+  line-height: 1.12;
+  letter-spacing: -.05em;
+  overflow-wrap: anywhere;
+}
+.player-join-form { align-self: center; }
+.player-join-form label,.seat-recovery label { margin: 0 0 6px; color: #d7d7e0; }
+.player-join-form input,.seat-recovery input {
+  min-height: 43px;
+  padding: 0 12px;
+  background: #111116;
+  border-color: #444450;
+  font-size: 16px;
+}
+.player-join-form > small { display: block; margin: 7px 0 0; }
+.player-join-form .primary,.player-return .primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 43px;
+  margin: 14px 0 0;
+  font-weight: 650;
+}
+.seat-link {
+  display: block;
+  width: fit-content;
+  margin: 7px auto 0;
+  padding: 3px 5px;
+  color: #c1c9ff;
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 13px;
+}
+.player-return { width: min(410px, 100%); padding: 24px; border-radius: 14px; }
+.player-return h1 { margin: 7px 0; font-size: 27px; line-height: 1.15; }
+.player-return p { color: #c5c5d0; }
+.player-return p.error { color: #ffb7bf; }
+.saved-seat {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 17px 0;
+  padding: 12px;
+  background: #202128;
+  border: 1px solid #383a45;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.saved-seat small,.saved-seat strong { display: block; }
+.seat-activity { height: 3px; overflow: hidden; border-radius: 9px; background: #303246; }
+.seat-activity::after {
+  display: block;
+  content: "";
+  width: 35%;
+  height: 100%;
+  background: #7988ff;
+  animation: seat-activity 1.25s ease-in-out infinite alternate;
+}
+@keyframes seat-activity { to { transform: translateX(185%); } }
+.seat-recovery { background: #19191e; }
+.seat-recovery h1 { font-size: 24px; }
+.seat-recovery .seat-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 16px 0; background: #111117; }
+.seat-recovery .seat-methods button { padding: 7px; font-size: 14px; }
+.seat-recovery .seat-methods [aria-pressed=true] { background: #2a3051; border-color: #505e99; color: #e1e5ff; }
+.seat-recovery input { margin-bottom: 9px; background: #24242c; }
+.seat-recovery #seat-code { font-family: ui-monospace, monospace; }
+.seat-recovery .seat-actions { margin-top: 17px; padding-top: 14px; border-top: 1px solid #33333c; }
+.seat-recovery .seat-actions .primary { margin: 0; }
+.player-start-surface:has(.seat-recovery) > .ambient-shapes {
+  background: radial-gradient(ellipse at top, #1b1d35, #0b0b0f 64%);
+}
+.player-start-surface:has(.seat-recovery) > .ambient-shapes::before { content: none; }
+
+.player-lobby-card { width: 100%; border-radius: 15px; }
+.player-lobby-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 14px;
+  border-bottom: 1px solid #35353f;
+}
+.player-lobby-status,.player-lobby-status > span { display: flex; align-items: center; line-height: 18px; }
+.player-lobby-status { grid-column: 1 / -1; gap: 12px; font-size: 13px; }
+.player-lobby-status > span:last-child { gap: 6px; font-size: 12px; color: #b9c3bf; }
+.player-lobby-status i { width: 6px; height: 6px; border-radius: 50%; flex: none; background: #898a9c; }
+.player-lobby-status i.ready { background: #97c9a7; }
+.player-identity { display: grid; min-width: 56px; max-width: 150px; text-align: right; overflow-wrap: anywhere; }
+.player-identity small { font-variant-numeric: tabular-nums; }
+.player-lobby-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 22px; }
+.player-lobby-body.no-theme { grid-template-columns: 1fr; }
+.player-lobby .player-lobby-theme {
+  min-height: 108px;
+  margin: 0;
+  padding: 20px;
+  border-color: #3d4462;
+  border-radius: 10px;
+  background: radial-gradient(ellipse at 10% 0%, #323b6d, #1c1e2e 75%);
+}
+.player-lobby-theme small { color: #ccd0e5; }
+.player-lobby .player-lobby-theme strong { font-size: 34px; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.player-start-surface > .player-lobby .recovery-block {
+  position: fixed;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  right: 22px;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  width: auto;
+  max-width: calc(100vw - 44px);
+  margin: 0;
+  padding: 10px 15px;
+  background: #1d1e27;
+  border-color: #45485a;
+  border-radius: 10px;
+  box-shadow: 0 8px 30px #0006;
+  gap: 16px;
+}
+.recovery-block > span { display: grid; min-width: 0; gap: 2px; }
+.recovery-block small { color: #b9bbcd; font-size: 12px; }
+.recovery-block strong { color: #dbe0ff; font: 700 15px/1.35 ui-monospace, monospace; letter-spacing: .045em; }
+.recovery-block .ui-icon { color: #bac4ff; }
+
+.player-roster-disclosure {
+  min-width: 0;
+  align-self: start;
+  border: 1px solid #363641;
+  border-radius: 10px;
+  background: #18181e;
+  overflow: hidden;
+}
+.player-roster-disclosure summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  cursor: pointer;
+  font-weight: 650;
+  list-style: none;
+}
+.player-roster-disclosure summary::-webkit-details-marker { display: none; }
+.player-roster-disclosure summary > span { display: flex; align-items: center; gap: 7px; }
+.player-roster-disclosure summary small { font-weight: 650; white-space: nowrap; }
+.player-roster-disclosure summary .ui-icon { width: 13px; height: 13px; color: #b0b2c1; }
+.player-roster-disclosure[open] summary .ui-icon { transform: rotate(180deg); }
+.player-roster-disclosure[open] summary { border-bottom: 1px solid #33333e; }
+.player-roster-scroll {
+  max-height: min(220px, 35svh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #595d7b #19191e;
+  padding: 7px;
+}
+.player-roster-disclosure :focus-visible { outline-offset: -2px; }
+.player-roster-scroll .players { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.player-roster-scroll .players li {
+  align-items: center;
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: #202027;
+}
+.player-roster-scroll .players :is(.self-seat,.selected) { background: #252940; border-color: #4b5487; }
+.player-roster-scroll .seat-info {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.player-roster-scroll .seat-info small { flex-shrink: 0; font-size: 13px; }
+.player-roster-scroll .player-avatar,.saved-seat .player-avatar {
+  width: 25px;
+  height: 25px;
+  background: #30344b;
+  color: #ced4ff;
+  font-size: 12px;
+}
+
+.player-announcement,.playing-surface .player-board { width: min(900px, 100%); align-self: center; }
+.player-round-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+.player-round-meta .player-score { min-width: 0; overflow-wrap: anywhere; }
+.player-round-meta small { color: #bebecb; font-size: inherit; }
+.player-round-meta small:last-child { flex: none; }
+.player-announcement .announcement .round-size { margin: 6px 0 0; }
+.player-announcement .announcement .firstTurn { margin-top: 20px; }
+.player-board .round-columns { grid-template-columns: minmax(0, 200px) minmax(0, 1fr); align-items: start; }
+.player-board .player-round .game-roster { padding: 0; border: 0; background: transparent; border-radius: 0; }
+.player-board .game-roster summary { font-size: 15px; }
+.player-board .game-roster summary small { margin: 0; font-weight: 650; }
+.player-board .player-roster-scroll { max-height: min(270px, 47svh); }
+.player-board .round-roster { margin: 0; }
+.player-board .player-roster-scroll .round-roster li { min-height: 36px; }
+.player-board .round-roster li > span:first-child { gap: 9px; }
+.player-board .round-roster b { color: #b7b7c7; font-size: 13px; }
+.player-board .game-board { gap: 7px; padding: 19px; border-radius: 13px; }
+.player-field-head { margin-bottom: 9px; }
+.player-field-head h2 {
+  margin: 4px 0;
+  font-size: 27px;
+  line-height: 1.12;
+  letter-spacing: -.05em;
+}
+.player-field-head p { color: #c1c2d1; font-size: 14px; }
+.player-board .game-row { grid-template-columns: minmax(90px, 1.25fr) repeat(5, minmax(0, 1fr)); gap: 5px; }
+.player-board .game-row strong { font-size: 14px; }
+.player-board .game-row button {
+  min-height: 42px;
+  padding: 9px 2px;
+  background: #252b48;
+  border-color: #495584;
+  color: #ced7ff;
+  font-size: 15px;
+  font-weight: 650;
+}
+.player-board .game-row button:disabled { background: #20212c; border-color: #333642; color: #a5a8bb; }
+.player-board .game-board.building .game-row { animation-delay: calc(var(--row-index) * 120ms); }
+
+@media (max-width: 650px) {
+  .app-header:has(.player-room-id) { min-height: 54px; padding-inline: 20px; }
+  .app-header:has(.player-room-id) .brand { font-size: 17px; }
+  .player-room-id { font-size: 12px; }
+  .player-start-surface,.player-start-surface:has(.player-lobby) { min-height: calc(100svh - 54px); padding: 20px 15px; }
+  .player-entry,.player-lobby-body,.player-board .round-columns { grid-template-columns: minmax(0, 1fr); }
+  .player-entry-intro { min-height: 0; border-right: 0; border-bottom: 1px solid #35353f; }
+  .player-entry-intro,.player-join-form,.player-lobby-head,.player-lobby-body { padding: 20px; }
+  .player-lobby-head { gap: 8px; align-items: start; }
+  .player-lobby h1 { margin-top: 0; }
+  .player-identity { max-width: 85px; }
+  .player-lobby-body { gap: 12px; }
+  .player-lobby .player-lobby-theme strong { font-size: 29px; }
+  .player-start-surface > .player-lobby .recovery-block {
+    position: static;
+    width: 100%;
+    max-width: none;
+    margin-bottom: 9px;
+    padding: 9px 13px;
+    gap: 10px;
+    box-shadow: none;
+  }
+  .recovery-block > span { flex: 1; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+  .recovery-block strong {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: end;
+    font-size: clamp(10px, 3.2vw, 13px);
+    white-space: nowrap;
+  }
+  .player-lobby .player-roster-scroll { max-height: min(172px, 31svh); }
+  .player-board .round-columns { gap: 10px; }
+  .player-round-meta { font-size: 13px; }
+  .player-board .game-board { padding: 15px; }
+  .player-board .game-row { grid-template-columns: minmax(51px, 1.25fr) repeat(5, minmax(0, 1fr)); gap: 3px; }
+  .player-board .game-row strong { font-size: 12px; }
+  .player-board .game-row button { font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-start-surface > .ambient-shapes::before,.seat-activity::after { animation: none; }
+}

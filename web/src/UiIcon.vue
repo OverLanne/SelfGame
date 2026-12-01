@@ -21,6 +21,8 @@ const paths = {
   expand: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
   shrink: 'M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5',
   more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
+  copy: 'M10 8h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zm5-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1',
+  chevron: 'm6 9 6 6 6-6',
 }
 </script>
 <template><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path :d="paths[name]"/></svg></template>

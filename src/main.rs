@@ -87,6 +87,7 @@ async fn serve(
         .route("/api/v1/host/name", post(lobby::rename_host))
         .route("/api/v1/rooms", post(lobby::load_pack))
         .route("/api/v1/rooms/import/{id}", delete(lobby::cancel_import))
+        .route("/api/v1/rooms/{room}/invitation", get(lobby::invitation))
         .route("/api/v1/rooms/{room}/join", post(lobby::join))
         .route("/api/v1/rooms/{room}/recover", post(lobby::recover))
         .route(

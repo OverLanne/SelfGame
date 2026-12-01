@@ -8,12 +8,14 @@ import MediaView from './MediaView.vue'
 import HostQuestionMedia from './HostQuestionMedia.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
+import PlayerRoster from './PlayerRoster.vue'
 
 const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number; error: string }>()
 const emit = defineEmits<{ command: [type: string, payload?: object]; lobby: [] }>()
 const host = computed(() => props.snapshot.role === 'host')
 const display = computed(() => props.snapshot.role === 'display')
 const playerView = computed(() => props.snapshot.role === 'player')
+const playerBoard = computed(() => playerView.value && ['building', 'waiting', 'field'].includes(props.game.phase))
 const wideScreen = matchMedia('(min-width: 641px)').matches
 const now = ref(performance.now())
 const sent = ref('')
@@ -119,12 +121,23 @@ function applyCorrection() {
 const adjusting = ref(false)
 const journalDelta = (delta: number) => delta > 0 ? '+' + delta : delta < 0 ? '−' + Math.abs(delta) : '—'
 const roundCountLabel = computed(() => 'Раунд ' + props.game.round + ' из ' + props.game.rounds)
+const plural = new Intl.PluralRules('ru')
+function quantity(count: number, one: string, few: string, many: string) {
+  const form = plural.select(Math.abs(count))
+  return count + ' ' + (form === 'one' ? one : form === 'few' ? few : many)
+}
 const roundSizeLabel = computed(() => {
   const rows = props.game.rows ?? []
   const topics = props.game.roundTopics ?? (rows.length || 4)
   const questions = props.game.roundQuestions ?? (rows.length ? rows.reduce((sum, row) => sum + row.cells.length, 0) : 20)
-  return topics + ' темы · ' + questions + ' вопросов'
+  return quantity(topics, 'тема', 'темы', 'тем') + ' · ' + quantity(questions, 'вопрос', 'вопроса', 'вопросов')
 })
+const playerBoardTitle = computed(() => props.game.phase === 'building' ? 'Открываем игровое поле'
+  : props.game.phase === 'waiting' ? 'Ожидаем разрешения ведущего'
+  : props.game.canChoose ? 'Ваш ход' : 'Выбирает ' + playerName(props.game.chooser))
+const playerBoardHint = computed(() => props.game.phase === 'building' ? roundSizeLabel.value
+  : props.game.phase === 'waiting' ? 'Первый выбор · ' + playerName(props.game.chooser)
+  : props.game.canChoose ? 'Выберите тему и стоимость вопроса.' : 'Ожидайте выбора вопроса.')
 const questionInfo = computed(() => {
   const question = props.game.question
   if (!question) return ''
@@ -139,8 +152,19 @@ const buzzProgress = computed(() => {
     : props.game.phase === 'answer' ? props.game.settings.answer : props.game.settings.buzz
   return Math.min(100, (time.value / total) * 100)
 })
-const results = computed(() => props.game.phase === 'final' ? props.snapshot.players
-  : [...props.snapshot.players].sort((a, b) => points(b.id) - points(a.id)))
+const results = computed(() => {
+  const players = props.snapshot.players
+  if (props.game.phase === 'final') return players
+  const self = own.value
+  if (playerBoard.value && self) return [self, ...players.filter(player => player.id !== self.id)]
+  return [...players].sort((a, b) => points(b.id) - points(a.id))
+})
+function rosterSelected(id: string) {
+  if (playerBoard.value) return id === props.snapshot.playerId
+  const game = props.game
+  if (finalStage.value) return (finalStage.value === 'themes' && game.finalRound?.turn === id) || game.finalRound?.revealed?.player === id
+  return game.chooser === id || game.speaker === id
+}
 function finalStatus(id: string) {
   const final = props.game.finalRound
   if (!final) return ''
@@ -169,12 +193,15 @@ function buzz() {
   <section v-if="game.paused && !host" class="panel pause-stage">
     <span class="pause-symbol"><UiIcon name="pause"/></span><h1>Игра на паузе</h1><p>Ведущий приостановил игру.</p>
   </section>
-  <div v-else-if="!game.paused && (['round','themes','roundComplete'].includes(game.phase))" class="round-wrap" :class="{ 'round-completion': host && game.phase === 'roundComplete' }">
+  <div v-else-if="!game.paused && (['round','themes','roundComplete'].includes(game.phase))" class="round-wrap" :class="{ 'round-completion': host && game.phase === 'roundComplete', 'player-announcement': playerView && game.phase !== 'roundComplete' }">
     <div v-if="host && game.phase !== 'roundComplete'" class="round-announcement-meta"><small>{{ snapshot.packName }}</small><small>{{ roundCountLabel }}</small></div>
+    <div v-if="playerView && game.phase !== 'roundComplete'" class="player-round-meta">
+      <div class="player-score"><strong>{{ own?.name }}</strong><small>{{ quantity(points(own?.id || ''), 'очко', 'очка', 'очков') }}</small></div><small>{{ roundCountLabel }}</small>
+    </div>
     <section class="panel announcement" :key="game.phaseId">
       <small>{{ game.phase === 'round' && host ? 'Начало раунда' : game.phase === 'themes' ? 'Раунд ' + game.round + ' · Темы' : snapshot.packName }}</small>
       <h1>{{ game.phase === 'roundComplete' ? 'Раунд ' + game.round + ' завершён' : game.phase === 'round' ? 'Раунд ' + game.round : 'Темы раунда' }}</h1>
-      <p v-if="host && game.phase === 'round'" class="round-size">{{ roundSizeLabel }}</p>
+      <p v-if="!display && game.phase === 'round'" class="round-size">{{ roundSizeLabel }}</p>
       <p v-if="game.phase === 'round'" class="firstTurn">Первым выбирает <b>{{ playerName(game.chooser) }}</b></p>
       <div v-else-if="game.phase === 'themes'" class="topicCards"><b v-for="(row, i) in game.rows" :key="row.name" :style="{ '--i': i }">{{ row.name }}</b></div>
       <p v-if="host && game.phase === 'themes'" class="round-size">{{ roundSizeLabel }}</p>
@@ -184,10 +211,10 @@ function buzz() {
       <button :disabled="!connected" @click="emit('command', 'phase.advance')">{{ game.phase === 'roundComplete' ? 'Промежуточный итог →' : game.phase === 'round' ? 'К темам →' : 'Открыть поле →' }}</button>
     </div>
   </div>
-  <section v-else class="round-game" :class="[roundWrap, { 'round-summary-screen': host && game.phase === 'roundSummary', 'finished-screen': game.phase === 'finished' }]">
-    <div class="round-title">
+  <section v-else class="round-game" :class="[roundWrap, { 'player-board': playerBoard, 'round-summary-screen': host && game.phase === 'roundSummary', 'finished-screen': game.phase === 'finished' }]">
+    <div class="round-title" :class="{ 'player-round-meta': playerBoard }">
       <div v-if="!playerView"><small>{{ snapshot.packName }}<template v-if="game.phase === 'roundSummary'"> · {{ roundCountLabel }}</template></small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? 'Промежуточный итог' : 'Раунд ' + game.round + ' из ' + game.rounds }}</h1></div>
-      <div v-else class="player-score"><strong>{{ own?.name }}</strong><small>{{ points(own?.id || '') }} очков</small></div>
+      <div v-else class="player-score"><strong>{{ own?.name }}</strong><small>{{ quantity(points(own?.id || ''), 'очко', 'очка', 'очков') }}</small></div>
       <span v-if="!connected" class="status">Соединение восстанавливается…</span>
       <button v-else-if="game.phase === 'finished' && host" @click="emit('lobby')">В лобби</button>
       <div v-else-if="finalStage && host" class="final-steps"><span v-for="(label, index) in finalStepLabels" :key="label" :class="{ active: finalIndex === index, done: index < finalIndex }"><template v-if="index < finalIndex">✓ </template>{{ label }}</span></div>
@@ -204,26 +231,31 @@ function buzz() {
     </RoundSummary>
     <div v-else class="columns round-columns" :class="{ 'player-round': playerView, 'question-active': playerView && game.question }">
       <aside class="game-roster">
-        <details :open="host || wideScreen">
-          <summary>Игроки <small>{{ results.length }}<template v-if="host"> / {{ snapshot.playerLimit ?? DEFAULT_PLAYER_LIMIT }}</template></small></summary>
+        <component :is="playerBoard ? PlayerRoster : 'details'" v-bind="playerBoard ? { count: String(results.length), label: 'Игроки и очки' } : { open: host || wideScreen }">
+          <summary v-if="!playerBoard">Игроки <small>{{ results.length }}<template v-if="host"> / {{ snapshot.playerLimit ?? DEFAULT_PLAYER_LIMIT }}</template></small></summary>
           <ol class="players round-roster">
-            <li v-for="player in results" :key="player.id" :class="{ selected: finalStage ? game.finalRound?.stage === 'themes' && game.finalRound.turn === player.id || game.finalRound?.revealed?.player === player.id : game.chooser === player.id || game.speaker === player.id }">
+            <li v-for="player in results" :key="player.id" :class="{ selected: rosterSelected(player.id) }">
               <span>
-                <span v-if="game.finalRound?.betReady.includes(player.id) && game.finalRound.stage === 'bets' || game.finalRound?.answerReady.includes(player.id) && game.finalRound.stage === 'answers'" class="ready-check" aria-label="Готово">✓</span>
+                <span v-if="playerBoard" class="player-avatar" aria-hidden="true">{{ player.name.slice(0, 1).toUpperCase() }}</span>
+                <span v-else-if="game.finalRound?.betReady.includes(player.id) && game.finalRound.stage === 'bets' || game.finalRound?.answerReady.includes(player.id) && game.finalRound.stage === 'answers'" class="ready-check" aria-label="Готово">✓</span>
                 <span v-else-if="finalStage" class="player-avatar">{{ player.name.slice(0,1).toUpperCase() }}</span>
                 <span v-else-if="!player.connected" class="offline" aria-label="Нет соединения" title="Нет соединения">○</span>
                 <span :class="{ 'final-roster-name': finalStage }">{{ player.name }}<small v-if="finalStage && finalStatus(player.id)">{{ finalStatus(player.id) }}</small></span>
+                <span v-if="playerBoard && !player.connected" class="offline" aria-label="Нет соединения" title="Нет соединения">○</span>
               </span>
               <b>{{ points(player.id) }}</b>
             </li>
           </ol>
-        </details>
+        </component>
       </aside>
       <section v-if="game.paused && !game.question && !['field','building','waiting'].includes(game.phase)" class="game-board"><p>Игра приостановлена.</p></section>
       <FinalRound v-else-if="game.finalRound" :final="game.finalRound" :snapshot="snapshot" :connected="connected"
         @command="(type, payload) => emit('command', type, payload)" />
       <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ building: game.phase === 'building' }">
-        <div class="game-panel-head"><h2>Игровое поле</h2><small>{{ game.phase === 'building' ? 'Открываем игровое поле' : game.phase === 'waiting' ? 'Ожидаем разрешения ведущего' : playerView ? (game.canChoose ? 'Ваш ход' : 'Выбирает ' + playerName(game.chooser)) : (game.played ?? 0) + ' / 20 сыграно' }}</small></div>
+        <div v-if="playerBoard" class="player-field-head">
+          <small class="player-kicker" role="status">{{ playerBoardTitle }}</small><h2>Игровое поле</h2><p>{{ playerBoardHint }}</p>
+        </div>
+        <div v-else class="game-panel-head"><h2>Игровое поле</h2><small>{{ game.phase === 'building' ? 'Открываем игровое поле' : game.phase === 'waiting' ? 'Ожидаем разрешения ведущего' : (game.played ?? 0) + ' / 20 сыграно' }}</small></div>
         <div v-for="(row, i) in game.rows" :key="row.name" class="game-row" :style="{ '--row-index': i }">
           <strong>{{ row.name }}</strong>
           <button v-for="(cell, j) in row.cells" :key="j" :disabled="!connected || game.paused || !game.canChoose || cell.used"

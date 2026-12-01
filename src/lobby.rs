@@ -452,6 +452,23 @@ pub struct Join {
     name: String,
 }
 
+pub async fn invitation(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let room = state.inner.lock().unwrap();
+    if room.id != id {
+        return Err(room_missing());
+    }
+    Ok(Json(serde_json::json!({
+        "packName": room.pack_name,
+        "hostName": room.host_name,
+        "acceptingPlayers": room.game.as_ref().is_none_or(Game::accepting_players),
+        "playerCount": room.seats.len(),
+        "playerLimit": MAX_PLAYERS,
+    })))
+}
+
 pub async fn join(
     State(state): State<Lobby>,
     Path(id): Path<String>,
