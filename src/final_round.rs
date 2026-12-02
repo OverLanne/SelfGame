@@ -1,9 +1,10 @@
 use crate::pack::Question;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 enum Stage {
     Themes,
     Bets,
@@ -11,14 +12,17 @@ enum Stage {
     Reveal,
 }
 
+#[derive(Deserialize, Serialize)]
 struct Decision {
     delta: i64,
     correct: bool,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct FinalRound {
     stage: Stage,
     phase_id: Uuid,
+    #[serde(with = "crate::live_store::question_bank")]
     themes: Vec<(String, Vec<Question>)>,
     participants: Vec<String>,
     excluded: Vec<(String, String)>,
@@ -31,15 +35,28 @@ pub struct FinalRound {
 }
 
 impl FinalRound {
+    pub fn restore_questions(
+        &mut self,
+        catalog: &HashMap<Uuid, &Question>,
+    ) -> Result<(), &'static str> {
+        for question in self.themes.iter_mut().flat_map(|(_, cards)| cards) {
+            crate::live_store::restore_question(question, catalog)?;
+        }
+        Ok(())
+    }
+
     pub fn new(
         mut themes: Vec<(String, Vec<Question>)>,
         mut participants: Vec<String>,
         scores: &HashMap<String, i64>,
-    ) -> Self {
+    ) -> Option<Self> {
         themes.sort_by_cached_key(|_| Uuid::new_v4());
         let mut seen = HashSet::new();
         themes.retain(|(name, cards)| cards.len() >= 2 && seen.insert(name.trim().to_lowercase()));
         themes.truncate((participants.len() + 1).min(5));
+        if themes.is_empty() || participants.is_empty() {
+            return None;
+        }
         participants.sort_by_key(|id| scores.get(id).copied().unwrap_or(0));
         for (_, cards) in &mut themes {
             cards.sort_by_cached_key(|_| Uuid::new_v4());
@@ -49,7 +66,7 @@ impl FinalRound {
         } else {
             Stage::Bets
         };
-        Self {
+        Some(Self {
             stage,
             phase_id: Uuid::new_v4(),
             themes,
@@ -61,11 +78,61 @@ impl FinalRound {
             answers: HashMap::new(),
             shown: false,
             decision: None,
-        }
+        })
     }
 
     pub fn id(&self) -> Uuid {
         self.phase_id
+    }
+
+    pub fn awaiting_players(&self) -> bool {
+        self.stage != Stage::Reveal
+    }
+
+    pub fn skip_pending(
+        &mut self,
+        players: &[String],
+        online: &[String],
+        allow_online: bool,
+    ) -> Result<(), &'static str> {
+        let pending = match self.stage {
+            Stage::Themes => self
+                .participants
+                .get(self.index)
+                .map(std::slice::from_ref)
+                .ok_or("FINAL_ACTION_UNAVAILABLE")?,
+            Stage::Bets | Stage::Answers => &self.participants,
+            Stage::Reveal => return Err("FINAL_ACTION_UNAVAILABLE"),
+        };
+        if players.is_empty()
+            || players.len() > pending.len()
+            || players.iter().any(|id| {
+                !pending.contains(id)
+                    || (!allow_online && online.contains(id))
+                    || (self.stage == Stage::Bets && self.bets.contains_key(id))
+                    || (self.stage == Stage::Answers && self.answers.contains_key(id))
+            })
+        {
+            return Err("FINAL_ACTION_UNAVAILABLE");
+        }
+        match self.stage {
+            Stage::Themes => self.exclude(Some(&players[0]), self.themes.len() - 1)?,
+            Stage::Bets => {
+                self.bets.extend(players.iter().cloned().map(|id| (id, 0)));
+                if self.bets.len() == self.participants.len() {
+                    self.change(Stage::Answers);
+                }
+            }
+            Stage::Answers => {
+                self.answers
+                    .extend(players.iter().cloned().map(|id| (id, None)));
+                if self.answers.len() == self.participants.len() {
+                    self.change(Stage::Reveal);
+                }
+            }
+            Stage::Reveal => return Err("FINAL_ACTION_UNAVAILABLE"),
+        }
+        Ok(())
     }
 
     fn change(&mut self, stage: Stage) {
@@ -98,11 +165,14 @@ impl FinalRound {
         id: Option<&str>,
         amount: i64,
         scores: &HashMap<String, i64>,
+        score_limit: i64,
     ) -> Result<(), &'static str> {
         let id = id.ok_or("FORBIDDEN")?;
+        let score = scores.get(id).copied().unwrap_or(0);
+        let max_bet = score.max(0).min(score_limit - score.abs());
         if self.stage != Stage::Bets
             || !self.participants.iter().any(|player| player == id)
-            || !((0..=scores.get(id).copied().unwrap_or(0).max(0)).contains(&amount))
+            || !(0..=max_bet).contains(&amount)
             || self.bets.contains_key(id)
         {
             return Err("INVALID_FINAL_BET");
@@ -137,19 +207,22 @@ impl FinalRound {
         if self.stage != Stage::Reveal || (self.shown && self.decision.is_none()) {
             return Err("FINISH_CURRENT_REVIEW");
         }
-        if self.shown {
-            self.index += 1;
-        }
-        if self.index == self.participants.len() {
+        let next = self.index + usize::from(self.shown);
+        if next == self.participants.len() {
             return Ok(true);
         }
+        self.index = next;
         self.shown = true;
         self.decision = None;
         self.change(Stage::Reveal);
         Ok(false)
     }
 
-    pub fn judge(&mut self, correct: bool) -> Result<(String, i64), &'static str> {
+    pub fn judge(
+        &mut self,
+        correct: bool,
+        bounded_delta: impl FnOnce(&str, i64) -> i64,
+    ) -> Result<(String, i64), &'static str> {
         if self.stage != Stage::Reveal || !self.shown || self.decision.is_some() {
             return Err("FINISH_CURRENT_REVIEW");
         }
@@ -160,6 +233,7 @@ impl FinalRound {
         } else {
             -self.bets[&id]
         };
+        let delta = bounded_delta(&id, delta);
         self.reviewed.insert(id.clone(), delta);
         self.decision = Some(Decision { delta, correct });
         self.change(Stage::Reveal);

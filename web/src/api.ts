@@ -40,28 +40,71 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
+interface RequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+export async function withRequestDeadline<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  { signal, timeoutMs = 12000 }: RequestOptions = {},
+): Promise<T> {
+  if (signal?.aborted) throw signal.reason
+  const controller = new AbortController()
+  let abort!: (reason: unknown) => void
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = reason => {
+      controller.abort(reason)
+      reject(controller.signal.reason)
+    }
+  })
+  const cancel = () => abort(signal?.reason)
+  signal?.addEventListener('abort', cancel, { once: true })
+  const timer = window.setTimeout(() => abort(new ApiError(0, 'REQUEST_TIMEOUT')), timeoutMs)
+  try {
+    const result = await Promise.race([Promise.resolve().then(() => {
+      if (controller.signal.aborted) throw controller.signal.reason
+      return request(controller.signal)
+    }), interrupted])
+    if (controller.signal.aborted) throw controller.signal.reason
+    return result
+  } catch (failure) {
+    throw controller.signal.aborted ? controller.signal.reason : failure
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
+export async function api<T>(path: string, body?: unknown, method = 'POST', options?: RequestOptions): Promise<T> {
   const headers = new Headers({ 'X-SelfGame-Page': pageId })
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   const verb = body === undefined && method === 'POST' ? 'GET' : method
   const area = ['/host/', '/rooms/', '/drafts'].find(prefix => path.startsWith(prefix)) ?? 'other'
   const start = performance.now()
-  const response = await fetch('/api/v1' + path, {
-    method: verb,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }).catch(error => {
-    diagnostic('http.network_error', { area, method: verb, elapsedMs: Math.round(performance.now() - start) })
-    throw error
-  })
-  if (!response.ok) {
-    diagnostic('http.rejected', { area, method: verb, status: response.status, elapsedMs: Math.round(performance.now() - start) })
-    const payload = await response.json().catch(() => null)
-    const packName = payload?.error?.packName
-    throw new ApiError(response.status, payload?.error?.code ?? 'REQUEST_FAILED',
-      typeof packName === 'string' ? packName : undefined)
+  try {
+    return await withRequestDeadline(async signal => {
+      const response = await fetch('/api/v1' + path, {
+        method: verb,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        cache: 'no-store',
+        signal,
+      })
+      if (response.ok) return response.status === 204 ? undefined as T : response.json()
+      diagnostic('http.rejected', { area, method: verb, status: response.status, elapsedMs: Math.round(performance.now() - start) })
+      const payload = await response.json().catch(() => null)
+      const packName = payload?.error?.packName
+      throw new ApiError(response.status, payload?.error?.code ?? 'REQUEST_FAILED',
+        typeof packName === 'string' ? packName : undefined)
+    }, options)
+  } catch (failure) {
+    if (!options?.signal?.aborted && (!(failure instanceof ApiError) || failure.status === 0)) {
+      const event = failure instanceof ApiError ? 'http.timeout' : 'http.network_error'
+      diagnostic(event, { area, method: verb, elapsedMs: Math.round(performance.now() - start) })
+    }
+    throw failure
   }
-  return response.status === 204 ? undefined as T : response.json()
 }
 
 export interface GameView {
@@ -75,6 +118,10 @@ export interface GameView {
   finalScores: Record<string, number> | null
   journalCount: number | null
   settings: { read: number; buzz: number; answer: number; cats: number; auctions: number; penalty: boolean; autoplay: boolean; first: string | null }
+  participants?: string[]
+  catRecipient?: string | null
+  readingRecipient?: string | null
+  scoreLimit?: number
   event: {topic: string; points: number; top: [string, number] | null; bids?: [string,number][]; canBid: boolean; bidLimit: number | null; canAssign: boolean; nominee?: string | null} | null
   played?: number
   roundChanges?: Record<string,number> | null

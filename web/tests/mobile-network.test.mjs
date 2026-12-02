@@ -1,0 +1,315 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createConnection, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Transform } from 'node:stream'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { chromium, devices } from 'playwright-core'
+
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const pack = new URL('./fixtures/mobile-round.zip', import.meta.url)
+
+// One phone gets its own TCP path. Both HTTP and the already-open WebSocket
+// pass through it, including browser-generated WebSocket control frames.
+async function phoneNetwork(port) {
+  const sockets = new Set()
+  const network = { delay: 0, stalled: false, downlinkStalled: false }
+  function direction(downlink) {
+    return new Transform({
+      transform(chunk, _, done) {
+        if (network.stalled || (downlink && network.downlinkStalled)) return done()
+        if (network.delay) setTimeout(() => done(null, chunk), network.delay)
+        else done(null, chunk)
+      },
+    })
+  }
+  const proxy = createServer(client => {
+    const upstream = createConnection({ host: '127.0.0.1', port })
+    for (const [socket, peer] of [[client, upstream], [upstream, client]]) {
+      sockets.add(socket)
+      socket.on('error', () => socket.destroy())
+      socket.once('close', () => { sockets.delete(socket); peer.destroy() })
+      socket.pipe(direction(socket === upstream)).pipe(peer)
+    }
+  })
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  return Object.assign(network, {
+    origin: 'http://127.0.0.1:' + proxy.address().port,
+    close() { for (const socket of sockets) socket.destroy(); proxy.close() },
+  })
+}
+
+async function waitForHost(server) {
+  let output = ''
+  for await (const chunk of server.stdout.iterator({ destroyOnReturn: false })) {
+    output += chunk
+    const url = output.match(/http:\/\/127\.0\.0\.1:\d+\/#host=[a-f0-9]+/)
+    if (url) return new URL(url[0])
+  }
+  throw Error('Сервер завершился до публикации ссылки ведущего')
+}
+
+async function startServer(t) {
+  const data = await mkdtemp(join(tmpdir(), 'selfgame-mobile-'))
+  const cleanup = [() => rm(data, { recursive: true, force: true })]
+  t.after(async () => {
+    try {
+      while (cleanup.length) await cleanup.pop()()
+    } finally {
+      await Promise.allSettled(cleanup.reverse().map(close => close()))
+    }
+  })
+  const server = spawn('./target/debug/selfgame', {
+    cwd: root, env: { ...process.env, SELFGAME_BIND: '127.0.0.1:0', SELFGAME_DATA: data },
+    stdio: ['ignore', 'pipe', 'inherit'], signal: t.signal,
+  })
+  const exited = once(server, 'exit')
+  cleanup.push(async () => { server.kill(); await exited })
+  const url = await waitForHost(server)
+  return { url, cleanup }
+}
+
+test('Десять мобильных игроков синхронизируются при задержке и обрывах', { timeout: 150_000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const network = await phoneNetwork(Number(url.port))
+  cleanup.push(() => network.close())
+  const android = await chromium.launch()
+  cleanup.push(() => android.close())
+  const host = await android.newContext()
+  host.setDefaultTimeout(12000)
+  const page = await host.newPage()
+  await page.goto(url.href)
+  await page.getByRole('heading', { name: 'Игровой пак', exact: true }).waitFor()
+  const upload = await host.request.post(url.origin + '/api/v1/rooms', { data: await readFile(pack) })
+  assert.equal(upload.status(), 201)
+  const { roomId } = await upload.json()
+  const errors = []
+  const phones = await Promise.all(Array.from({ length: 10 }, async (_, i) => {
+    const context = await android.newContext(devices[i % 2 ? 'iPhone 13' : 'Pixel 7'])
+    context.setDefaultTimeout(12000)
+    const phone = await context.newPage()
+    phone.on('pageerror', error => errors.push(error.message))
+    const name = 'Игрок ' + (i + 1)
+    await phone.goto((i === 0 ? network.origin : url.origin) + '/join/' + roomId)
+    await phone.getByLabel('Ваше имя').fill(name)
+    await phone.getByRole('button', { name: 'Войти в лобби' }).click()
+    await phone.locator('.player-lobby-status .ready').waitFor()
+    assert.equal(await phone.locator('.player-identity strong').innerText(), name)
+    await phone.evaluate(() => {
+      const label = document.querySelector('.player-lobby-title small')
+      window.seenNames = {}
+      new MutationObserver(() => { window.seenNames[label.textContent] ??= Date.now() })
+        .observe(label, { childList: true, subtree: true, characterData: true })
+    })
+    return phone
+  }))
+  const state = async () => (await host.request.get(url.origin + '/api/v1/rooms/' + roomId + '/state?role=host')).json()
+  const roster = (await state()).players
+  assert.equal(roster.filter(p => p.connected).length, 10)
+  let seq = 0
+  async function change() {
+    const name = 'Ведущий ' + ++seq
+    const start = Date.now()
+    const reply = await host.request.post(url.origin + '/api/v1/host/name', { data: { name } })
+    assert.equal(reply.status(), 204)
+    return { label: 'Ведущий · ' + name, start }
+  }
+  async function times(group, change) {
+    return Promise.all(group.map(async phone => {
+      const time = await phone.waitForFunction(label => window.seenNames[label], change.label, { timeout: 5000 })
+      return (await time.jsonValue()) - change.start
+    }))
+  }
+  async function measure(label, delay) {
+    network.delay = delay
+    const latency = [], spread = [], proxyLatency = []
+    for (let i = 0; i < 20; i++) {
+      const values = await times(phones, await change())
+      proxyLatency.push(values[0])
+      latency.push(Math.max(...values))
+      spread.push(Math.max(...values) - Math.min(...values))
+    }
+    const p95 = values => values.sort((a, b) => a - b)[Math.ceil(values.length * .95) - 1]
+    t.diagnostic(label + ': p95 до последнего DOM ' + p95(latency) + ' мс, разброс ' + p95(spread) + ' мс')
+    if (delay) {
+      proxyLatency.sort((a, b) => a - b)
+      assert.ok(proxyLatency[9] >= delay - 5, 'Задержанный телефон должен получать обновления через прокси')
+    }
+    assert.ok(p95(latency) < 1000, 'Рассылка регулярно занимает более секунды')
+  }
+  await measure('Локальная сеть', 0)
+  await measure('Один телефон с задержкой 90 мс в каждом направлении', 90)
+  network.delay = 0
+  // Freeze the renderer while the rest of the room moves ahead twice.
+  const sleeping = phones.at(-1)
+  const lifecycle = await sleeping.context().newCDPSession(sleeping)
+  await lifecycle.send('Page.setWebLifecycleState', { state: 'frozen' })
+  try {
+    await times(phones.slice(0, -1), await change())
+    const current = await change()
+    await times(phones.slice(0, -1), current)
+    await lifecycle.send('Page.setWebLifecycleState', { state: 'active' })
+    await times([sleeping], current)
+    assert.equal(await sleeping.locator('.player-lobby-title small').textContent(), current.label)
+  } finally {
+    await lifecycle.detach()
+  }
+  const [phone, ...healthy] = phones
+  network.stalled = true
+  const latest = await change()
+  await times(healthy, latest)
+  await phone.locator('.connection-notice').first().waitFor({ timeout: 28_000 })
+  assert.equal(await phone.evaluate(label => window.seenNames[label], latest.label), undefined)
+  network.stalled = false
+  await times([phone], latest)
+  await phone.locator('.player-lobby-status .ready').waitFor()
+  // Only downstream traffic disappears. The server still receives app pings,
+  // so the phone must notice the silent socket using its own watchdog.
+  network.downlinkStalled = true
+  const stalledAt = Date.now()
+  const silent = await change()
+  await times(healthy, silent)
+  await phone.locator('.connection-notice').first().waitFor({ timeout: 16_000 })
+  t.diagnostic('Телефон обнаружил молчащий входящий канал за ' + (Date.now() - stalledAt) + ' мс')
+  network.downlinkStalled = false
+  await times([phone], silent)
+  const group = phones.slice(0, 4)
+  await Promise.all(group.map(p => p.context().setOffline(true)))
+  await Promise.all(group.map(p => p.locator('.connection-notice').first().waitFor({ timeout: 25_000 })))
+  const missed = await change()
+  await times(phones.slice(4), missed)
+  const resumed = Date.now()
+  await Promise.all(group.map(p => p.context().setOffline(false)))
+  await times(group, missed)
+  const resumeTime = Date.now() - resumed
+  t.diagnostic('После online последний снимок отображён за ' + resumeTime + ' мс')
+  assert.ok(resumeTime < 1500, 'Событие online должно обходить таймер обычного повтора')
+  assert.deepEqual((await state()).players.map(p => p.id), roster.map(p => p.id))
+  await page.getByRole('button', { name: 'Начать игру' }).click()
+  await Promise.all(phones.map(p => p.getByText('Ведущий проверяет пак', { exact: true }).waitFor()))
+  await page.getByRole('button', { name: 'Подтвердить и начать' }).click()
+  await Promise.all(phones.map(p => p.locator('.player-lobby-card').waitFor({ state: 'detached' })))
+  assert.equal((await state()).game.participants.length, 10)
+  await page.locator('.game-row button:enabled').first().click()
+  await page.getByRole('button', { name: 'Открыть приём сигналов' }).click()
+  await Promise.all(phones.map(p => p.locator('.player-signal-button:enabled').waitFor()))
+  network.delay = 90
+  // All browser contexts share this machine's wall clock. Schedule clicks
+  // ahead so the order of Playwright calls does not select the winner.
+  const at = Date.now() + 300
+  const presses = await Promise.all(phones.map(p => p.evaluate(at => new Promise(resolve => {
+    setTimeout(() => {
+      const button = document.querySelector('.player-signal-button')
+      const active = !!button && !button.disabled
+      if (active) button.click()
+      resolve(active)
+    }, Math.max(0, at - Date.now()))
+  }), at)))
+  assert.ok(presses.filter(Boolean).length >= 2, 'Несколько игроков должны успеть подать сигнал')
+  await Promise.all(phones.map(p => p.waitForFunction(() =>
+    document.querySelector('.player-signal-summary p')?.textContent.match(/^(Вы отвечаете|Отвечает )/))))
+  const { game } = await state()
+  assert.equal(game.phase, 'answer')
+  const speaker = roster.find(p => p.id === game.speaker)?.name
+  assert.ok(speaker)
+  for (const p of phones) {
+    const mine = await p.locator('.player-score strong').first().textContent()
+    const hint = await p.locator('.player-signal-summary p').textContent()
+    assert.ok(mine === speaker ? hint.startsWith('Вы отвечаете') : hint === 'Отвечает ' + speaker)
+  }
+  assert.deepEqual(errors, [])
+})
+
+for (const early of [true, false]) {
+  test('Возврат всех в лобби ' + (early ? 'после досрочного завершения' : 'после финала'), { timeout: 120_000 }, async t => {
+    const { url, cleanup } = await startServer(t)
+    const browser = await chromium.launch()
+    cleanup.push(() => browser.close())
+    const host = await browser.newPage()
+    host.setDefaultTimeout(12_000)
+    await host.goto(url.href)
+    const button = (page, name) => page.getByRole('button', { name })
+    await host.getByRole('heading', { name: 'Игровой пак' }).waitFor()
+    const upload = await host.request.post(url.origin + '/api/v1/rooms', { data: await readFile(pack) })
+    assert.equal(upload.status(), 201)
+    const { roomId } = await upload.json()
+    const displayTicket = await host.request.post(url.origin + '/api/v1/rooms/' + roomId + '/display', { data: {} })
+    const display = await browser.newPage()
+    await display.goto(new URL((await displayTicket.json()).path, url.origin).href)
+    const phones = await Promise.all(['Алиса', 'Борис'].map(async name => {
+      const phone = await browser.newPage(devices['Pixel 7'])
+      phone.setDefaultTimeout(10_000)
+      await phone.goto(url.origin + '/join/' + roomId)
+      await phone.getByLabel('Ваше имя').fill(name)
+      await button(phone, 'Войти в лобби').click()
+      await phone.getByText('Ожидаем старта игры').waitFor()
+      return phone
+    }))
+    const state = async () => (await host.request.get(url.origin + '/api/v1/rooms/' + roomId + '/state?role=host')).json()
+    const seats = (await state()).players.map(p => p.id)
+    assert.equal(seats.length, 2)
+    const start = button(host, 'Начать игру →')
+    await start.click()
+    await button(host, 'Подтвердить и начать').click()
+    await host.locator('.game-row button:enabled').first().waitFor()
+    const absent = phones[1]
+    if (early) {
+      await absent.context().setOffline(true)
+      await button(host, 'Завершить игру').click()
+      await button(host.getByRole('dialog'), 'Завершить игру').click()
+    } else {
+      for (let i = 0; i < 20; i++) {
+        await host.locator('.game-row button:enabled').first().click()
+        await button(host, 'Пропустить вопрос').click()
+        await button(host.getByRole('dialog'), 'Пропустить вопрос').click()
+        await button(host, 'К полю').click()
+      }
+      await button(host, 'Промежуточный итог').click()
+      await button(host, 'К финалу').click()
+      for (let i = 0; i < 2; i++) {
+        const view = await state()
+        const name = view.players.find(p => p.id === view.game.finalRound.turn).name
+        const phone = phones[name === 'Алиса' ? 0 : 1]
+        await phone.locator('.final-stage-card .topicCards button:enabled').first().click()
+        await host.getByText('Исключены', { exact: true }).waitFor({ state: i === 0 ? 'visible' : 'hidden' })
+      }
+      for (const phone of phones) {
+        await phone.getByLabel('Ваша ставка').fill('0')
+        await button(phone, 'Подтвердить ставку').click()
+      }
+      for (const phone of phones) {
+        await phone.getByLabel('Ваш ответ').fill('Ответ')
+        await button(phone, 'Отправить').click()
+      }
+      await button(host, 'Показать первый ответ').click()
+      await host.locator('button.accept-answer').click()
+      await button(host, 'Показать следующий ответ').click()
+      await host.locator('button.accept-answer').click()
+      await absent.context().setOffline(true)
+      await button(host, 'Подвести итоги').click()
+    }
+    for (const page of [host, display, phones[0]]) {
+      await page.locator('.results').getByText('Алиса', { exact: true }).waitFor({ timeout: 6000 })
+      await page.locator('.results').getByText('Борис', { exact: true }).waitFor()
+    }
+    await button(host, 'В лобби').click()
+    await start.waitFor()
+    await display.locator('.lobby-shell').waitFor({ timeout: 6000 })
+    await phones[0].getByText('Ожидаем старта игры').waitFor()
+    await absent.context().setOffline(false)
+    await absent.getByText('Ожидаем старта игры').waitFor()
+    const lobby = await state()
+    assert.equal(lobby.game.phase, 'lobby')
+    assert.deepEqual(lobby.players.map(p => p.id), seats)
+    assert.ok(lobby.players.every(p => p.connected))
+    // Only the host starts another game, reusing this room and the same seats.
+    await start.click()
+    await button(host, 'Подтвердить и начать').click()
+    for (const page of [...phones, display]) await page.getByRole('heading', { name: 'Раунд 1', exact: true }).waitFor()
+  })
+}

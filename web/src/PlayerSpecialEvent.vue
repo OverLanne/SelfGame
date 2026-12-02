@@ -15,7 +15,8 @@ const emit = defineEmits<{ command: [type: string, payload: object] }>()
 const cat = computed(() => props.game.phase === 'cat')
 const candidate = ref('')
 const selected = computed(() => props.event.nominee || candidate.value)
-const candidates = computed(() => props.snapshot.players.filter(player => player.id !== props.game.chooser))
+const candidates = computed(() => props.snapshot.players.filter(player =>
+  player.id !== props.game.chooser && (props.game.participants?.includes(player.id) ?? true)))
 const playerLabel = (id?: string | null) => id === props.snapshot.playerId ? 'Вы'
   : props.snapshot.players.find(player => player.id === id)?.name || '—'
 const canNominate = computed(() => props.event.canAssign && !props.event.nominee)

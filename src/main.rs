@@ -4,19 +4,35 @@ mod diagnostics;
 mod drafts;
 mod final_round;
 mod game;
+mod live_store;
 mod lobby;
 mod pack;
 
 use axum::{
-    Router, middleware,
+    Router,
+    extract::{MatchedPath, Request},
+    http::{Method, StatusCode, header},
+    middleware,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
+    serve::ListenerExt,
 };
 use serde_json::json;
-use std::{net::SocketAddr, path::PathBuf};
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use tower_http::services::{ServeDir, ServeFile};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+type ServerError = Box<dyn std::error::Error + Send + Sync>;
+
+fn main() -> Result<(), ServerError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    result
+}
+
+async fn run() -> Result<(), ServerError> {
     let addr: SocketAddr = std::env::var("SELFGAME_BIND")
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse()?;
@@ -26,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     log.event("server.starting", json!({"bind":addr}));
     let result = serve(addr, data, log.clone()).await;
     log.event("server.stopped", json!({"success":result.is_ok()}));
-    log.flush().await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), log.flush()).await;
     result
 }
 
@@ -34,10 +50,10 @@ async fn serve(
     addr: SocketAddr,
     data: PathBuf,
     log: diagnostics::Logger,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), ServerError> {
     let database = data.join("selfgame.sqlite3");
     let photos = data.join("photos");
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
+    let (storage, saved) = tokio::task::spawn_blocking(move || -> Result<_, ServerError> {
         std::fs::create_dir_all(&data).map_err(|err| err.to_string())?;
         std::fs::create_dir_all(data.join("photos")).map_err(|err| err.to_string())?;
         let mut db = rusqlite::Connection::open(data.join("selfgame.sqlite3"))
@@ -60,12 +76,17 @@ async fn serve(
             tx.execute_batch(include_str!("../migrations/003.sql"))
                 .map_err(|err| err.to_string())?;
         }
-        tx.commit().map_err(|err| err.to_string())
+        if version < 4 {
+            tx.execute_batch(include_str!("../migrations/004.sql"))?;
+        }
+        tx.commit()?;
+        live_store::LiveStore::open(&data)
     })
     .await??;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let port = listener.local_addr()?.port();
-    let (state, secret) = lobby::Lobby::new(photos.clone(), log.clone());
+    let restored = saved.is_some();
+    let (state, secret) = lobby::Lobby::new(photos.clone(), log.clone(), storage, saved)?;
     log.event(
         "server.listening",
         json!({"address":listener.local_addr()?}),
@@ -80,6 +101,9 @@ async fn serve(
         SocketAddr::new(browser_ip.parse()?, port)
     );
     println!("Укажите LAN-адрес компьютера в ссылке приглашения для телефона.");
+    if restored {
+        println!("Комната восстановлена. Ведущий продолжает активную партию вручную.");
+    }
     tokio::spawn(state.clone().run_clock());
     let app = Router::new()
         .route("/api/v1/host/session", post(lobby::host_session))
@@ -119,18 +143,75 @@ async fn serve(
         .route("/api/v1/rooms/{room}/live", get(lobby::live))
         .fallback_service(ServeDir::new("web/dist").fallback(ServeFile::new("web/dist/index.html")))
         .with_state(state.clone())
-        .merge(drafts::routes(state, database, photos))
+        .merge(drafts::routes(state.clone(), database, photos))
+        .layer(middleware::from_fn(api_deadline))
         .layer(middleware::from_fn_with_state(
             log.clone(),
             diagnostics::request,
         ));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let signal = shutdown_signal().await;
-            log.event("server.shutdown_requested", json!({"signal":signal}));
+    let (shutdown, stopping) = tokio::sync::oneshot::channel();
+    let listener = listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            eprintln!("Не удалось включить TCP_NODELAY: {error}");
+        }
+    });
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = stopping.await;
         })
-        .await?;
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result?,
+        signal = shutdown_signal() => {
+            log.event("server.shutdown_requested", json!({"signal":signal}));
+            state.begin_shutdown();
+            let _ = shutdown.send(());
+            let drain = async {
+                let (result, ()) = tokio::join!(server, state.wait_for_sockets());
+                result?;
+                if state.checkpoint_on_shutdown().await.is_err() {
+                    log.event("server.shutdown_checkpoint_failed", json!({}));
+                }
+                Ok::<(), std::io::Error>(())
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(7), drain).await {
+                Ok(result) => result?,
+                Err(_) => log.event("server.shutdown_timeout", json!({"timeoutMs":7000})),
+            }
+        }
+    }
     Ok(())
+}
+
+async fn api_deadline(request: Request, next: middleware::Next) -> Response {
+    if !request.uri().path().starts_with("/api/v1/") {
+        return next.run(request).await;
+    }
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str);
+    let limit = match (request.method(), route) {
+        (
+            &Method::POST,
+            Some("/api/v1/rooms" | "/api/v1/drafts/import" | "/api/v1/drafts/{id}/assets"),
+        ) => 18 * 60,
+        (&Method::POST, Some("/api/v1/rooms/{room}/check" | "/api/v1/drafts/{id}/exports")) => 135,
+        _ => 8,
+    };
+    let mut response =
+        match tokio::time::timeout(Duration::from_secs(limit), next.run(request)).await {
+            Ok(response) => response,
+            Err(_) => {
+                lobby::ApiError::new(StatusCode::GATEWAY_TIMEOUT, "REQUEST_TIMEOUT").into_response()
+            }
+        };
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(header::HeaderValue::from_static("private, no-store"));
+    response
 }
 
 async fn shutdown_signal() -> &'static str {

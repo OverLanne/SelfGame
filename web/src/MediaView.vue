@@ -31,6 +31,15 @@ const bars = ref(idleBars)
 let context: AudioContext | undefined
 let analyser: AnalyserNode | undefined
 let frame = 0
+let waitTimer: number | undefined
+
+function stopWaiting() {
+  window.clearTimeout(waitTimer)
+  waitTimer = undefined
+}
+function startWaiting() {
+  if (waitTimer === undefined && !failed.value) waitTimer = window.setTimeout(fail, 15000)
+}
 
 function releaseWaveform() {
   window.cancelAnimationFrame(frame)
@@ -51,7 +60,7 @@ function visualize() {
   window.cancelAnimationFrame(frame)
   frame = window.requestAnimationFrame(animate)
 }
-async function toggleAudio() {
+function toggleAudio() {
   const element = player.value
   if (!element || props.paused) return
   if (!element.paused) { element.pause(); return }
@@ -62,12 +71,15 @@ async function toggleAudio() {
       analyser.fftSize = 256
       context.createMediaElementSource(element).connect(analyser).connect(context.destination)
     }
-    if (context?.state === 'suspended') await context.resume()
-    await element.play()
-    visualize()
-  } catch { fail() }
+    if (context?.state === 'suspended') void context.resume().catch(() => {})
+  } catch {
+    releaseWaveform()
+  }
+  void play(element)
 }
 function fail() {
+  stopWaiting()
+  player.value?.pause()
   failed.value = true
   errorDialog.value = !!props.showErrorDialog
 }
@@ -77,7 +89,10 @@ function retry() {
   errorDialog.value = false
   completed.value = false
   videoStarted.value = false
+  isPlaying.value = false
+  position.value = duration.value = 0
   retryKey.value++
+  startWaiting()
 }
 function seek(event: Event) {
   if (player.value) player.value.currentTime = Number((event.target as HTMLInputElement).value)
@@ -85,7 +100,10 @@ function seek(event: Event) {
 function formatTime(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 }
-onBeforeUnmount(releaseWaveform)
+onBeforeUnmount(() => {
+  releaseWaveform()
+  stopWaiting()
+})
 
 const completed = ref(false)
 watch(() => props.paused, paused => {
@@ -93,21 +111,29 @@ watch(() => props.paused, paused => {
 })
 const isImage = computed(() => !props.mime || props.mime.startsWith('image/'))
 const tag = computed(() => props.mime?.startsWith('audio/') ? 'audio' : 'video')
-watch(() => props.src, () => { releaseWaveform(); failed.value = false; errorDialog.value = false; completed.value = false; videoStarted.value = false; position.value = 0; duration.value = 0 })
+watch([() => props.src, tag, isImage], () => {
+  releaseWaveform()
+  stopWaiting()
+  failed.value = errorDialog.value = completed.value = videoStarted.value = isPlaying.value = false
+  position.value = duration.value = 0
+  startWaiting()
+}, { immediate: true })
 
 function ready() {
   const element = player.value
   if (!element) return
+  stopWaiting()
   if (Number.isFinite(element.duration)) {
     duration.value = element.duration
     emit('duration', element.duration)
     if (props.position > 0) element.currentTime = Math.min(props.position, element.duration)
   }
-  if (props.autoplay && !props.paused) void element.play().catch(() => {})
+  if (props.autoplay && !props.paused) void play(element, true)
 }
 
 function finish() {
   if (completed.value) return
+  stopWaiting()
   completed.value = true
   emit('ended')
 }
@@ -119,9 +145,28 @@ function playbackStarted() {
   isPlaying.value = true
   videoStarted.value = tag.value === 'video'
 }
-async function playVideo() {
-  try { await player.value?.play() }
-  catch { fail() }
+async function play(element = player.value, autoplay = false) {
+  if (!element || props.paused) return
+  startWaiting()
+  try {
+    await element.play()
+  } catch (error) {
+    if (player.value !== element || props.paused) return
+    stopWaiting()
+    if (!(error instanceof DOMException &&
+        (error.name === 'AbortError' || (autoplay && error.name === 'NotAllowedError')))) fail()
+  }
+}
+function playing() {
+  stopWaiting()
+  visualize()
+}
+function playbackPaused() {
+  isPlaying.value = false
+  if (player.value?.readyState) stopWaiting()
+}
+function waitingForPlayback() {
+  if (player.value && !player.value.paused && !props.paused) startWaiting()
 }
 
 function limitSeek() {
@@ -145,10 +190,10 @@ function progress() {
 
 <template>
   <div class="media-view" :class="{ 'audio-view': !isImage && tag === 'audio', 'is-playing': isPlaying }">
-    <img v-if="isImage" :key="src+retryKey" :src="src" :alt="label" class="game-photo" @error="fail">
+    <img v-if="isImage" :key="src+retryKey" :src="src" :alt="label" class="game-photo" @load="stopWaiting" @error="fail">
     <template v-else-if="tag === 'audio'">
       <audio :key="src+retryKey" ref="player" :src="src" preload="metadata" @loadedmetadata="ready"
-        @play="playbackStarted" @seeking="limitSeek" @pause="isPlaying = false" @timeupdate="progress" @ended="finish" @error="fail" />
+        @play="playbackStarted" @playing="playing" @waiting="waitingForPlayback" @seeking="limitSeek" @pause="playbackPaused" @timeupdate="progress" @ended="finish" @error="fail" />
       <div class="audio-wave" aria-hidden="true"><i v-for="(bar,index) in bars" :key="index" :style="{ height: bar + '%' }" :class="{ elapsed: position / (playableDuration || 1) >= index / bars.length }"/></div>
       <div class="audio-controls"><button type="button" :disabled="paused" :aria-label="isPlaying ? 'Пауза' : 'Воспроизвести'" @click="toggleAudio">{{ isPlaying ? 'Ⅱ' : '▶' }}</button>
         <small>{{ formatTime(Math.min(position, playableDuration)) }} / {{ formatTime(playableDuration) }}</small><input type="range" min="0" :max="playableDuration" :value="position" step=".1" :disabled="paused" aria-label="Позиция записи" @input="seek"></div>
@@ -156,8 +201,8 @@ function progress() {
     <div v-else class="video-playback">
       <video :key="src+retryKey" ref="player" :src="src" :aria-label="label" :controls="!paused && (!playerPlayback || videoStarted)" playsinline preload="metadata"
         :controlslist="playerPlayback ? 'nodownload' : undefined"
-        @loadedmetadata="ready" @play="playbackStarted" @pause="isPlaying = false" @seeking="limitSeek" @timeupdate="progress" @ended="finish" @error="fail" />
-      <button v-if="playerPlayback && !paused && !videoStarted && !failed" type="button" class="player-video-start" aria-label="Воспроизвести видео" @click="playVideo"><UiIcon name="play"/></button>
+        @loadedmetadata="ready" @play="playbackStarted" @playing="playing" @waiting="waitingForPlayback" @pause="playbackPaused" @seeking="limitSeek" @timeupdate="progress" @ended="finish" @error="fail" />
+      <button v-if="playerPlayback && !paused && !videoStarted && !failed" type="button" class="player-video-start" aria-label="Воспроизвести видео" @click="play()"><UiIcon name="play"/></button>
     </div>
     <p v-if="failed" role="alert" class="error">Не удалось открыть вложение. <button type="button" @click="retry">Повторить</button></p>
     <UiDialog v-if="errorDialog" title="Ошибка воспроизведения" class="host-summary-dialog media-error-dialog" @close="errorDialog = false">

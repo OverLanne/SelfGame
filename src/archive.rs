@@ -17,12 +17,50 @@ use std::{
     path::Path,
 };
 use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
-use tokio_util::io::ReaderStream;
+use tokio_util::{io::ReaderStream, sync::CancellationToken};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const MANIFEST_LIMIT: usize = 16 * 1024 * 1024;
 const UNPACKED_LIMIT: usize = 2 * 1024 * 1024 * 1024;
 const UPLOAD_LIMIT: usize = UNPACKED_LIMIT + 4 * 1024 * 1024;
+const UPLOAD_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+const UPLOAD_TOTAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const PREPARE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+const DOWNLOAD_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+const DOWNLOAD_TOTAL: std::time::Duration = std::time::Duration::from_secs(17 * 60);
+
+fn upload_timeout() -> ApiError {
+    ApiError::new(StatusCode::REQUEST_TIMEOUT, "UPLOAD_TIMEOUT")
+}
+
+fn preparation_timeout() -> ApiError {
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "PREPARATION_TIMEOUT")
+}
+
+pub async fn prepare<T: Send + 'static>(
+    operation: impl FnOnce(&dyn Fn() -> Result<(), ApiError>) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let cancelled = CancellationToken::new();
+    let _guard = cancelled.clone().drop_guard();
+    let deadline = std::time::Instant::now() + PREPARE_LIMIT;
+    let worker = tokio::task::spawn_blocking(move || {
+        let check = || {
+            if cancelled.is_cancelled() || std::time::Instant::now() >= deadline {
+                Err(preparation_timeout())
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let result = operation(&check)?;
+        check()?;
+        Ok(result)
+    });
+    tokio::time::timeout_at(deadline.into(), worker)
+        .await
+        .map_err(|_| preparation_timeout())?
+        .map_err(|_| storage())?
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -51,6 +89,12 @@ pub async fn receive(body: Body, folder: &Path) -> Result<File, ApiError> {
 }
 
 pub async fn receive_limited(body: Body, folder: &Path, limit: usize) -> Result<File, ApiError> {
+    tokio::time::timeout(UPLOAD_TOTAL, receive_stream(body, folder, limit))
+        .await
+        .map_err(|_| upload_timeout())?
+}
+
+async fn receive_stream(body: Body, folder: &Path, limit: usize) -> Result<File, ApiError> {
     let folder = folder.to_owned();
     let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(folder))
         .await
@@ -59,7 +103,10 @@ pub async fn receive_limited(body: Body, folder: &Path, limit: usize) -> Result<
     let mut file = BufWriter::with_capacity(256 * 1024, tokio::fs::File::from_std(file));
     let mut stream = body.into_data_stream();
     let mut size = 0usize;
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = tokio::time::timeout(UPLOAD_IDLE, stream.next())
+        .await
+        .map_err(|_| upload_timeout())?
+    {
         let chunk = chunk.map_err(|_| invalid())?;
         size = size
             .checked_add(chunk.len())
@@ -72,27 +119,91 @@ pub async fn receive_limited(body: Body, folder: &Path, limit: usize) -> Result<
     Ok(file.into_inner().into_std().await)
 }
 
-pub async fn response(file: File) -> Result<Response, ApiError> {
-    let size = file.metadata().map_err(|_| storage())?.len();
+pub async fn response(
+    file: File,
+    size: u64,
+    filename: &str,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<Response, ApiError> {
     let mut file = tokio::fs::File::from_std(file);
     file.rewind().await.map_err(|_| storage())?;
-    let body = Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024));
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/zip".to_owned()),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=pack.zip".to_owned(),
-            ),
-            (header::CONTENT_LENGTH, size.to_string()),
-            (header::CACHE_CONTROL, "private, no-store".to_owned()),
-        ],
-        body,
-    )
-        .into_response())
+    let body = stream_download(file, permit, DOWNLOAD_IDLE, DOWNLOAD_TOTAL);
+    Ok((download_headers(size, filename), body).into_response())
 }
 
-pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
+fn stream_download(
+    file: tokio::fs::File,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    idle: std::time::Duration,
+    total: std::time::Duration,
+) -> Body {
+    let (sender, receiver) = tokio::sync::mpsc::channel(2);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let mut reader = ReaderStream::with_capacity(file, 64 * 1024);
+        let deadline = tokio::time::Instant::now() + total;
+        loop {
+            let read_until = deadline.min(tokio::time::Instant::now() + idle);
+            let chunk = tokio::select! {
+                _ = sender.closed() => break,
+                result = tokio::time::timeout_at(read_until, reader.next()) => match result {
+                    Ok(Some(chunk)) => chunk,
+                    _ => break,
+                }
+            };
+            let write_until = deadline.min(tokio::time::Instant::now() + idle);
+            if !matches!(
+                tokio::time::timeout_at(write_until, sender.send(chunk)).await,
+                Ok(Ok(()))
+            ) {
+                break;
+            }
+        }
+    });
+    Body::from_stream(futures_util::stream::unfold(
+        receiver,
+        |mut receiver| async move { receiver.recv().await.map(|chunk| (chunk, receiver)) },
+    ))
+}
+
+pub fn download_headers(size: u64, filename: &str) -> [(header::HeaderName, String); 4] {
+    let name = filename
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\'))
+        .take(200)
+        .collect::<String>();
+    let encoded = name
+        .as_bytes()
+        .iter()
+        .map(|&byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_') {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect::<String>();
+    [
+        (header::CONTENT_TYPE, "application/zip".to_owned()),
+        (
+            header::CONTENT_DISPOSITION,
+            if encoded.is_empty() {
+                "attachment; filename=pack.zip".into()
+            } else {
+                format!("attachment; filename=pack.zip; filename*=UTF-8''{encoded}")
+            },
+        ),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (header::CACHE_CONTROL, "private, no-store".to_owned()),
+    ]
+}
+
+pub fn encode(
+    pack: Draft,
+    folder: &Path,
+    check: &dyn Fn() -> Result<(), ApiError>,
+) -> Result<File, ApiError> {
     let mut ids: Vec<_> = pack.photo_ids().into_iter().collect();
     ids.sort_unstable();
     let mut photos = Vec::new();
@@ -109,6 +220,7 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
             assets::open(folder, id)?,
             &mut writer,
             UNPACKED_LIMIT - bytes,
+            check,
         )?;
         if photo.id != id {
             return Err(invalid());
@@ -116,6 +228,7 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
         bytes += photo.bytes;
         photos.push(photo);
     }
+    check()?;
     let body = serde_json::to_vec(&Manifest {
         format_version: 1,
         draft: !pack.ready(),
@@ -138,14 +251,11 @@ pub fn encode(pack: Draft, folder: &Path) -> Result<File, ApiError> {
 
 type ImportTopic<'a> = (&'a str, usize, usize);
 
-pub fn decode(file: File, folder: &Path, play: bool) -> Result<Draft, ApiError> {
-    decode_with_progress(file, folder, play, |_, _| Ok(()))
-}
-
 pub fn decode_with_progress(
     file: File,
     folder: &Path,
     play: bool,
+    check: &dyn Fn() -> Result<(), ApiError>,
     mut notify: impl FnMut(u8, Option<ImportTopic<'_>>) -> Result<(), ApiError>,
 ) -> Result<Draft, ApiError> {
     let mut archive = ZipArchive::new(file).map_err(|_| invalid())?;
@@ -182,15 +292,17 @@ pub fn decode_with_progress(
         if !file.is_file() || file.size() > limit as u64 {
             return Err(too_large());
         }
-        let existing = assets::inspect(folder, &media.id).is_ok_and(|current| current == *media);
+        let existing =
+            assets::inspect(folder, &media.id, check).is_ok_and(|current| current == *media);
+        check()?;
         let mut staging = if existing {
             None
         } else {
             Some(tempfile::NamedTempFile::new_in(folder).map_err(|_| storage())?)
         };
         let actual = match &mut staging {
-            Some(file_out) => assets::copy_and_hash(file, file_out.as_file_mut(), limit)?,
-            None => assets::copy_and_hash(file, std::io::sink(), limit)?,
+            Some(file_out) => assets::copy_and_hash(file, file_out.as_file_mut(), limit, check)?,
+            None => assets::copy_and_hash(file, std::io::sink(), limit, check)?,
         };
         if actual != *media {
             return Err(invalid());
@@ -240,7 +352,7 @@ pub fn decode_with_progress(
         return Err(invalid());
     }
     for (staging, media) in staged {
-        assets::install(staging, media, folder)?;
+        assets::install(staging, media, folder, check)?;
     }
     Ok(pack)
 }
@@ -329,6 +441,39 @@ mod tests {
     use crate::pack::{Difficulty, Question, Topic};
     use uuid::Uuid;
 
+    #[tokio::test]
+    async fn stalled_download_releases_its_slot_without_polling_the_body() {
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(1024 * 1024).unwrap();
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let _body = stream_download(
+            tokio::fs::File::from_std(file),
+            permit,
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_secs(2),
+        );
+        assert!(slots.try_acquire().is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), slots.acquire())
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_upload_releases_the_stream() {
+        let folder = tempfile::tempdir().unwrap();
+        let never = futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            receive(Body::from_stream(never), folder.path()),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn zip_stores_shared_media_once_and_restores_playback_metadata() {
         let folder = tempfile::tempdir().unwrap();
@@ -337,9 +482,15 @@ mod tests {
         let mut audio = header.to_vec();
         audio.resize(header.len() + 8000, 128);
         let mut staging = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
-        let asset =
-            assets::copy_and_hash(&audio[..], staging.as_file_mut(), assets::MEDIA_LIMIT).unwrap();
-        assets::install(staging, &asset, folder.path()).unwrap();
+        let check = || Ok(());
+        let asset = assets::copy_and_hash(
+            &audio[..],
+            staging.as_file_mut(),
+            assets::MEDIA_LIMIT,
+            &check,
+        )
+        .unwrap();
+        assets::install(staging, &asset, folder.path(), &check).unwrap();
 
         let mut draft = Draft::new("Медиа".into());
         draft.topics.push(Topic {
@@ -361,7 +512,7 @@ mod tests {
                 cutoff_ms: Some(800),
             }],
         });
-        let mut file = encode(draft, folder.path()).unwrap();
+        let mut file = encode(draft, folder.path(), &check).unwrap();
         {
             let mut archive = ZipArchive::new(&mut file).unwrap();
             assert_eq!(archive.len(), 2);
@@ -369,13 +520,16 @@ mod tests {
             assert_eq!(attachment.compression(), CompressionMethod::Stored);
         }
         let imported = tempfile::tempdir().unwrap();
-        let result = decode(file, imported.path(), false).unwrap();
+        let result =
+            decode_with_progress(file, imported.path(), false, &check, |_, _| Ok(())).unwrap();
         let card = &result.topics[0].questions[0];
         assert_eq!(card.cutoff_ms, Some(800));
         assert_eq!(card.prompt_photo, card.answer_photo);
         assert_eq!(card.prompt_mime.as_deref(), Some("audio/wav"));
         assert_eq!(
-            assets::inspect(imported.path(), &asset.id).unwrap().bytes,
+            assets::inspect(imported.path(), &asset.id, &check)
+                .unwrap()
+                .bytes,
             audio.len()
         );
     }

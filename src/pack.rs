@@ -75,7 +75,7 @@ pub struct Question {
     pub cutoff_ms: Option<u64>,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Progress {
     pub ready: usize,
     pub required: usize,

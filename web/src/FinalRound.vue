@@ -3,9 +3,11 @@ import { computed, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
 import MediaResize from './MediaResize.vue'
 import UiIcon from './UiIcon.vue'
+import UiDialog from './UiDialog.vue'
 import { mediaPath, type FinalView, type Snapshot } from './api'
+import { clockLabel } from './gameLabels'
 
-const props = defineProps<{ final: FinalView; snapshot: Snapshot; connected: boolean }>()
+const props = defineProps<{ final: FinalView; snapshot: Snapshot; connected: boolean; remaining: number | null }>()
 const emit = defineEmits<{command: [type: string, payload?: object]}>()
 const bet = ref<number>(0)
 const answer = ref('')
@@ -17,9 +19,29 @@ function resizable(mime?: string | null) {
 const me = computed(() => props.snapshot.playerId ?? '')
 const host = computed(() => props.snapshot.role === 'host')
 const playerView = computed(() => props.snapshot.role === 'player')
-const points = computed(() => Math.max(0, props.snapshot.game?.scores[me.value] ?? 0))
+const points = computed(() => {
+  const score = props.snapshot.game?.scores[me.value] ?? 0
+  return Math.min(Math.max(0, score), (props.snapshot.game?.scoreLimit ?? Number.MAX_SAFE_INTEGER) - Math.abs(score))
+})
 const participates = computed(() => props.final.participants.includes(me.value))
 const ready = computed(() => props.final.stage === 'bets' ? props.final.betReady : props.final.answerReady)
+const canSkipOnline = computed(() => props.remaining === 0)
+const skippable = computed(() => {
+  const { stage, turn, participants } = props.final
+  const pending = stage === 'themes' ? (turn ? [turn] : [])
+    : stage === 'reveal' ? [] : participants.filter(id => !ready.value.includes(id))
+  return canSkipOnline.value ? pending
+    : pending.filter(id => !props.snapshot.players.some(player => player.id === id && player.connected))
+})
+const skipping = ref<string[]>([])
+const skipConsequence = computed(() => props.final.stage === 'themes' ? 'Сервер исключит одну из оставшихся тем.'
+  : props.final.stage === 'bets' ? 'Всем указанным игрокам будет поставлена ставка 0.'
+    : 'Указанные игроки пропустят ответ. При разборе пропуск считается неверным ответом.')
+function skipPending() {
+  if (!props.connected || !skipping.value.every(id => skippable.value.includes(id))) return
+  emit('command', 'final.skipPending', { players: skipping.value })
+  skipping.value = []
+}
 const verdict = computed(() => {
   const revealed = props.final.revealed
   if (!revealed || revealed.delta === null) return null
@@ -28,6 +50,7 @@ const verdict = computed(() => {
 })
 const name = (id: string) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 watch(() => props.final.stage, () => { showList.value = false })
+watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
 </script>
 
 <template>
@@ -50,7 +73,7 @@ watch(() => props.final.stage, () => { showList.value = false })
       <section class="final-stage-card">
         <small>{{ final.stage === 'bets' ? 'Тема финала' : 'Сложный вопрос' }}</small>
         <h3>{{ final.stage === 'bets' ? final.themes[0] : final.prompt }}</h3>
-        <p>{{ final.stage === 'bets' ? 'Каждый ставит от 0 до своего счёта.' : 'Ответы принимаются индивидуально.' }}</p>
+        <p>{{ final.stage === 'bets' ? 'Ставка не превышает счёт игрока. При нулевом или отрицательном счёте ставка равна 0.' : 'Ответы принимаются индивидуально.' }}</p>
         <div v-if="final.promptPhoto"
           :class="{ 'host-media': host, reduced: mediaReduced }">
           <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" :cutoff-ms="playerView ? final.cutoffMs : null" :player-playback="playerView" />
@@ -75,6 +98,22 @@ watch(() => props.final.stage, () => { showList.value = false })
         </div>
       </section>
     </template>
+    <div v-if="host && final.stage !== 'reveal'" class="host-actions final-pending-actions">
+      <small v-if="remaining !== null && remaining > 0" :title="'После истечения времени можно закрыть текущий этап'">
+        До закрытия ожидания · {{ clockLabel(remaining) }}
+      </small>
+      <button v-if="skippable.length" type="button" :disabled="!connected" @click="skipping = skippable">
+        {{ canSkipOnline ? 'Продолжить без оставшихся действий' : 'Продолжить без отключившихся' }}
+      </button>
+    </div>
+    <UiDialog v-if="skipping.length" title="Продолжить финал?" @close="skipping = []">
+      <p>{{ skipping.map(name).join(', ') }}</p>
+      <p>{{ skipConsequence }}</p>
+      <template #actions>
+        <button type="button" @click="skipping = []">Отмена</button>
+        <button type="button" class="primary" :disabled="!connected || !skipping.every(id => skippable.includes(id))" @click="skipPending">Продолжить</button>
+      </template>
+    </UiDialog>
     <form v-if="playerView && participates && final.stage === 'bets' && !final.betReady.includes(me)" class="edit final-bet-form" @submit.prevent="emit('command','final.bet',{amount:bet})">
       <label>Ваша ставка<input v-model.number="bet" type="number" inputmode="numeric" min="0" :max="points" required></label>
       <button class="primary" :disabled="!connected">Подтвердить ставку</button>

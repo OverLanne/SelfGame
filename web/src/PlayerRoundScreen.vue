@@ -10,8 +10,10 @@ import UiIcon from './UiIcon.vue'
 const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; remaining: number | null; error: string }>()
 const emit = defineEmits<{ command: [type: string, payload?: object] }>()
 const own = computed(() => props.snapshot.players.find(player => player.id === props.snapshot.playerId))
-const others = computed(() => props.snapshot.players.filter(player => player.id !== props.snapshot.playerId))
-const roster = computed(() => own.value ? [own.value, ...others.value] : others.value)
+const participants = computed(() => props.snapshot.players.filter(player => props.game.participants?.includes(player.id) ?? true))
+const observes = computed(() => !participants.value.some(player => player.id === props.snapshot.playerId))
+const others = computed(() => participants.value.filter(player => player.id !== props.snapshot.playerId))
+const roster = computed(() => own.value && !observes.value ? [own.value, ...others.value] : others.value)
 const name = (id: string | null) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 const reading = computed(() => props.game.phase === 'reading')
 const receiving = computed(() => props.game.phase === 'buzz')
@@ -27,6 +29,7 @@ const duration = ref(0)
 const position = ref(0)
 const sent = ref(false)
 watch(() => props.game.phaseId, () => { sent.value = false })
+watch(() => props.connected, connected => { if (!connected) sent.value = false })
 watch(() => props.game.question?.promptPhoto, () => { duration.value = 0; position.value = 0 })
 const mediaTotal = computed(() => Math.min(duration.value * 1000 || Infinity, props.game.question?.cutoffMs || Infinity))
 const timer = computed(() => playback.value ? Number.isFinite(mediaTotal.value) ? Math.max(0, mediaTotal.value - position.value * 1000) : null : judge.value ? null : props.remaining)
@@ -39,6 +42,7 @@ const buttonLabel = computed(() => judge.value || answering.value && !myAnswer.v
 const buttonIcon = computed(() => reading.value ? 'lock' : receiving.value ? 'signal' : myAnswer.value && !judge.value ? 'mic' : 'clock')
 const hint = computed(() => {
   if (!props.connected) return 'Восстанавливаем соединение…'
+  if (observes.value) return 'Наблюдаете за партией'
   if (playback.value) return audio.value ? 'Слушайте запись у ведущего или на своём устройстве' : 'Смотрите видео у ведущего или на своём устройстве'
   if (reading.value) return 'Ведущий читает вопрос'
   if (receiving.value) return sent.value ? 'Сигнал отправлен' : active.value ? 'Можно отвечать' : 'Сигнал для вас недоступен'

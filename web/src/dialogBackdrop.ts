@@ -12,7 +12,10 @@ export function trackBackdropPress(event: PointerEvent) {
   else backdropPresses.delete(dialog)
 }
 
-export function closeOnBackdrop(event: MouseEvent) {
+export function closeOnBackdrop(event: MouseEvent, dismiss?: () => void) {
   const dialog = event.currentTarget as HTMLDialogElement
-  if (backdropPresses.delete(dialog) && onBackdrop(event, dialog)) dialog.close()
+  if (backdropPresses.delete(dialog) && onBackdrop(event, dialog)) {
+    if (dismiss) dismiss()
+    else dialog.close()
+  }
 }

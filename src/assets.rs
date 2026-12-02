@@ -68,7 +68,9 @@ pub fn copy_and_hash(
     mut input: impl Read,
     mut output: impl Write,
     max_bytes: usize,
+    check: &dyn Fn() -> Result<(), ApiError>,
 ) -> Result<Media, ApiError> {
+    check()?;
     let mut prefix = Vec::with_capacity(12);
     input
         .by_ref()
@@ -87,6 +89,7 @@ pub fn copy_and_hash(
     let mut bytes = prefix.len();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        check()?;
         let n = input.read(&mut buffer).map_err(|_| unsupported())?;
         if n == 0 {
             break;
@@ -128,8 +131,12 @@ pub fn open(folder: &Path, id: &str) -> Result<File, ApiError> {
     File::open(folder.join(id)).map_err(|_| missing())
 }
 
-pub fn inspect(folder: &Path, id: &str) -> Result<Media, ApiError> {
-    copy_and_hash(open(folder, id)?, std::io::sink(), MEDIA_LIMIT)
+pub fn inspect(
+    folder: &Path,
+    id: &str,
+    check: &dyn Fn() -> Result<(), ApiError>,
+) -> Result<Media, ApiError> {
+    copy_and_hash(open(folder, id)?, std::io::sink(), MEDIA_LIMIT, check)
 }
 
 pub fn media_type(folder: &Path, id: &str) -> Result<&'static str, ApiError> {
@@ -145,11 +152,13 @@ pub fn install(
     incoming: tempfile::NamedTempFile,
     media: &Media,
     folder: &Path,
+    check: &dyn Fn() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     let target = folder.join(&media.id);
-    if inspect(folder, &media.id).is_ok_and(|existing| existing == *media) {
+    if inspect(folder, &media.id, check).is_ok_and(|existing| existing == *media) {
         return Ok(());
     }
+    check()?;
     incoming.persist(target).map_err(|_| storage())?;
     Ok(())
 }

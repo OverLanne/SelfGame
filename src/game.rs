@@ -8,18 +8,30 @@ use std::{
 };
 use uuid::Uuid;
 
+const FINAL_WAIT_MS: u64 = 120_000;
+const SCORE_LIMIT: i64 = (1 << 52) - 1;
+
+fn bounded_score_delta(score: i64, delta: i64) -> i64 {
+    score.saturating_add(delta).clamp(-SCORE_LIMIT, SCORE_LIMIT) - score
+}
+
+#[derive(Deserialize, Serialize)]
 struct Cell {
+    #[serde(with = "crate::live_store::question_id")]
     question: Question,
     used: bool,
     event: Option<Event>,
 }
+#[derive(Deserialize, Serialize)]
 struct Row {
     name: String,
     cells: Vec<Cell>,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct Board {
     rounds: Vec<Vec<Row>>,
+    #[serde(with = "crate::live_store::question_bank")]
     reserve: Vec<(String, Vec<Question>)>,
 }
 
@@ -102,7 +114,7 @@ impl Board {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 enum Phase {
     Lobby,
     Round,
@@ -122,7 +134,7 @@ enum Phase {
     Finished,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 enum Event {
     Cat,
     Auction,
@@ -209,6 +221,8 @@ enum Action {
     FinalBet { amount: i64 },
     #[serde(rename = "final.answer")]
     FinalAnswer { answer: Option<String> },
+    #[serde(rename = "final.skipPending")]
+    FinalSkipPending { players: Vec<String> },
     #[serde(rename = "final.next")]
     FinalNext {},
     #[serde(rename = "final.judge")]
@@ -224,17 +238,10 @@ pub struct Command {
     action: Action,
 }
 
-impl Command {
-    pub fn cat_recipient(&self) -> Option<&str> {
-        match &self.action {
-            Action::Assign { player } => Some(player),
-            _ => None,
-        }
-    }
-}
-
+#[derive(Deserialize, Serialize)]
 struct Race {
     id: Uuid,
+    #[serde(skip, default = "Instant::now")]
     start: Instant,
     entries: Vec<(String, u128)>,
     locked: HashSet<String>,
@@ -242,17 +249,21 @@ struct Race {
     closed: bool,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScoreProgress {
     peak: i64,
     last_delta: i64,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct Game {
+    #[serde(default = "Uuid::new_v4")]
+    id: Uuid,
     board: Board,
     phase: Phase,
     phase_id: Uuid,
+    #[serde(skip)]
     deadline: Option<Instant>,
     round: usize,
     selection: (usize, usize),
@@ -263,6 +274,7 @@ pub struct Game {
     attempted: HashSet<String>,
     race: Option<Race>,
     settings: Settings,
+    #[serde(skip)]
     paused_at: Option<Instant>,
     exclusive: Option<String>,
     cat_nominee: Option<String>,
@@ -273,7 +285,10 @@ pub struct Game {
     round_start_scores: HashMap<String, i64>,
     verdict: Option<Value>,
     bids: Vec<(String, i64)>,
-    journal: Vec<Value>,
+    #[serde(default)]
+    journal_count: u64,
+    #[serde(skip)]
+    journal_updates: Vec<Value>,
     final_round: Option<FinalRound>,
     final_scores: HashMap<String, i64>,
     participants: Vec<String>,
@@ -282,6 +297,7 @@ pub struct Game {
 impl Game {
     pub fn new(board: Board) -> Self {
         Self {
+            id: Uuid::new_v4(),
             board,
             phase: Phase::Lobby,
             phase_id: Uuid::new_v4(),
@@ -305,27 +321,31 @@ impl Game {
             round_start_scores: HashMap::new(),
             verdict: None,
             bids: Vec::new(),
-            journal: Vec::new(),
+            journal_count: 0,
+            journal_updates: Vec::new(),
             final_round: None,
             final_scores: HashMap::new(),
             participants: Vec::new(),
         }
     }
 
-    fn change_score(&mut self, player: &str, delta: i64) {
+    fn change_score(&mut self, player: &str, delta: i64) -> i64 {
         let score = self.scores.entry(player.to_owned()).or_default();
+        let delta = bounded_score_delta(*score, delta);
         *score += delta;
         if delta != 0 {
             let progress = self.score_progress.entry(player.to_owned()).or_default();
             progress.peak = progress.peak.max(*score);
             progress.last_delta = delta;
         }
+        delta
     }
 
     fn set_phase(&mut self, phase: Phase, duration_ms: Option<u64>, now: Instant) {
         self.phase = phase;
         self.phase_id = Uuid::new_v4();
-        self.deadline = duration_ms.map(|ms| now + Duration::from_millis(ms));
+        self.deadline =
+            duration_ms.map(|ms| self.paused_at.unwrap_or(now) + Duration::from_millis(ms));
     }
 
     fn begin_reading(&mut self, now: Instant) {
@@ -351,6 +371,7 @@ impl Game {
     }
 
     pub fn view(&self, host: bool, player: Option<&str>, now: Instant) -> Value {
+        let participant = player.filter(|id| self.participants.iter().any(|p| p == id));
         let phase = match self.phase {
             Phase::Lobby => "lobby",
             Phase::Round => "round",
@@ -401,10 +422,10 @@ impl Game {
         let event = matches!(self.phase, Phase::Cat | Phase::Auction).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
             "points": self.value(self.selection.1), "top": self.top_bid, "bids":self.bids,
-            "canBid": self.phase == Phase::Auction && player.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
-            "bidLimit": player.and_then(|id| self.auction_limits.get(id)),
+            "canBid": self.phase == Phase::Auction && participant.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
+            "bidLimit": participant.and_then(|id| self.auction_limits.get(id)),
             "nominee": (self.phase == Phase::Cat).then_some(self.cat_nominee.as_deref()).flatten(),
-            "canAssign": self.phase == Phase::Cat && (host || (player.is_some() && player == self.chooser.as_deref() && self.cat_nominee.is_none()))
+            "canAssign": self.phase == Phase::Cat && (host || (participant.is_some() && participant == self.chooser.as_deref() && self.cat_nominee.is_none()))
         }));
         let signal_missing = (host)
             .then(|| {
@@ -424,7 +445,10 @@ impl Game {
         json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
             "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
-            "journalCount":host.then_some(self.journal.len()), "publicAnswer":self.public_answer,
+            "participants":self.participants, "catRecipient":host.then(|| self.cat_recipient()).flatten(),
+            "readingRecipient":host.then(|| self.reading_recipient()).flatten(),
+            "scoreLimit": SCORE_LIMIT,
+            "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host, player.is_some())),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
@@ -435,9 +459,9 @@ impl Game {
                 self.participants.iter().map(|id| (id, self.scores.get(id).copied().unwrap_or(0)-self.round_start_scores.get(id).copied().unwrap_or(0))).collect::<HashMap<_,_>>()),
             "chooser":self.chooser,"speaker":self.speaker,"scores":self.scores,
             "roundScoreProgress":(self.phase == Phase::RoundSummary).then_some(&self.score_progress),
-            "canChoose":self.phase == Phase::Field && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())),
-            "canBuzz":self.phase == Phase::Buzz && player.is_some_and(|id| !self.attempted.contains(id)),
-            "signalOrder":signal_order,"signalWindow":race.map(|race| race.id),"signalMissing":signal_missing
+            "canChoose":self.phase == Phase::Field && (host || participant.is_some_and(|id| Some(id) == self.chooser.as_deref())),
+            "canBuzz":self.phase == Phase::Buzz && participant.is_some_and(|id| !self.attempted.contains(id)),
+            "signalOrder":signal_order,"signalWindow":race.filter(|race| !race.closed && (host || participant.is_some_and(|id| race.eligible.iter().any(|p| p == id)))).map(|race| race.id),"signalMissing":signal_missing
         })
     }
 
@@ -450,7 +474,10 @@ impl Game {
             race.closed = true;
             changed = true;
         }
-        if self.paused_at.is_some() || self.deadline.is_none_or(|end| end > now) {
+        if self.paused_at.is_some()
+            || self.phase == Phase::Final
+            || self.deadline.is_none_or(|end| end > now)
+        {
             return changed;
         }
         self.advance(now) || changed
@@ -487,14 +514,17 @@ impl Game {
             Phase::RoundComplete => self.set_phase(Phase::RoundSummary, None, now),
             Phase::RoundSummary => {
                 if self.round + 1 == self.board.rounds.len() {
-                    let final_round = FinalRound::new(
+                    if let Some(final_round) = FinalRound::new(
                         std::mem::take(&mut self.board.reserve),
                         self.participants.clone(),
                         &self.scores,
-                    );
-                    self.set_phase(Phase::Final, None, now);
-                    self.phase_id = final_round.id();
-                    self.final_round = Some(final_round);
+                    ) {
+                        self.set_phase(Phase::Final, Some(FINAL_WAIT_MS), now);
+                        self.phase_id = final_round.id();
+                        self.final_round = Some(final_round);
+                    } else {
+                        self.set_phase(Phase::Finished, None, now);
+                    }
                 } else {
                     self.round += 1;
                     self.round_start_scores = self.scores.clone();
@@ -512,7 +542,7 @@ impl Game {
         host: bool,
         player: Option<&str>,
         players: &[String],
-        has_multiple_online: bool,
+        online: &[String],
         now: Instant,
     ) -> Result<bool, &'static str> {
         if matches!(command.action, Action::Pause {})
@@ -520,7 +550,18 @@ impl Game {
             && self.phase_id == command.phase_id
             && !matches!(self.phase, Phase::Lobby | Phase::Finished)
         {
+            if self.paused_at.is_some()
+                && self
+                    .reading_recipient()
+                    .is_some_and(|recipient| !online.iter().any(|id| id == recipient))
+            {
+                return Err("RECIPIENT_OFFLINE");
+            }
             if let Some(paused) = self.paused_at.take() {
+                if self.phase == Phase::Buzz {
+                    // A phone can deliver a buffered press after the host resumes.
+                    self.phase_id = Uuid::new_v4();
+                }
                 self.deadline = self
                     .deadline
                     .map(|end| end + now.saturating_duration_since(paused));
@@ -540,7 +581,7 @@ impl Game {
                     reason,
                 } => {
                     let reason = reason.trim();
-                    if !players.contains(player)
+                    if !self.participants.contains(player)
                         || *delta == 0
                         || !(-100000..=100000).contains(delta)
                         || reason.is_empty()
@@ -548,15 +589,31 @@ impl Game {
                     {
                         return Err("INVALID_ADJUSTMENT");
                     }
+                    if bounded_score_delta(self.scores.get(player).copied().unwrap_or(0), *delta)
+                        != *delta
+                    {
+                        return Err("SCORE_LIMIT");
+                    }
                     self.change_score(player, *delta);
-                    self.journal.push(
+                    self.record_journal(
                         json!({"player":player,"delta":delta,"reason":reason,"round":self.round+1}),
                     );
                     return Ok(true);
                 }
-                Action::Skip {} if self.paused_at.is_some() && self.phase == Phase::Reading => {
-                    self.paused_at = None;
-                    self.set_phase(Phase::Review, None, now);
+                Action::Assign { player: target }
+                    if self.paused_at.is_some()
+                        && self
+                            .cat_recipient()
+                            .is_some_and(|id| !online.iter().any(|p| p == id)) =>
+                {
+                    if !self.participants.contains(target)
+                        || !online.contains(target)
+                        || Some(target) == self.chooser.as_ref()
+                    {
+                        return Err("INVALID_RECIPIENT");
+                    }
+                    self.exclusive = Some(target.clone());
+                    self.begin_reading(now);
                     return Ok(true);
                 }
                 Action::TransferScore {
@@ -567,28 +624,37 @@ impl Game {
                 } => {
                     let reason = reason.trim();
                     if from == to
-                        || !players.contains(from)
-                        || !players.contains(to)
+                        || !self.participants.contains(from)
+                        || !self.participants.contains(to)
                         || !(1..=100000).contains(amount)
                         || reason.is_empty()
                         || reason.chars().count() > 120
                     {
                         return Err("INVALID_ADJUSTMENT");
                     }
+                    if bounded_score_delta(self.scores.get(from).copied().unwrap_or(0), -*amount)
+                        != -*amount
+                        || bounded_score_delta(self.scores.get(to).copied().unwrap_or(0), *amount)
+                            != *amount
+                    {
+                        return Err("SCORE_LIMIT");
+                    }
                     self.change_score(from, -*amount);
                     self.change_score(to, *amount);
-                    self.journal.extend([
+                    self.record_journal(
                         json!({"player":from,"delta":-amount,"reason":reason,"round":self.round+1}),
+                    );
+                    self.record_journal(
                         json!({"player":to,"delta":amount,"reason":reason,"round":self.round+1}),
-                    ]);
+                    );
                     return Ok(true);
                 }
                 Action::Transfer { player } if self.phase == Phase::Field => {
-                    if !players.contains(player) {
+                    if !self.participants.contains(player) || !online.contains(player) {
                         return Err("INVALID_RECIPIENT");
                     }
                     let from = self.chooser.replace(player.clone());
-                    self.journal.push(json!({"player":player,"from":from,"delta":0,"reason":"Передача хода","round":self.round+1}));
+                    self.record_journal(json!({"player":player,"from":from,"delta":0,"reason":"Передача хода","round":self.round+1}));
                     return Ok(true);
                 }
                 Action::Finish {} => {
@@ -600,8 +666,16 @@ impl Game {
                 _ => (),
             }
         }
-        if self.paused_at.is_some() {
+        let can_judge_or_skip =
+            host && matches!(command.action, Action::Judge { .. } | Action::Skip {});
+        if self.paused_at.is_some() && !can_judge_or_skip {
             return Err("PAUSED");
+        }
+        if !host
+            && self.phase != Phase::Lobby
+            && player.is_none_or(|id| !self.participants.iter().any(|p| p == id))
+        {
+            return Err("NOT_PARTICIPATING");
         }
         let signal = matches!(command.action, Action::Buzz {} | Action::LockAck {});
         if signal && player.is_none() {
@@ -614,6 +688,9 @@ impl Game {
                 .filter(|race| race.id == command.phase_id)
         {
             let id = player.unwrap();
+            if !race.eligible.iter().any(|p| p == id) {
+                return Err("SIGNAL_CLOSED");
+            }
             if matches!(command.action, Action::LockAck {}) {
                 race.locked.insert(id.to_owned());
                 if !race.closed
@@ -649,13 +726,22 @@ impl Game {
                 self.final_round.as_mut().unwrap().exclude(player, index)?;
             }
             Action::FinalBet { amount } if self.phase == Phase::Final => {
-                self.final_round
-                    .as_mut()
-                    .unwrap()
-                    .bet(player, amount, &self.scores)?;
+                self.final_round.as_mut().unwrap().bet(
+                    player,
+                    amount,
+                    &self.scores,
+                    SCORE_LIMIT,
+                )?;
             }
             Action::FinalAnswer { answer } if self.phase == Phase::Final => {
                 self.final_round.as_mut().unwrap().answer(player, answer)?;
+            }
+            Action::FinalSkipPending { players } if host && self.phase == Phase::Final => {
+                let expired = self.deadline.is_some_and(|end| end <= now);
+                self.final_round
+                    .as_mut()
+                    .unwrap()
+                    .skip_pending(&players, online, expired)?;
             }
             Action::FinalNext {} if host && self.phase == Phase::Final => {
                 if self.final_round.as_mut().unwrap().next()? {
@@ -663,20 +749,31 @@ impl Game {
                 }
             }
             Action::FinalJudge { correct } if host && self.phase == Phase::Final => {
-                let (player, delta) = self.final_round.as_mut().unwrap().judge(correct)?;
+                let scores = &self.scores;
+                let (player, delta) = self
+                    .final_round
+                    .as_mut()
+                    .unwrap()
+                    .judge(correct, |id, delta| {
+                        bounded_score_delta(scores.get(id).copied().unwrap_or(0), delta)
+                    })?;
                 self.change_score(&player, delta);
                 self.final_scores.insert(player.clone(), delta);
-                self.journal
-                    .push(json!({"player":player,"delta":delta,"reason":"Финальный вопрос"}));
+                self.record_journal(
+                    json!({"player":player,"delta":delta,"reason":"Финальный вопрос"}),
+                );
             }
-            Action::Start {} if host && self.phase == Phase::Lobby && !players.is_empty() => {
-                self.participants = players.to_vec();
+            Action::Start {} if host && self.phase == Phase::Lobby => {
+                if online.is_empty() {
+                    return Err("NO_ONLINE_PLAYERS");
+                }
+                self.participants = online.to_vec();
                 self.chooser = self
                     .settings
                     .first
                     .clone()
-                    .filter(|id| players.contains(id))
-                    .or_else(|| players.iter().min_by_key(|_| Uuid::new_v4()).cloned());
+                    .filter(|id| online.contains(id))
+                    .or_else(|| online.iter().min_by_key(|_| Uuid::new_v4()).cloned());
                 let mut positions = self
                     .board
                     .rounds
@@ -722,7 +819,10 @@ impl Game {
                             && player == self.chooser.as_deref()
                             && self.cat_nominee.is_none())) =>
             {
-                if !players.contains(&target) || Some(&target) == self.chooser.as_ref() {
+                if !self.participants.contains(&target)
+                    || !online.contains(&target)
+                    || Some(&target) == self.chooser.as_ref()
+                {
                     return Err("INVALID_RECIPIENT");
                 }
                 if host {
@@ -768,6 +868,15 @@ impl Game {
             {
                 self.advance(now);
             }
+            Action::Advance {}
+                if host
+                    && self.phase == Phase::Cat
+                    && !online.iter().any(|id| {
+                        self.participants.contains(id) && Some(id) != self.chooser.as_ref()
+                    }) =>
+            {
+                self.begin_reading(now);
+            }
             Action::Choose { row, column }
                 if self.phase == Phase::Field
                     && (host || player.is_some_and(|id| Some(id) == self.chooser.as_deref())) =>
@@ -789,18 +898,25 @@ impl Game {
                 self.public_answer = false;
                 self.attempted.clear();
                 match event {
-                    Some(Event::Cat) if has_multiple_online => {
+                    Some(Event::Cat)
+                        if online
+                            .iter()
+                            .filter(|id| self.participants.contains(id))
+                            .nth(1)
+                            .is_some() =>
+                    {
                         self.set_phase(Phase::Cat, None, now)
                     }
                     Some(Event::Auction) => {
                         let nominal = self.value(column);
-                        self.auction_limits = players
+                        self.auction_limits = self
+                            .participants
                             .iter()
                             .map(|id| {
-                                (
-                                    id.clone(),
-                                    nominal.max(self.scores.get(id).copied().unwrap_or(0)),
-                                )
+                                (id.clone(), {
+                                    let score = self.scores.get(id).copied().unwrap_or(0);
+                                    nominal.max(score).min(SCORE_LIMIT - score.abs())
+                                })
                             })
                             .collect();
                         self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now)
@@ -813,17 +929,21 @@ impl Game {
                 if self.attempted.contains(id) {
                     return Err("ALREADY_ANSWERED");
                 }
+                let eligible = online
+                    .iter()
+                    .filter(|player| {
+                        self.participants.contains(player) && !self.attempted.contains(*player)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let closed = eligible.len() <= 1;
                 self.race = Some(Race {
                     id: self.phase_id,
                     start: now,
                     entries: vec![(id.to_owned(), 0)],
                     locked: HashSet::from([id.to_owned()]),
-                    eligible: players
-                        .iter()
-                        .filter(|player| !self.attempted.contains(*player))
-                        .cloned()
-                        .collect(),
-                    closed: players.len() == 1,
+                    eligible,
+                    closed,
                 });
                 self.speaker = Some(id.to_owned());
                 self.verdict = None;
@@ -839,6 +959,7 @@ impl Game {
                         Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Auction | Phase::Cat
                     ) =>
             {
+                self.race = None;
                 self.set_phase(Phase::Review, None, now);
             }
             Action::Judge { correct } if host && self.phase == Phase::Answer => {
@@ -854,14 +975,17 @@ impl Game {
                 } else {
                     0
                 };
-                self.change_score(&speaker, delta);
-                self.journal.push(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"},"round":self.round+1}));
+                let delta = self.change_score(&speaker, delta);
+                self.record_journal(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"},"round":self.round+1}));
                 self.verdict = Some(json!({"player":speaker,"correct":correct,"delta":delta}));
                 self.attempted.insert(speaker.clone());
                 if correct {
                     self.chooser = Some(speaker);
                 }
-                if correct || self.exclusive.is_some() || self.attempted.len() == players.len() {
+                if correct
+                    || self.exclusive.is_some()
+                    || self.attempted.len() == self.participants.len()
+                {
                     self.set_phase(Phase::Review, None, now);
                 } else {
                     self.race = None;
@@ -872,7 +996,13 @@ impl Game {
             _ => return Err("COMMAND_UNAVAILABLE"),
         }
         if self.phase == Phase::Final {
-            self.phase_id = self.final_round.as_ref().unwrap().id();
+            let final_round = self.final_round.as_ref().unwrap();
+            if self.phase_id != final_round.id() {
+                self.phase_id = final_round.id();
+                self.deadline = final_round
+                    .awaiting_players()
+                    .then(|| now + Duration::from_millis(FINAL_WAIT_MS));
+            }
         }
         Ok(true)
     }
@@ -908,15 +1038,29 @@ impl Game {
                                 .is_none_or(crate::assets::is_picture))))
     }
 
-    pub fn pause_if_recipient_offline(
-        &mut self,
-        now: Instant,
-        is_online: impl FnOnce(&str) -> bool,
-    ) {
+    pub fn pause_if_recipient_offline(&mut self, now: Instant, is_online: impl Fn(&str) -> bool) {
+        if self.phase == Phase::Cat && self.cat_nominee.as_deref().is_some_and(|id| !is_online(id))
+        {
+            self.cat_nominee = None;
+        }
         if self.phase == Phase::Reading
             && self.exclusive.as_deref().is_some_and(|id| !is_online(id))
         {
             self.pause_for_host_disconnect(now);
+        }
+    }
+
+    fn cat_recipient(&self) -> Option<&str> {
+        (self.phase == Phase::Reading && matches!(self.current().event, Some(Event::Cat)))
+            .then_some(self.exclusive.as_deref())
+            .flatten()
+    }
+
+    fn reading_recipient(&self) -> Option<&str> {
+        if self.phase == Phase::Reading {
+            self.exclusive.as_deref()
+        } else {
+            None
         }
     }
 
@@ -928,8 +1072,17 @@ impl Game {
         true
     }
 
-    pub fn journal(&self) -> &[Value] {
-        &self.journal
+    fn record_journal(&mut self, entry: Value) {
+        self.journal_count += 1;
+        self.journal_updates.push(entry);
+    }
+
+    pub fn take_journal_updates(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.journal_updates)
+    }
+
+    pub fn journal_info(&self) -> (Uuid, u64) {
+        (self.id, self.journal_count)
     }
 
     pub fn topic_names(&self) -> Vec<&str> {
@@ -945,6 +1098,57 @@ impl Game {
         self.phase == Phase::Finished
     }
 
+    pub fn checkpoint_time(&self, now: Instant) -> Option<Duration> {
+        self.deadline
+            .map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)))
+    }
+
+    pub fn running_timer(&self) -> bool {
+        self.paused_at.is_none() && self.deadline.is_some()
+    }
+
+    pub fn phase_id(&self) -> Uuid {
+        self.phase_id
+    }
+
+    pub fn restore_checkpoint(
+        &mut self,
+        pack: &Draft,
+        remaining: Option<Duration>,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        let catalog = pack
+            .topics
+            .iter()
+            .flat_map(|topic| &topic.questions)
+            .map(|question| (question.id, question))
+            .collect::<HashMap<_, _>>();
+        if self.board.rounds.get(self.round).is_none() {
+            return Err("live game references a missing round");
+        }
+        for cell in self
+            .board
+            .rounds
+            .iter_mut()
+            .flatten()
+            .flat_map(|row| &mut row.cells)
+        {
+            crate::live_store::restore_question(&mut cell.question, &catalog)?;
+        }
+        for question in self.board.reserve.iter_mut().flat_map(|(_, cards)| cards) {
+            crate::live_store::restore_question(question, &catalog)?;
+        }
+        if let Some(final_round) = &mut self.final_round {
+            final_round.restore_questions(&catalog)?;
+        }
+        if let Some(race) = &mut self.race {
+            race.closed = true;
+        }
+        self.deadline = remaining.and_then(|remaining| now.checked_add(remaining));
+        self.pause_for_host_disconnect(now);
+        Ok(())
+    }
+
     pub fn accepting_players(&self) -> bool {
         self.phase == Phase::Lobby
     }
@@ -953,6 +1157,366 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn question() -> Question {
+        Question {
+            id: Uuid::new_v4(),
+            difficulty: Difficulty::Hard,
+            slot: None,
+            prompt: "Вопрос".into(),
+            answer: "Ответ".into(),
+            prompt_photo: None,
+            answer_photo: None,
+            prompt_mime: None,
+            answer_mime: None,
+            cutoff_ms: None,
+        }
+    }
+
+    fn command(
+        game: &mut Game,
+        action: Action,
+        player: Option<&str>,
+        seats: &[String],
+        online: &[String],
+        now: Instant,
+    ) -> Result<bool, &'static str> {
+        game.apply(
+            Command {
+                id: Uuid::new_v4().to_string(),
+                phase_id: game.phase_id,
+                action,
+            },
+            player.is_none(),
+            player,
+            seats,
+            online,
+            now,
+        )
+    }
+
+    #[test]
+    fn start_excludes_reserved_offline_seats() {
+        let now = Instant::now();
+        let mut game = Game::new(Board {
+            rounds: vec![Vec::new()],
+            reserve: Vec::new(),
+        });
+        let seats = ["online", "offline"].map(str::to_owned);
+        game.settings.first = Some(seats[1].clone());
+        assert_eq!(
+            command(&mut game, Action::Start {}, None, &seats, &[], now),
+            Err("NO_ONLINE_PLAYERS")
+        );
+        assert_eq!(
+            command(&mut game, Action::Start {}, None, &seats, &seats[..1], now),
+            Ok(true)
+        );
+        assert_eq!(game.chooser.as_deref(), Some("online"));
+        assert_eq!(game.participants, seats[..1]);
+        game.set_phase(Phase::Buzz, Some(1000), now);
+        assert_eq!(
+            command(
+                &mut game,
+                Action::Buzz {},
+                Some("offline"),
+                &seats,
+                &seats,
+                now
+            ),
+            Err("NOT_PARTICIPATING")
+        );
+    }
+
+    #[test]
+    fn buzz_resume_rejects_buffered_press_and_keeps_remaining_time() {
+        let now = Instant::now();
+        let mut game = Game::new(Board {
+            rounds: vec![Vec::new()],
+            reserve: Vec::new(),
+        });
+        let seats = ["first".into(), "second".into()];
+        game.participants = seats.to_vec();
+        game.set_phase(Phase::Buzz, Some(8000), now);
+        let previous_window = game.phase_id;
+        game.pause_for_host_disconnect(now + Duration::from_secs(1));
+        let resumed = now + Duration::from_secs(25);
+        command(&mut game, Action::Pause {}, None, &seats, &seats, resumed).unwrap();
+        assert_eq!(game.deadline, Some(resumed + Duration::from_secs(7)));
+        let press = |phase_id| Command {
+            id: Uuid::new_v4().to_string(),
+            phase_id,
+            action: Action::Buzz {},
+        };
+        assert_eq!(
+            game.apply(
+                press(previous_window),
+                false,
+                Some("first"),
+                &seats,
+                &seats,
+                resumed
+            ),
+            Err("STALE_PHASE")
+        );
+        game.apply(
+            press(game.phase_id),
+            false,
+            Some("second"),
+            &seats,
+            &seats,
+            resumed,
+        )
+        .unwrap();
+        assert_eq!(game.speaker.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn final_fallback_preserves_submissions_and_pauses_the_wait() {
+        let now = Instant::now();
+        let seats = ["first".into(), "second".into()];
+        let mut game = Game::new(Board {
+            rounds: vec![Vec::new()],
+            reserve: (0..3)
+                .map(|n| (format!("Тема {n}"), vec![question(), question()]))
+                .collect(),
+        });
+        game.participants = seats.to_vec();
+        game.change_score("second", 100);
+        game.set_phase(Phase::RoundSummary, None, now);
+        assert!(game.advance(now));
+
+        let skip = |players: &[String]| Action::FinalSkipPending {
+            players: players.to_vec(),
+        };
+        assert_eq!(
+            command(&mut game, skip(&seats[..1]), None, &seats, &seats[1..], now),
+            Ok(true)
+        );
+        assert_eq!(game.view(true, None, now)["finalRound"]["turn"], "second");
+
+        let paused = now + Duration::from_secs(10);
+        assert_eq!(
+            command(&mut game, Action::Pause {}, None, &seats, &seats, paused),
+            Ok(true)
+        );
+        let resumed = paused + Duration::from_secs(50);
+        assert_eq!(game.view(true, None, resumed)["remainingMs"], 110_000);
+        assert_eq!(
+            command(&mut game, Action::Pause {}, None, &seats, &seats, resumed),
+            Ok(true)
+        );
+        assert_eq!(
+            command(
+                &mut game,
+                skip(&seats[1..]),
+                None,
+                &seats,
+                &seats,
+                now + Duration::from_secs(169)
+            ),
+            Err("FINAL_ACTION_UNAVAILABLE")
+        );
+        let expired = now + Duration::from_secs(170);
+        assert_eq!(
+            command(&mut game, skip(&seats[1..]), None, &seats, &seats, expired),
+            Ok(true)
+        );
+        assert_eq!(game.view(true, None, expired)["remainingMs"], FINAL_WAIT_MS);
+
+        assert_eq!(
+            command(
+                &mut game,
+                Action::FinalBet { amount: 25 },
+                Some("second"),
+                &seats,
+                &seats[1..],
+                expired
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            command(
+                &mut game,
+                skip(&seats[..1]),
+                None,
+                &seats,
+                &seats[1..],
+                expired
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            command(
+                &mut game,
+                Action::FinalAnswer {
+                    answer: Some("Готовый ответ".into())
+                },
+                Some("first"),
+                &seats,
+                &seats[..1],
+                expired
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            command(
+                &mut game,
+                skip(&seats[1..]),
+                None,
+                &seats,
+                &seats[..1],
+                expired
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            command(
+                &mut game,
+                Action::FinalNext {},
+                None,
+                &seats,
+                &seats[..1],
+                expired
+            ),
+            Ok(true)
+        );
+        let revealed = game.view(true, None, expired);
+        assert_eq!(
+            revealed["finalRound"]["revealed"]["answer"],
+            "Готовый ответ"
+        );
+        assert_eq!(revealed["finalRound"]["revealed"]["bet"], 0);
+        assert_eq!(
+            command(
+                &mut game,
+                Action::FinalJudge { correct: true },
+                None,
+                &seats,
+                &seats[..1],
+                expired
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            command(
+                &mut game,
+                Action::FinalNext {},
+                None,
+                &seats,
+                &seats[..1],
+                expired
+            ),
+            Ok(true)
+        );
+        let revealed = game.view(true, None, expired);
+        assert!(revealed["finalRound"]["revealed"]["answer"].is_null());
+        assert_eq!(revealed["finalRound"]["revealed"]["bet"], 25);
+        assert_eq!(
+            command(
+                &mut game,
+                Action::FinalJudge { correct: false },
+                None,
+                &seats,
+                &seats[..1],
+                expired
+            ),
+            Ok(true)
+        );
+        assert_eq!(game.scores["second"], 75);
+    }
+
+    #[test]
+    fn offline_cat_recipient_can_be_reassigned_without_losing_pause() {
+        let now = Instant::now();
+        let seats = ["chooser".into(), "alternative".into(), "recipient".into()];
+        let mut game = Game::new(Board {
+            rounds: vec![vec![Row {
+                name: "Тема".into(),
+                cells: vec![Cell {
+                    question: question(),
+                    used: false,
+                    event: Some(Event::Cat),
+                }],
+            }]],
+            reserve: Vec::new(),
+        });
+        game.participants = seats.to_vec();
+        game.chooser = Some(seats[0].clone());
+        game.set_phase(Phase::Field, None, now);
+        assert_eq!(
+            command(
+                &mut game,
+                Action::Choose { row: 0, column: 0 },
+                None,
+                &seats,
+                &seats,
+                now
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            command(
+                &mut game,
+                Action::Assign {
+                    player: seats[2].clone()
+                },
+                None,
+                &seats,
+                &seats,
+                now
+            ),
+            Ok(true)
+        );
+        let disconnected = now + Duration::from_secs(1);
+        game.pause_if_recipient_offline(disconnected, |id| id != "recipient");
+        let reassigned = disconnected + Duration::from_secs(30);
+        assert_eq!(
+            command(
+                &mut game,
+                Action::Assign {
+                    player: seats[1].clone()
+                },
+                None,
+                &seats,
+                &seats[..2],
+                reassigned
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            game.view(true, None, reassigned)["catRecipient"],
+            "alternative"
+        );
+        assert_eq!(game.paused_at, Some(disconnected));
+        assert_eq!(
+            command(
+                &mut game,
+                Action::Pause {},
+                None,
+                &seats,
+                &seats[..2],
+                reassigned
+            ),
+            Ok(true)
+        );
+        assert_eq!(game.view(true, None, reassigned)["remainingMs"], 8_000);
+    }
+
+    #[test]
+    fn scores_remain_precise_after_an_extreme_accepted_wager() {
+        let mut game = Game::new(Board {
+            rounds: vec![Vec::new()],
+            reserve: Vec::new(),
+        });
+        assert_eq!(
+            game.change_score("player", SCORE_LIMIT - 20),
+            SCORE_LIMIT - 20
+        );
+        assert_eq!(game.change_score("player", i64::MAX), 20);
+        assert_eq!(game.change_score("player", i64::MIN), -2 * SCORE_LIMIT);
+        assert_eq!(game.scores["player"], -SCORE_LIMIT);
+    }
 
     #[test]
     fn round_summary_tracks_peak_and_last_change_across_rounds() {

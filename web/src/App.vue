@@ -27,15 +27,18 @@ async function showDisplayLink() {
   } catch { error.value = 'Не удалось получить ссылку общего экрана.' }
 }
 async function returnToLobby() {
-  if (!snapshot.value) return
+  if (!snapshot.value || returningToLobby.value) return
+  returningToLobby.value = true
   try { await api('/rooms/' + snapshot.value.roomId + '/reset', {}) }
-  catch { error.value = 'Не удалось вернуться в лобби.' }
+  catch { error.value = 'Не удалось вернуться в лобби. Проверьте состояние игры перед повтором.' }
+  finally { returningToLobby.value = false }
 }
 async function copyDisplayLink() {
   try { await navigator.clipboard.writeText(displayLink.value) }
   catch { document.querySelector<HTMLInputElement>('#display-link')?.select() }
 }
 const snapshot = ref<Snapshot>()
+const returningToLobby = ref(false)
 const playerLimit = computed(() => snapshot.value?.playerLimit ?? DEFAULT_PLAYER_LIMIT)
 const name = ref('')
 const error = ref('')
@@ -51,6 +54,7 @@ const importStage = computed(() => {
 })
 const importStages = ['Загрузка архива', 'Проверка тем и вопросов', 'Формирование пака', 'Подготовка лобби']
 const uploadCancelling = ref(false)
+const uploadNotice = ref('')
 let activeUpload: { id: string; request?: XMLHttpRequest } | undefined
 watch(() => snapshot.value?.importProgress, value => {
   if (!value || uploadProgress.value === undefined) return
@@ -67,11 +71,15 @@ async function cancelUpload() {
   if ((uploadProgress.value ?? 0) < 30) { operation.request?.abort(); return }
   uploadCancelling.value = true
   try {
-    await api('/rooms/import/' + operation.id, undefined, 'DELETE')
+    await api('/rooms/import/' + operation.id, undefined, 'DELETE', { timeoutMs: 5000 })
+  } catch (failure) {
+    if (activeUpload === operation && (!(failure instanceof ApiError) || failure.status !== 404)) {
+      uploadNotice.value = 'Сервер не подтвердил отмену. Проверьте, какой пак открыт в лобби.'
+    }
+  } finally {
     if (activeUpload === operation) operation.request?.abort()
-  } catch {
-    if (activeUpload === operation) error.value = 'Не удалось отменить подготовку. Возможно, пак уже загружен.'
-  } finally { uploadCancelling.value = false }
+    uploadCancelling.value = false
+  }
 }
 const uploadFailure = ref<'incomplete' | 'invalid' | null>(null)
 const uploadName = ref('')
@@ -85,32 +93,103 @@ const recovery = ref('')
 const recoveryRequest = ref('')
 const invitation = ref<Invitation>()
 const restoringSeat = ref(false)
-const dismissedRecovery = ref('')
+const dismissedRecoveries = ref(new Set<string>())
+const decidingRecovery = ref(false)
+const recoveryDecisionError = ref('')
 let recoveryTimer: number | undefined
-const pendingRecovery = computed(() => snapshot.value?.recoveryRequests?.find(request => request.id !== dismissedRecovery.value))
+let recoveryCheck: AbortController | undefined
+let recoveryUntil = 0
+let recoveryAccepted = false
+let recoveryClaimId: string | undefined
+const pendingRecovery = computed(() => snapshot.value?.recoveryRequests?.find(request => !dismissedRecoveries.value.has(request.id)))
+watch(() => snapshot.value?.recoveryRequests, requests => {
+  const pending = new Set(requests?.map(request => request.id))
+  for (const id of dismissedRecoveries.value) {
+    if (!pending.has(id)) dismissedRecoveries.value.delete(id)
+  }
+})
+watch(() => pendingRecovery.value?.id, () => { recoveryDecisionError.value = '' })
+
+function stopRecoveryCheck() {
+  clearTimeout(recoveryTimer)
+  recoveryTimer = undefined
+  recoveryCheck?.abort()
+}
+
+function scheduleRecoveryCheck(delay = 1800) {
+  if (room && recoveryRequest.value && pageActive && !document.hidden && !recoveryCheck && recoveryTimer === undefined) {
+    recoveryTimer = window.setTimeout(() => {
+      recoveryTimer = undefined
+      void finishRecovery()
+    }, Math.min(delay, Math.max(0, recoveryUntil - Date.now())))
+  }
+}
+
 async function finishRecovery() {
-  if (!room || !recoveryRequest.value) return
+  const request = recoveryRequest.value
+  if (!room || !request || recoveryCheck || !pageActive || document.hidden) return
+  if (Date.now() >= recoveryUntil) {
+    recoveryRequest.value = ''
+    error.value = 'Время запроса истекло. Отправьте новый запрос ведущему.'
+    return
+  }
+  const controller = new AbortController()
+  recoveryCheck = controller
+  const options = () => ({ signal: controller.signal, timeoutMs: Math.max(0, Math.min(6000, recoveryUntil - Date.now())) })
   try {
-    const result = await api<{requestId?:string}>('/rooms/' + room + '/recover/' + recoveryRequest.value, {})
-    if (result.requestId) {
-      if (pageActive) recoveryTimer = window.setTimeout(finishRecovery, 1800)
-      return
+    const base = '/rooms/' + room
+    let view: Snapshot | undefined
+    if (!recoveryAccepted) {
+      try {
+        const result = await api<{requestId?:string}>(base + '/recover/' + request, { attemptId: recoveryClaimId }, 'POST', options())
+        if (result.requestId) return
+      } catch (failure) {
+        if (!(failure instanceof ApiError) || ![404, 410].includes(failure.status)) throw failure
+        // The response that consumed the request may have reached the cookie store before a disconnect.
+        try { view = await api<Snapshot>(base + '/state?role=player', undefined, 'GET', options()) }
+        catch (stateError) {
+          if (stateError instanceof ApiError && [401, 404].includes(stateError.status)) throw failure
+          throw stateError
+        }
+      }
+      recoveryAccepted = true
     }
+    view ??= await api<Snapshot>(base + '/state?role=player', undefined, 'GET', options())
+    if (controller.signal.aborted || recoveryRequest.value !== request) return
     recoveryRequest.value = ''
-    connect(await api<Snapshot>('/rooms/' + room + '/state?role=player'))
+    error.value = ''
+    activateConnection(view)
   } catch (failure) {
-    recoveryRequest.value = ''
-    error.value = failure instanceof ApiError && failure.code === 'RECOVERY_DECLINED'
-      ? 'Ведущий отклонил запрос.' : 'Возврат места не завершился. Попробуйте ещё раз.'
+    if (controller.signal.aborted || recoveryRequest.value !== request) return
+    if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429) {
+      recoveryRequest.value = ''
+      error.value = failure.code === 'RECOVERY_DECLINED'
+        ? 'Ведущий отклонил запрос.' : failure.status === 410
+          ? 'Время запроса истекло. Отправьте новый запрос ведущему.'
+          : 'Возврат места не завершился. Отправьте новый запрос.'
+    }
+  } finally {
+    recoveryCheck = undefined
+    scheduleRecoveryCheck()
   }
 }
 async function resolveRecovery(approve: boolean) {
-  if (!snapshot.value || !pendingRecovery.value) return
+  if (!snapshot.value || !pendingRecovery.value || decidingRecovery.value) return
   const request = pendingRecovery.value.id
+  decidingRecovery.value = true
+  recoveryDecisionError.value = ''
   try {
     await api('/rooms/' + snapshot.value.roomId + '/recover/' + request + '/decision', { approve })
-    dismissedRecovery.value = request
-  } catch { error.value = 'Не удалось обработать запрос возврата.' }
+    dismissedRecoveries.value.add(request)
+  } catch (failure) {
+    if (failure instanceof ApiError && (failure.status === 404 || failure.status === 410 || failure.code === 'RECOVERY_DECIDED')) {
+      dismissedRecoveries.value.add(request)
+    } else if (pendingRecovery.value?.id === request) {
+      recoveryDecisionError.value = 'Сервер не подтвердил решение. Повторите действие.'
+    }
+  } finally {
+    decidingRecovery.value = false
+  }
 }
 
 const joinError = ref('')
@@ -128,6 +207,7 @@ async function exitNameConflict(mode: 'name' | 'code') {
   joinError.value = ''
   error.value = ''
   joinMode.value = mode
+  if (mode === 'name' && !invitation.value) await refreshInvitation()
   await nextTick()
   if (mode === 'name') {
     loginNameField.value?.focus()
@@ -150,7 +230,8 @@ const ownName = computed(() => snapshot.value?.players.find(player => player.id 
 const lobbyStatus = computed(() => !connected.value ? 'Подключаемся…' : snapshot.value?.game?.startReview ? 'Ведущий проверяет пак' : 'Ожидаем старта игры')
 const recoveryCodeGroups = computed(() => snapshot.value?.recoveryCode?.match(/.{1,8}/g) ?? [])
 const groupedRecovery = computed(() => recoveryCodeGroups.value.join('–'))
-const firstName = computed(() => snapshot.value?.players.find(player => player.id === snapshot.value?.game?.settings.first)?.name)
+const firstName = computed(() => snapshot.value?.players.find(player =>
+  player.connected && player.id === snapshot.value?.game?.settings.first)?.name)
 
 function openRename() {
   hostNameDraft.value = snapshot.value?.hostName ?? ''
@@ -235,191 +316,494 @@ function hideSettings() {
   settingsBox.value = false
 }
 function startGame() {
-  starting.value = true
-  send('room.start')
+  starting.value = send('room.start')
 }
 const checking = ref(false)
 type CheckIssue = { id?: string; code: string; cards?: string[]; mime?: string | null }
 type CheckAsset = { id: string; mime: string; cards: string[] }
 const checkResult = ref<{ total: number; issues: CheckIssue[] }>()
 const checkProgress = ref<{ done: number; total: number }>()
+let packCheck: AbortController | undefined
+watch(() => snapshot.value?.game?.phaseId, () => {
+  packCheck?.abort()
+  checkResult.value = undefined
+})
 function checkIssueTitle(issue: CheckIssue) {
   if (issue.mime?.startsWith('video/')) return 'Видео недоступно'
   if (issue.mime?.startsWith('audio/')) return 'Аудио недоступно'
   if (issue.mime?.startsWith('image/')) return 'Изображение недоступно'
   return issue.id ? 'Вложение недоступно' : 'Проверка прервана'
 }
-let lastLock: string | null = null
 const inviteOrigin = ref(location.origin)
 const invite = computed(() => snapshot.value ? inviteOrigin.value + '/join/' + snapshot.value.roomId : '')
 const reconnectDelays = [1500, 3000, 6000, 12000]
 const reconnectExhausted = ref(false)
+const reconnecting = ref(false)
+const waitingForNetwork = ref(false)
+const initializationFailed = ref(false)
+const checkingInvitation = ref(false)
+const commandNotice = ref('')
+const heartbeatInterval = 3000
+const heartbeatTimeout = 10000
+const stableConnectionTime = 30000
+const commandTimeout = 6000
+const maxCommands = 16
 let reconnectAttempt = 0
 let channel: WebSocket | undefined
 let retry: number | undefined
+let socketDeadline: number | undefined
+let heartbeatTimer: number | undefined
+let checkSession: AbortController | undefined
+let initializeCheck: AbortController | undefined
+let invitationCheck: AbortController | undefined
+let needsInitialization = true
 let pageActive = true
+let resumeSocket = false
+let lastTraffic = 0
+let stableSince: number | undefined
+let resumeGrace = 0
+
+interface PendingCommand {
+  type: string
+  phaseId: string
+  fingerprint: string
+  timer?: number
+}
+
+const pendingCommands = new Map<string, PendingCommand>()
+const changesScore = (type: string) => type === 'score.adjust' || type === 'score.transfer'
 
 function cancelRetry() {
   if (retry !== undefined) diagnostic('socket.retry_cancelled', { hidden: document.hidden })
-  window.clearTimeout(retry)
+  clearTimeout(retry)
   retry = undefined
 }
 
-function scheduleReconnect() {
-  if (!pageActive || document.hidden || retry !== undefined || channel || !snapshot.value) return
-  const delay = reconnectDelays[reconnectAttempt]
-  if (delay === undefined) {
-    if (!reconnectExhausted.value) diagnostic('socket.retry_exhausted', { attempts: reconnectAttempt })
-    reconnectExhausted.value = true
+function viewPath(view: Pick<Snapshot, 'roomId' | 'role'>) {
+  return '/rooms/' + view.roomId + '/state?role=' + view.role
+}
+
+function updateCommandNotice() {
+  commandNotice.value = [...pendingCommands.values()].some(command => command.timer === undefined)
+    ? 'Сервер ещё не подтвердил действие. Проверьте состояние игры. Для повтора отправьте то же действие.' : ''
+}
+
+function dismissCommandNotice() {
+  for (const [id, command] of pendingCommands) {
+    if (command.timer === undefined) pendingCommands.delete(id)
+  }
+  updateCommandNotice()
+}
+
+function forgetCommands(phaseId?: string) {
+  for (const [id, command] of pendingCommands) {
+    if (phaseId && (command.phaseId === phaseId || changesScore(command.type))) continue
+    clearTimeout(command.timer)
+    if (command.type === 'room.start') starting.value = false
+    pendingCommands.delete(id)
+  }
+  updateCommandNotice()
+}
+
+function releaseChannel() {
+  channel = undefined
+  connected.value = false
+  starting.value = false
+  clearTimeout(socketDeadline)
+  clearInterval(heartbeatTimer)
+  for (const command of pendingCommands.values()) {
+    clearTimeout(command.timer)
+    command.timer = undefined
+  }
+  updateCommandNotice()
+}
+
+function endSession(missing: boolean) {
+  snapshot.value = undefined
+  restoringSeat.value = false
+  reconnectExhausted.value = false
+  reconnecting.value = false
+  forgetCommands()
+  if (room && !missing) {
+    joinMode.value = 'code'
+    joinError.value = ''
+    error.value = 'Место недоступно в этой вкладке. Вернитесь по коду или запросите возврат у ведущего.'
+    void refreshInvitation()
     return
   }
+  invitation.value = undefined
+  joinMode.value = 'name'
+  error.value = displayRoom ? 'Получите новую ссылку общего экрана у ведущего.'
+    : room ? 'Комната недоступна. Проверьте ссылку приглашения.'
+    : 'Откройте актуальную ссылку ведущего из терминала.'
+  initializationFailed.value = true
+}
+
+function scheduleReconnect(immediate = false) {
+  if (!pageActive || document.hidden || retry !== undefined || channel || checkSession || !snapshot.value) return
+  const backoff = reconnectDelays[reconnectAttempt]
+  if (backoff === undefined) {
+    if (!reconnectExhausted.value) diagnostic('socket.retry_exhausted', { attempts: reconnectAttempt })
+    reconnectExhausted.value = true
+    reconnecting.value = false
+    restoringSeat.value = false
+    return
+  }
+  reconnecting.value = true
+  waitingForNetwork.value = !navigator.onLine
+  if (waitingForNetwork.value) return
+  const delay = immediate ? 0 : backoff
   diagnostic('socket.retry_scheduled', { attempt: reconnectAttempt + 1, delayMs: delay })
   retry = window.setTimeout(() => {
     retry = undefined
     if (!pageActive || document.hidden || !snapshot.value) return
     reconnectAttempt++
-    connect(snapshot.value)
+    openChannel(snapshot.value)
   }, delay)
 }
 
-function connect(view: Snapshot) {
-  if (channel) return
-  snapshot.value = view
-  if (!pageActive) return
+async function revalidateSession(view: Snapshot, open = true) {
+  if (checkSession || channel || !pageActive || document.hidden) return
+  const controller = new AbortController()
+  checkSession = controller
+  try {
+    await api<Snapshot>(viewPath(view), undefined, 'GET', { signal: controller.signal, timeoutMs: 5000 })
+    if (open && !controller.signal.aborted && !document.hidden && pageActive) openChannel(view)
+  } catch (failure) {
+    if (!controller.signal.aborted && failure instanceof ApiError && [401, 403, 404].includes(failure.status)) {
+      diagnostic('socket.session_ended', { status: failure.status })
+      endSession(failure.status === 404)
+    }
+  } finally {
+    checkSession = undefined
+    if (!channel) scheduleReconnect()
+  }
+}
+
+function failChannel(socket: WebSocket, reason: string) {
+  if (channel !== socket) return
+  diagnostic('socket.deadline', { reason, hidden: document.hidden })
+  releaseChannel()
+  socket.close()
+  scheduleReconnect()
+}
+
+function checkHeartbeat(socket: WebSocket, onResume = false) {
+  if (!connected.value || channel !== socket || document.hidden) return
+  const now = performance.now()
+  if (onResume && !resumeGrace) resumeGrace = now + heartbeatInterval * 2
+  if (now - lastTraffic >= heartbeatTimeout && now >= resumeGrace) {
+    failChannel(socket, 'heartbeat')
+    return
+  }
+  if (socket.readyState === WebSocket.OPEN) {
+    if (socket.bufferedAmount > 64 * 1024) failChannel(socket, 'send_queue')
+    else socket.send(JSON.stringify({ v: 1, kind: 'ping' }))
+  }
+}
+
+function finishCommand(message: { id?: string; kind: string; code?: string }) {
+  const command = message.id ? pendingCommands.get(message.id) : undefined
+  if (!command || !message.id) return
+  clearTimeout(command.timer)
+  pendingCommands.delete(message.id)
+  updateCommandNotice()
+  if (command.type === 'room.start') starting.value = false
+  if (message.kind === 'ack' || message.code === 'SIGNAL_CLOSED') return
+  if (message.code === 'STALE_PHASE' && !changesScore(command.type)) return
+  const errors: Record<string, string> = {
+    INVALID_BID: 'Ставка недоступна. Проверьте ставку и свой предел.',
+    NO_ONLINE_PLAYERS: 'Дождитесь подключения хотя бы одного игрока.',
+    RECIPIENT_OFFLINE: 'Игрок вне сети. Дождитесь его возвращения или пропустите вопрос.',
+    FINAL_ACTION_UNAVAILABLE: 'Этот шаг финала уже изменился. Проверьте текущее состояние игры.',
+    SCORE_LIMIT: 'После этого действия счёт выйдет за допустимый предел.',
+    STALE_PHASE: 'Изменение очков не принято. Проверьте счёт и при необходимости повторите действие.',
+    ROOM_STORAGE_UNAVAILABLE: 'Сервер не подтвердил сохранение партии. Проверьте её состояние и повторите действие.',
+  }
+  error.value = errors[message.code ?? ''] ?? 'Действие не принято. Проверьте текущее состояние игры.'
+}
+
+function openChannel(view: Snapshot) {
+  if (channel || !pageActive || document.hidden) return
   cancelRetry()
-  receivedAt.value = performance.now()
   const url = new URL('/api/v1/rooms/' + view.roomId + '/live', location.origin)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('role', view.role)
   url.searchParams.set('diag', pageId)
   diagnostic('socket.connect', { attempt: reconnectAttempt, role: view.role })
-  const socket = new WebSocket(url)
+  let socket: WebSocket
+  try { socket = new WebSocket(url) }
+  catch {
+    diagnostic('socket.error')
+    scheduleReconnect()
+    return
+  }
   channel = socket
+  let lastLock: string | null = null
+  let revision = -1
+  resumeGrace = 0
+  socketDeadline = window.setTimeout(() => failChannel(socket, 'connect'), 8000)
+  let upgraded = false
   socket.onopen = () => {
-    if (channel === socket) diagnostic('socket.open')
+    if (channel !== socket) return
+    upgraded = true
+    diagnostic('socket.open')
+    clearTimeout(socketDeadline)
+    socketDeadline = window.setTimeout(() => failChannel(socket, 'first_snapshot'), 6000)
   }
   socket.onerror = () => {
     if (channel === socket) diagnostic('socket.error')
   }
   socket.onmessage = event => {
     if (channel !== socket) return
-    const message = JSON.parse(event.data)
-    if (message.kind === 'error') starting.value = false
-    if (message.kind === 'error' && message.code !== 'SIGNAL_CLOSED' && message.code !== 'STALE_PHASE') {
-      error.value = message.code === 'INVALID_BID' ? 'Ставка недоступна. Проверьте ставку и свой предел.' : 'Действие не принято. Проверьте текущее состояние игры.'
+    let message
+    try { message = JSON.parse(event.data) }
+    catch { return }
+    if (!message || message.v !== 1 || !['pong', 'ack', 'error', 'snapshot'].includes(message.kind)) return
+    const now = performance.now()
+    if (!document.hidden && connected.value) {
+      if (stableSince === undefined || now - lastTraffic >= heartbeatTimeout) stableSince = now
+      if (now - stableSince >= stableConnectionTime) reconnectAttempt = 0
     }
-    if (message.kind === 'snapshot') {
-      if (!connected.value) diagnostic('socket.synchronized', { revision: message.revision })
-      reconnectAttempt = 0
-      reconnectExhausted.value = false
-      connected.value = true
-      restoringSeat.value = false
-      receivedAt.value = performance.now()
-      snapshot.value = message.payload
-      if (message.payload.game?.phase !== 'lobby') {
-        startConfirmation.value = false
-        starting.value = false
-      }
-      const incoming = message.payload as Snapshot
-      const lock = incoming.game?.signalWindow
-      if (incoming.role === 'player' && lock && lock !== lastLock) {
-        lastLock = lock
-        send('buzz.lockAck', {}, lock)
-      }
+    resumeGrace = 0
+    lastTraffic = now
+
+    if (message.kind === 'ack' || message.kind === 'error') {
+      finishCommand(message)
+      return
+    }
+    if (message.kind !== 'snapshot') return
+    const incoming = message.payload as Snapshot | undefined
+    if (!incoming || incoming.roomId !== view.roomId || incoming.role !== view.role
+        || !Number.isSafeInteger(incoming.revision) || incoming.revision < revision || !Array.isArray(incoming.players)) return
+    revision = incoming.revision
+    if (!connected.value) {
+      diagnostic('socket.synchronized', { revision })
+      clearTimeout(socketDeadline)
+      stableSince = document.hidden ? undefined : now
+      heartbeatTimer = window.setInterval(() => checkHeartbeat(socket), heartbeatInterval)
+    }
+    reconnectExhausted.value = false
+    reconnecting.value = false
+    connected.value = true
+    restoringSeat.value = false
+    const gameReset = incoming.game?.phase === 'lobby' && snapshot.value?.game?.phase !== 'lobby'
+    receivedAt.value = now
+    snapshot.value = incoming
+    if (incoming.game?.phase !== 'lobby') {
+      startConfirmation.value = false
+      starting.value = false
+    }
+    forgetCommands(gameReset ? undefined : incoming.game?.phaseId)
+    const lock = incoming.game?.signalWindow
+    if (incoming.role === 'player' && lock && lock !== lastLock) {
+      lastLock = lock
+      send('buzz.lockAck', {}, lock)
     }
   }
   socket.onclose = event => {
     if (channel !== socket) return
     diagnostic('socket.closed', { code: event.code, clean: event.wasClean, hidden: document.hidden })
-    channel = undefined
-    connected.value = false
-    starting.value = false
-    scheduleReconnect()
+    releaseChannel()
+    if (event.code === 4002) endSession(true)
+    else if ((!upgraded || event.code === 4001) && snapshot.value && !document.hidden && navigator.onLine) void revalidateSession(snapshot.value, false)
+    else scheduleReconnect()
   }
 }
 
-function reconnectManually() {
-  if (!snapshot.value || channel) return
-  diagnostic('socket.manual_retry')
+function activateConnection(view: Snapshot) {
+  snapshot.value = view
+  receivedAt.value = performance.now()
   reconnectAttempt = 0
   reconnectExhausted.value = false
-  connect(snapshot.value)
+  initializationFailed.value = false
+  if (pageActive && !document.hidden) openChannel(view)
+}
+
+function reconnectManually() {
+  if (!snapshot.value || channel || checkSession) return
+  diagnostic('socket.manual_retry')
+  waitingForNetwork.value = false
+  reconnectAttempt = 0
+  reconnectExhausted.value = false
+  reconnecting.value = true
+  cancelRetry()
+  void revalidateSession(snapshot.value)
+}
+
+async function refreshInvitation() {
+  if (!room || snapshot.value || invitationCheck || !pageActive || document.hidden) return
+  const controller = new AbortController()
+  invitationCheck = controller
+  checkingInvitation.value = true
+  try {
+    const updated = await api<Invitation>('/rooms/' + room + '/invitation', undefined, 'GET', { signal: controller.signal })
+    if (controller.signal.aborted || snapshot.value) return
+    invitation.value = updated
+    if (joinError.value === 'GAME_STARTED' || joinError.value === 'ROOM_FULL') {
+      joinError.value = ''
+      error.value = ''
+    }
+  } catch (failure) {
+    if (controller.signal.aborted || snapshot.value) return
+    if (failure instanceof ApiError && failure.status === 404) endSession(true)
+    else error.value = 'Не удалось проверить доступность комнаты. Повторите попытку.'
+  } finally {
+    checkingInvitation.value = false
+    invitationCheck = undefined
+  }
 }
 
 function suspendConnection() {
-  window.clearTimeout(recoveryTimer)
   pageActive = false
+  stopRecoveryCheck()
   cancelRetry()
+  checkSession?.abort()
+  initializeCheck?.abort()
+  invitationCheck?.abort()
   const socket = channel
-  channel = undefined
-  connected.value = false
-  starting.value = false
+  resumeSocket = !!socket && connected.value
+  releaseChannel()
   if (socket) {
     diagnostic('socket.suspended')
     socket.close()
   }
 }
 
-function resumeConnection() {
-  pageActive = true
-  if (recoveryRequest.value) void finishRecovery()
-  scheduleReconnect()
+function syncVisibility() {
+  if (!pageActive) return
+  if (document.hidden) {
+    stableSince = undefined
+    cancelRetry()
+    stopRecoveryCheck()
+    return
+  }
+  scheduleRecoveryCheck(0)
+  if (channel) checkHeartbeat(channel, true)
+  else if (resumeSocket && snapshot.value) {
+    resumeSocket = false
+    reconnecting.value = true
+    void revalidateSession(snapshot.value)
+  } else if (snapshot.value) scheduleReconnect()
+  else if (needsInitialization && (!initializationFailed.value || navigator.onLine)) void initializeSession()
+  else if (invitation.value && joinUnavailable.value) void refreshInvitation()
 }
 
-function syncVisibility() {
-  if (document.hidden) cancelRetry()
+function networkOffline() {
+  if (!snapshot.value) return
+  cancelRetry()
+  checkSession?.abort()
+  if (channel) failChannel(channel, 'offline')
   else scheduleReconnect()
 }
 
-onMounted(async () => {
+function networkOnline() {
+  if (!snapshot.value || channel || checkSession) {
+    syncVisibility()
+    return
+  }
+  cancelRetry()
+  scheduleReconnect(true)
+}
+
+function resumeConnection() {
+  pageActive = true
+  syncVisibility()
+}
+
+let startupAttemptId: string | undefined
+
+function startupAttempt() {
+  const saved = history.state?.selfgameStartupAttemptId
+  startupAttemptId ??= typeof saved === 'string' ? saved : newId()
+  if (saved !== startupAttemptId) {
+    try { history.replaceState({ ...history.state, selfgameStartupAttemptId: startupAttemptId }, '') }
+    catch { /* Keep the attempt in this document if browser history is unavailable. */ }
+  }
+  return startupAttemptId
+}
+
+async function initializeSession() {
+  if (initializeCheck || !pageActive || document.hidden) return
+  const controller = new AbortController()
+  initializeCheck = controller
+  busy.value = true
+  initializationFailed.value = false
+  error.value = ''
+  const options = { signal: controller.signal }
+  const role = displayRoom ? 'display' : room ? 'player' : 'host'
+  try {
+    if (room) {
+      try {
+        const view = await api<Snapshot>(viewPath({ roomId: room, role: 'player' }), undefined, 'GET', options)
+        restoringSeat.value = true
+        activateConnection(view)
+      } catch (failure) {
+        if (!(failure instanceof ApiError) || failure.status !== 401) throw failure
+        invitation.value = await api<Invitation>('/rooms/' + room + '/invitation', undefined, 'GET', options)
+      }
+    } else {
+      const secret = new URLSearchParams(location.hash.slice(1)).get(role)
+      const statePath = displayRoom ? viewPath({ roomId: displayRoom, role: 'display' }) : '/host/home'
+      const sessionPath = displayRoom ? '/rooms/' + displayRoom + '/display/session' : '/host/session'
+      let enrollmentError: unknown
+      if (secret) {
+        try { await api(sessionPath, { secret, attemptId: startupAttempt() }, 'POST', options) }
+        catch (failure) { enrollmentError = failure }
+      }
+      const view = await api<Snapshot>(statePath, undefined, 'GET', options).catch(failure => {
+        throw enrollmentError ?? failure
+      })
+      if (secret) {
+        try { history.replaceState(null, '', location.pathname + location.search) }
+        catch { /* The session is established even if the link fragment cannot be removed. */ }
+        startupAttemptId = undefined
+      }
+      activateConnection(view)
+    }
+    needsInitialization = false
+  } catch (failure) {
+    if (controller.signal.aborted) return
+    initializationFailed.value = true
+    diagnostic('session.initialization_failed', { status: failure instanceof ApiError ? failure.status : null, role })
+    const rejected = failure instanceof ApiError && [401, 403, 404].includes(failure.status)
+    needsInitialization = !rejected && !navigator.onLine
+    error.value = !rejected ? 'Связь с сервером не установлена. Повторите подключение.'
+      : displayRoom ? 'Получите новую ссылку общего экрана у ведущего.'
+      : room ? 'Комната недоступна. Проверьте ссылку приглашения.' : 'Откройте ссылку ведущего из терминала.'
+  } finally {
+    initializeCheck = undefined
+    busy.value = false
+    if (controller.signal.aborted && pageActive && !document.hidden && needsInitialization) void initializeSession()
+  }
+}
+
+onMounted(() => {
   window.addEventListener('pagehide', suspendConnection)
   window.addEventListener('pageshow', resumeConnection)
+  window.addEventListener('offline', networkOffline)
+  window.addEventListener('online', networkOnline)
   document.addEventListener('visibilitychange', syncVisibility)
   themeTimer = window.setInterval(() => {
     if (!document.hidden && waitingStage.value) topicIndex.value++
   }, 2000)
-  try {
-    if (displayRoom) {
-      const secret = new URLSearchParams(location.hash.slice(1)).get('display')
-      if (secret) {
-        history.replaceState(null, '', location.pathname)
-        await api('/rooms/' + displayRoom + '/display/session', { secret })
-      }
-      connect(await api<Snapshot>('/rooms/' + displayRoom + '/state?role=display'))
-    } else if (room) {
-      const path = '/rooms/' + room
-      try {
-        const view = await api<Snapshot>(path + '/state?role=player')
-        restoringSeat.value = true
-        connect(view)
-      } catch (failure) {
-        if (!(failure instanceof ApiError) || failure.status !== 401) throw failure
-        invitation.value = await api<Invitation>(path + '/invitation')
-      }
-    } else {
-      const secret = new URLSearchParams(location.hash.slice(1)).get('host')
-      if (secret) {
-        history.replaceState(null, '', location.pathname + location.search)
-        await api('/host/session', { secret })
-      }
-      connect(await api<Snapshot>('/host/home'))
-    }
-  } catch (failure) {
-    diagnostic('session.initialization_failed', { status: failure instanceof ApiError ? failure.status : null, role: room ? 'player' : 'host' })
-    error.value = displayRoom ? 'Получите новую ссылку общего экрана у ведущего.' : room ? 'Комната недоступна. Проверьте ссылку приглашения.' : 'Откройте ссылку ведущего из терминала.'
-  } finally {
-    busy.value = false
-  }
+  void initializeSession()
 })
 
 onUnmounted(() => {
-  window.clearInterval(themeTimer)
-  window.clearTimeout(recoveryCopyTimer)
+  clearInterval(themeTimer)
+  clearTimeout(recoveryCopyTimer)
+  activeUpload?.request?.abort()
+  packCheck?.abort()
   window.removeEventListener('pagehide', suspendConnection)
   window.removeEventListener('pageshow', resumeConnection)
+  window.removeEventListener('offline', networkOffline)
+  window.removeEventListener('online', networkOnline)
   document.removeEventListener('visibilitychange', syncVisibility)
   suspendConnection()
 })
+
+let entryAttempt: { fingerprint: string; id: string } | undefined
 
 async function join() {
   if (busy.value || !room || recoveryRequest.value) return
@@ -428,17 +812,27 @@ async function join() {
   error.value = ''
   try {
     const base = '/rooms/' + room
-    const response = joinMode.value === 'code'
-      ? await api<{requestId?:string}>(base + '/recover', { code: recovery.value.replaceAll('–', '') })
-      : await api<{requestId?:string}>(base + (joinMode.value === 'request' ? '/recover/name' : '/join'), { name: name.value })
+    const mode = joinMode.value
+    const payload = mode === 'code' ? { code: recovery.value.replaceAll('–', '').trim() } : { name: name.value.trim() }
+    const path = mode === 'code' ? '/recover' : mode === 'request' ? '/recover/name' : '/join'
+    const fingerprint = JSON.stringify([room, mode, payload])
+    if (entryAttempt?.fingerprint !== fingerprint) entryAttempt = { fingerprint, id: newId() }
+    const attemptId = entryAttempt.id
+    const response = await api<{requestId?:string}>(base + path, { ...payload, attemptId })
+    entryAttempt = undefined
     if (response.requestId) {
+      recoveryClaimId = attemptId
       recoveryRequest.value = response.requestId
-      recoveryTimer = window.setTimeout(finishRecovery, 1800)
+      recoveryUntil = Date.now() + 120000
+      recoveryAccepted = false
+      scheduleRecoveryCheck()
       return
     }
-    connect(await api<Snapshot>('/rooms/' + room + '/state?role=player'))
+    activateConnection(await api<Snapshot>(base + '/state?role=player'))
   } catch (failure) {
     const code = failure instanceof ApiError ? failure.code : ''
+    if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500
+        && failure.status !== 408 && failure.status !== 429) entryAttempt = undefined
     const messages: Record<string, string> = {
       ROOM_FULL: 'Все места заняты.',
       INVALID_NAME: 'Введите имя от 1 до 24 символов.',
@@ -446,6 +840,9 @@ async function join() {
       GAME_STARTED: 'Партия уже началась. Если у вас есть место, воспользуйтесь повторным входом.',
       RECOVERY_UNAVAILABLE: 'Место с таким именем не найдено или игрок ещё подключён.',
       RECOVERY_PENDING: 'Запрос по этому месту уже ждёт решения ведущего.',
+      RECOVERY_EXPIRED: 'Время запроса истекло. Отправьте новый запрос ведущему.',
+      RECOVERY_RATE_LIMIT: 'Слишком много попыток. Подождите и попробуйте снова.',
+      REQUEST_TIMEOUT: 'Сервер долго не отвечает. Попробуйте войти ещё раз.',
     }
     joinError.value = code
     if (code === 'NAME_TAKEN') {
@@ -459,29 +856,77 @@ async function join() {
 }
 
 function send(type: string, payload: object = {}, phaseId = snapshot.value?.game?.phaseId) {
-  if (!phaseId || channel?.readyState !== WebSocket.OPEN) return
-  if (type !== 'buzz.lockAck') error.value = ''
-  channel.send(JSON.stringify({ id: newId(), type, phaseId, payload }))
+  const socket = channel
+  if (!phaseId || !connected.value || socket?.readyState !== WebSocket.OPEN) return false
+  if (socket.bufferedAmount > 64 * 1024) {
+    failChannel(socket, 'send_queue')
+    return false
+  }
+  if (type === 'buzz.lockAck') {
+    socket.send(JSON.stringify({ id: newId(), type, phaseId, payload }))
+    return true
+  }
+  const fingerprint = JSON.stringify([type, changesScore(type) ? '' : phaseId, payload])
+  const previous = [...pendingCommands].find(([, command]) => command.fingerprint === fingerprint)
+  if (previous?.[1].timer !== undefined) return false
+  if (!previous && pendingCommands.size >= maxCommands) {
+    const expired = [...pendingCommands].find(([, command]) => command.timer === undefined)
+    if (expired) pendingCommands.delete(expired[0])
+    else {
+      error.value = 'Дождитесь подтверждения отправленных действий.'
+      return false
+    }
+  }
+  const id = previous?.[0] ?? newId()
+  const command: PendingCommand = { type, phaseId: previous?.[1].phaseId ?? phaseId, fingerprint }
+  command.timer = window.setTimeout(() => {
+    command.timer = undefined
+    if (type === 'room.start') starting.value = false
+    diagnostic('socket.command_timeout', { type })
+    updateCommandNotice()
+  }, commandTimeout)
+  pendingCommands.set(id, command)
+  error.value = ''
+  socket.send(JSON.stringify({ id, type, phaseId: command.phaseId, payload }))
+  return true
 }
 function transferPack(file: File, operation: NonNullable<typeof activeUpload>) {
-  return new Promise<{ status: number; body: Snapshot & {error?: {code?: string}} }>((resolve, reject) => {
+  return new Promise<{ status: number; body: (Snapshot & {error?: {code?: string}}) | null }>((resolve, reject) => {
     const request = new XMLHttpRequest()
+    let progressTimer: number | undefined
+    function timeout() {
+      reject(new ApiError(0, 'UPLOAD_TIMEOUT'))
+      request.abort()
+    }
+    function waitForProgress(time: number) {
+      clearTimeout(progressTimer)
+      progressTimer = window.setTimeout(timeout, time)
+    }
     request.open('POST', '/api/v1/rooms')
     operation.request = request
     request.responseType = 'json'
+    request.timeout = 17 * 60 * 1000
     request.setRequestHeader('X-SelfGame-Page', pageId)
     request.setRequestHeader('X-SelfGame-Import', operation.id)
     request.upload.onprogress = event => {
+      waitForProgress(35000)
       if (event.lengthComputable && event.total) {
         uploadProgress.value = Math.max(uploadProgress.value ?? 0, Math.min(29, Math.round(event.loaded / event.total * 30)))
         uploadBytes.value = uploadSize(event.loaded) + ' / ' + uploadSize(event.total)
       }
     }
-    request.upload.onload = () => { uploadProgress.value = Math.max(30, uploadProgress.value ?? 0) }
+    request.upload.onload = () => {
+      uploadProgress.value = Math.max(30, uploadProgress.value ?? 0)
+      waitForProgress(135000)
+    }
     request.onload = () => resolve({ status: request.status, body: request.response })
-    request.onerror = () => reject(new Error('Upload failed'))
+    request.onerror = () => reject(new ApiError(0, 'UPLOAD_FAILED'))
     request.onabort = () => reject(new DOMException('Import cancelled', 'AbortError'))
-    request.send(file)
+    request.ontimeout = timeout
+    request.onloadend = () => clearTimeout(progressTimer)
+    waitForProgress(35000)
+    try { request.send(file) }
+    catch (failure) { clearTimeout(progressTimer); reject(failure) }
   })
 }
 async function uploadPack(file?: File) {
@@ -496,21 +941,25 @@ async function uploadPack(file?: File) {
   const operation = { id: newId() }
   activeUpload = operation
   uploadFailure.value = null
+  uploadNotice.value = ''
   error.value = ''
   try {
     const response = await transferPack(file, operation)
-    if (response.status < 200 || response.status >= 300) {
+    if (response.status < 200 || response.status >= 300 || !response.body) {
       const code = response.body?.error?.code
-      if (code !== 'IMPORT_CANCELLED') uploadFailure.value = code === 'PACK_INCOMPLETE' ? 'incomplete' : 'invalid'
+      if (code !== 'IMPORT_CANCELLED') showUploadFailure(code)
       return
     }
     checkResult.value = undefined
     topicIndex.value = 0
     uploadProgress.value = 100
-    if (!snapshot.value || response.body.revision >= snapshot.value.revision) snapshot.value = response.body
+    if (snapshot.value?.role === 'host' && response.body.roomId === snapshot.value.roomId
+        && response.body.revision >= snapshot.value.revision) snapshot.value = response.body
     await new Promise(resolve => window.setTimeout(resolve, 220))
   } catch (failure) {
-    if (!(failure instanceof DOMException && failure.name === 'AbortError')) uploadFailure.value = 'invalid'
+    if (!(failure instanceof DOMException && failure.name === 'AbortError')) {
+      showUploadFailure(failure instanceof ApiError ? failure.code : 'UPLOAD_FAILED')
+    }
   } finally {
     activeUpload = undefined
     busy.value = false
@@ -518,13 +967,35 @@ async function uploadPack(file?: File) {
   }
 }
 
-function probeMedia(asset: CheckAsset, source: string): Promise<boolean> {
+function showUploadFailure(code?: string) {
+  const messages: Record<string, string> = {
+    IMPORT_BUSY: 'Пак уже загружается в другой вкладке. Дождитесь окончания загрузки.',
+    GAME_ACTIVE: 'Партия уже идёт. Загрузите другой пак после завершения игры.',
+    GAME_CHANGED: 'Состояние комнаты изменилось во время подготовки. Проверьте лобби и повторите загрузку.',
+    ROOM_STORAGE_UNAVAILABLE: 'Сервер не подтвердил сохранение пака. Проверьте лобби перед повтором.',
+    UPLOAD_TIMEOUT: 'Загрузка или подготовка пака заняла слишком много времени. Проверьте лобби перед повтором.',
+    IMPORT_TIMEOUT: 'Подготовка пака заняла слишком много времени. Проверьте лобби перед повтором.',
+    PREPARATION_TIMEOUT: 'Подготовка пака заняла слишком много времени. Проверьте лобби перед повтором.',
+    REQUEST_TIMEOUT: 'Сервер не успел подтвердить загрузку. Проверьте лобби перед повтором.',
+    UPLOAD_FAILED: 'Связь прервалась во время загрузки. Проверьте лобби перед повтором.',
+    FILE_TOO_LARGE: 'Архив или одно из вложений превышает допустимый размер.',
+    ARCHIVE_TOO_LARGE: 'Архив превышает допустимый размер.',
+    MEDIA_TOO_LARGE: 'Вложение превышает допустимый размер.',
+  }
+  if (code && messages[code]) uploadNotice.value = messages[code]
+  else uploadFailure.value = code === 'PACK_INCOMPLETE' ? 'incomplete' : 'invalid'
+}
+
+function probeMedia(asset: CheckAsset, source: string, signal: AbortSignal): Promise<boolean> {
   return new Promise(resolve => {
+    if (signal.aborted) { resolve(false); return }
     const picture = asset.mime.startsWith('image/')
     const element = picture ? new Image() : document.createElement(asset.mime.startsWith('audio/') ? 'audio' : 'video')
     const timer = window.setTimeout(() => finish(false), 10000)
+    const cancel = () => finish(false)
     function finish(ok: boolean) {
       window.clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
       element.onerror = element.onload = null
       if (element instanceof HTMLMediaElement) {
         element.onloadeddata = null
@@ -538,6 +1009,7 @@ function probeMedia(asset: CheckAsset, source: string): Promise<boolean> {
       element.onloadeddata = () => finish(true)
     } else element.onload = () => finish(true)
     element.onerror = () => finish(false)
+    signal.addEventListener('abort', cancel, { once: true })
     element.src = source
   })
 }
@@ -545,25 +1017,40 @@ function probeMedia(asset: CheckAsset, source: string): Promise<boolean> {
 async function checkPack() {
   const roomView = snapshot.value
   if (!roomView || checking.value) return
+  const controller = new AbortController()
+  packCheck = controller
+  const deadline = window.setTimeout(() => controller.abort(new ApiError(0, 'REQUEST_TIMEOUT')), 240000)
   checking.value = true
   checkResult.value = undefined
   error.value = ''
   try {
     const result = await api<{total: number; issues: CheckIssue[]; media: CheckAsset[]}>
-      ('/rooms/' + roomView.roomId + '/check?probe=true', {})
+      ('/rooms/' + roomView.roomId + '/check?probe=true', {}, 'POST', { signal: controller.signal, timeoutMs: 130000 })
     checkProgress.value = { done: result.total - result.media.length, total: result.total }
     const queue = [...result.media]
     await Promise.all(Array.from({length: Math.min(4, queue.length)}, async () => {
-      for (let asset = queue.shift(); asset; asset = queue.shift()) {
-        if (!await probeMedia(asset, mediaPath(roomView, asset.id) + '&preflight=true')) {
+      for (let asset = queue.shift(); asset && !controller.signal.aborted; asset = queue.shift()) {
+        if (!await probeMedia(asset, mediaPath(roomView, asset.id) + '&preflight=true', controller.signal)) {
           result.issues.push({ id: asset.id, cards: asset.cards, mime: asset.mime, code: 'BROWSER_MEDIA_UNREADABLE' })
         }
         if (checkProgress.value) checkProgress.value.done++
       }
     }))
+    if (controller.signal.aborted) throw controller.signal.reason
     checkResult.value = result
-  } catch { error.value = 'Проверка пака не завершилась. Повторите попытку.' }
-  finally { checking.value = false; checkProgress.value = undefined }
+  } catch (failure) {
+    if (!controller.signal.aborted || failure instanceof ApiError) error.value = 'Проверка пака не завершилась. Повторите попытку.'
+  } finally {
+    clearTimeout(deadline)
+    packCheck = undefined
+    checking.value = false
+    checkProgress.value = undefined
+  }
+}
+
+function togglePackCheck() {
+  if (packCheck) packCheck.abort()
+  else void checkPack()
 }
 
 async function copyInvite() {
@@ -582,14 +1069,24 @@ async function copyInvite() {
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav><small v-if="room || snapshot?.role === 'player'" class="header-context player-room-id">Комната <strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
-  <aside v-if="reconnectExhausted" class="connection-notice">
-    <p role="status">Соединение с сервером потеряно. После перезапуска сервера понадобится новая ссылка.</p>
-    <button type="button" @click="reconnectManually">Повторить подключение</button>
+  <aside v-if="reconnectExhausted || reconnecting" class="connection-notice">
+    <p role="status">{{ reconnectExhausted ? 'Связь с сервером потеряна.' : waitingForNetwork ? 'Ожидаем подключения к сети.' : 'Восстанавливаем связь с сервером…' }}</p>
+    <button v-if="reconnectExhausted || waitingForNetwork" type="button" @click="reconnectManually">Повторить подключение</button>
+  </aside>
+  <aside v-if="commandNotice" class="connection-notice">
+    <p role="status">{{ commandNotice }}</p>
+    <button type="button" @click="dismissCommandNotice">Проверено</button>
+  </aside>
+  <aside v-if="uploadNotice" class="connection-notice">
+    <p role="alert">{{ uploadNotice }}</p>
+    <button type="button" @click="uploadNotice = ''">Закрыть</button>
   </aside>
   <main :class="{ 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
     <div v-if="playerSurface || waitingStage || playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '')" class="ambient-shapes" aria-hidden="true"></div>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
-    <Builder v-if="builderOpened" v-show="screen === 'builder'" />
+    <div v-if="builderOpened" v-show="screen === 'builder' && !!snapshot" class="builder-surface">
+      <Builder :active="screen === 'builder' && !!snapshot" />
+    </div>
     <section v-if="restoringSeat && snapshot" class="panel player-return" role="status">
       <small class="player-kicker">{{ snapshot.packName || 'Своя игра' }} · {{ playStage ? 'Игра' : 'Лобби' }}</small>
       <h1>Возвращаем в игру</h1>
@@ -688,7 +1185,7 @@ async function copyInvite() {
           @close="hideSettings" @save="send('room.settings', $event); hideSettings()">
           <div class="pack-preflight">
             <div><h3>Быстрая проверка пака</h3><p>Загрузка и воспроизведение фото, видео и аудио.</p></div>
-            <button type="button" :disabled="checking" @click="checkPack">{{ checking ? 'Проверяем…' : checkResult ? 'Повторить' : 'Проверить' }}</button>
+            <button type="button" @click="togglePackCheck">{{ checking ? 'Отменить проверку' : checkResult ? 'Повторить' : 'Проверить' }}</button>
             <div v-if="checkProgress || checkResult" class="preflight-result">
               <progress aria-label="Проверено вложений" :value="checkProgress?.done ?? (checkResult?.total || 1)" :max="checkProgress?.total || checkResult?.total || 1"></progress>
               <p v-if="checkProgress" role="status">Проверяем вложения · {{ checkProgress.done }} из {{ checkProgress.total }}</p>
@@ -735,7 +1232,9 @@ async function copyInvite() {
       <small class="player-kicker">{{ invitationTitle }} · {{ joinUnavailable === 'started' ? 'Игра началась' : 'Лобби' }}</small>
       <h1>{{ joinUnavailable === 'full' ? 'Комната заполнена' : 'Вход недоступен' }}</h1>
       <p role="status">{{ joinUnavailable === 'full' ? 'Все места заняты. Если вы уже играли в этой комнате, вернитесь на своё место.' : 'Партия уже началась. Если у вас есть место, воспользуйтесь повторным входом.' }}</p>
+      <p v-if="error" role="alert" class="error">{{ error }}</p>
       <button type="button" class="primary" @click="exitNameConflict('code')">Вернуть своё место</button>
+      <button type="button" class="seat-link" :disabled="checkingInvitation" @click="refreshInvitation">{{ checkingInvitation ? 'Проверяем…' : 'Проверить доступность' }}</button>
     </section>
     <section v-else-if="room && joinMode !== 'name'" class="panel player-return seat-recovery">
       <small>{{ invitationTitle }} · {{ joinUnavailable === 'started' ? 'Игра началась' : 'Лобби' }}</small>
@@ -769,12 +1268,17 @@ async function copyInvite() {
       <h1>Вход в игру</h1>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <p v-else-if="busy" role="status">Открываем комнату…</p>
+      <button v-if="initializationFailed" type="button" class="primary" :disabled="busy" @click="initializeSession">Повторить подключение</button>
+      <button v-else-if="!busy" type="button" class="primary" :disabled="checkingInvitation" @click="refreshInvitation">
+        {{ checkingInvitation ? 'Проверяем…' : 'Проверить доступность' }}
+      </button>
     </section>
     <section v-else-if="!snapshot" class="panel entry join-panel">
       <div class="panel-head"><div><small>Своя игра</small><h1>{{ displayRoom ? 'Общий экран' : 'Ведущий' }}</h1></div></div>
       <div class="join-body">
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <p v-else-if="busy" role="status">Открываем лобби…</p>
+        <button v-if="initializationFailed" type="button" class="primary" :disabled="busy" @click="initializeSession">Повторить подключение</button>
       </div>
     </section>
     <aside v-if="uploadFailure === 'incomplete'" class="upload-toast" role="alert">
@@ -799,10 +1303,13 @@ async function copyInvite() {
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <template #actions><button @click="renameOpen = false">Отмена</button><button class="primary" form="host-rename">Сохранить имя</button></template>
     </UiDialog>
-    <UiDialog v-if="isHost && pendingRecovery" title="Возврат места" class="host-summary-dialog" @close="resolveRecovery(false)">
+    <UiDialog v-if="isHost && connected && pendingRecovery" :key="pendingRecovery.id" title="Возврат места" class="host-summary-dialog"
+      controlled-dismiss :block-dismiss="decidingRecovery" @dismiss="resolveRecovery(false)">
       <div class="dialog-summary inline"><strong>{{ pendingRecovery.name }}</strong><small>Место {{ pendingRecovery.seat + 1 }}<template v-if="snapshot?.game"> · {{ snapshot.game.scores[pendingRecovery.player] ?? 0 }} очков</template></small></div>
       <p>Игрок запрашивает доступ с другого устройства. Очки и право хода сохранятся. Управление перейдёт на новое устройство.</p>
-      <template #actions><button @click="resolveRecovery(false)">Отмена</button><button class="primary" @click="resolveRecovery(true)">Передать место</button></template>
+      <p v-if="decidingRecovery" role="status">Отправляем решение…</p>
+      <p v-if="recoveryDecisionError" role="alert" class="error">{{ recoveryDecisionError }}</p>
+      <template #actions><button :disabled="decidingRecovery" @click="resolveRecovery(false)">Отклонить</button><button class="primary" :disabled="decidingRecovery" @click="resolveRecovery(true)">Передать место</button></template>
     </UiDialog>
     <UiDialog v-if="playerToRemove" title="Удалить игрока?" class="host-summary-dialog" @close="playerToRemove = undefined">
       <p>Удалить участника из лобби и освободить его место?</p>

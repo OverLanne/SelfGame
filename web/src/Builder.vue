@@ -3,15 +3,21 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
-import { api, ApiError } from './api'
+import { api, ApiError, withRequestDeadline } from './api'
 import { newId, type Difficulty, type DraftView, type Mode, type Question, type Topic } from './draft'
 
+const { active } = defineProps<{ active: boolean }>()
 const stages = ['Раунды', 'Темы', 'Вопросы', 'Проверка и экспорт']
 const difficulties: Difficulty[] = ['easy', 'medium', 'hard']
 const difficultyLabel = { easy: 'Лёгкие', medium: 'Средние', hard: 'Сложные' }
 
 const library = ref<{id: string; title: string; rounds?: number; progress?: { ready: number; required: number }}[]>([])
 const showLibrary = ref(false)
+const libraryOffset = ref(0)
+const libraryMore = ref(false)
+const libraryLoading = ref(false)
+const libraryError = ref(false)
+let libraryRequest: AbortController | undefined
 const archiveInput = ref<HTMLInputElement>()
 const duration = ref<number>()
 const fileTypes = 'image/png,image/jpeg,image/gif,image/webp,audio/wav,audio/mpeg,audio/ogg,video/mp4,video/webm,.wav,.mp3,.ogg,.mp4,.webm'
@@ -31,6 +37,7 @@ const dirty = ref(false)
 let timer: number | undefined
 let queue: Promise<boolean> = Promise.resolve(true)
 let topicSave: Promise<boolean> = Promise.resolve(true)
+const archiveTimeoutMs = 17 * 60 * 1000
 
 const path = computed(() => '/drafts/' + draft.value?.draftId)
 const activeTopics = computed(() => draft.value?.draft.topics.filter(item =>
@@ -104,6 +111,7 @@ interface Confirmation {
 }
 const confirmation = ref<Confirmation & { settle: (accepted: boolean) => void }>()
 function askConfirmation(options: Confirmation) {
+  confirmation.value?.settle(false)
   return new Promise<boolean>(settle => { confirmation.value = { ...options, settle } })
 }
 function counted(value: number, forms: [string, string, string]) {
@@ -167,13 +175,15 @@ watch(reviewAssets, async (ids, _, onCleanup) => {
   onCleanup(() => request.abort())
   attachmentStatus.value = 'checking'
   try {
-    for (let index = 0; index < ids.length; index += 6) {
-      const batch = ids.slice(index, index + 6)
-      const results = await Promise.all(batch.map(id => fetch(photoPath(id), { method: 'HEAD', signal: request.signal })))
-      if (request.signal.aborted) return
-      if (results.some(result => !result.ok)) { attachmentStatus.value = 'missing'; return }
-    }
-    attachmentStatus.value = 'available'
+    const available = await withRequestDeadline(async signal => {
+      for (let index = 0; index < ids.length; index += 6) {
+        const batch = ids.slice(index, index + 6)
+        const results = await Promise.all(batch.map(id => fetch(photoPath(id), { method: 'HEAD', signal })))
+        if (results.some(result => !result.ok)) return false
+      }
+      return true
+    }, { signal: request.signal, timeoutMs: 30000 })
+    if (!request.signal.aborted) attachmentStatus.value = available ? 'available' : 'missing'
   } catch {
     if (!request.signal.aborted) attachmentStatus.value = 'missing'
   }
@@ -231,23 +241,26 @@ const pasteText = ref('')
 const pastedTopics = computed(() => {
   const names = new Set(topics.value.map(item => item.name.trim().toLocaleLowerCase('ru')))
   const text = separators.filter(item => selectedSeparators.value.includes(item.label))
-    .reduce((source, item) => source.replace(item.pattern, '\0'), pasteText.value)
+    .reduce((source, item) => source.replace(item.pattern, '\0'), pasteText.value.slice(0, 48000))
   return text.split('\0').map(name => name.trim()).filter(name => {
     const key = name.toLocaleLowerCase('ru')
     if (!key || name.length > 120 || names.has(key)) return false
     names.add(key)
     return true
-  })
+  }).slice(0, Math.min(200, 200 - (draft.value?.draft.topics.length ?? 0) +
+    topicSlots.value.filter(item => item && !item.name.trim()).length))
 })
 async function insertTopics() {
   if (!await topicSave) return
   const free = topicSlots.value.flatMap((item, index) => item?.name.trim() ? [] : [index])
   let next = topicSlots.value.length
-  for (const name of pastedTopics.value) {
+  const roundId = draft.value?.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : null
+  const topics = pastedTopics.value.map(name => {
     const slot = free.shift() ?? next++
     const item = topicSlots.value[slot]
-    if (!await patch('upsertTopic', { topicId: item?.id ?? newId(), roundId: item?.roundId ?? null, slot, name })) return
-  }
+    return { topicId: item?.id ?? newId(), roundId: item?.roundId ?? roundId, slot, name }
+  })
+  if (!topics.length || !await patch('upsertTopics', { topics })) return
   pasteText.value = ''
   pasteOpen.value = false
 }
@@ -357,12 +370,46 @@ function pickMedia(accept: string) {
 }
 function attachSelectedMedia(event: Event) { if (mediaSide.value) void attachPhoto(event, mediaSide.value) }
 
-async function loadLibrary() {
-  try { library.value = await api('/drafts') }
-  catch { error.value = 'Не удалось открыть список паков.' }
+async function loadLibrary(offset = libraryOffset.value) {
+  libraryRequest?.abort()
+  const request = new AbortController()
+  libraryRequest = request
+  libraryLoading.value = true
+  libraryError.value = false
+  try {
+    const query = showLibrary.value ? 'offset=' + offset : 'ids=' + encodeURIComponent(recent.value.join(','))
+    const page = await api<{ drafts: typeof library.value; more: boolean }>('/drafts?' + query,
+      undefined, 'GET', { signal: request.signal })
+    if (!request.signal.aborted) {
+      library.value = page.drafts
+      libraryMore.value = page.more
+      libraryOffset.value = offset
+    }
+  } catch {
+    if (!request.signal.aborted) libraryError.value = true
+  } finally {
+    if (libraryRequest === request) {
+      libraryLoading.value = false
+      libraryRequest = undefined
+    }
+  }
+}
+function showSavedPacks() {
+  showLibrary.value = !showLibrary.value
+  libraryOffset.value = 0
+  library.value = []
+  void loadLibrary()
+}
+function changeLibraryPage(direction: number) {
+  void loadLibrary(Math.max(0, libraryOffset.value + direction * 20))
 }
 onMounted(loadLibrary)
-onBeforeUnmount(() => window.clearTimeout(timer))
+onBeforeUnmount(() => {
+  window.clearTimeout(timer)
+  libraryRequest?.abort()
+  confirmation.value?.settle(false)
+})
+watch(() => active, visible => { if (!visible) resolveConfirmation(false) })
 
 async function open(id?: string, imported?: DraftView) {
   saving.value = true
@@ -395,13 +442,20 @@ async function patch(type: string, payload: object) {
   saving.value = true
   error.value = ''
   try {
-    draft.value = await api<DraftView>(path.value, {
+    const target = path.value
+    const operation = {
       operationId: newId(), baseRevision: draft.value.revision, type, payload,
-    }, 'PATCH')
+    }
+    try {
+      draft.value = await api<DraftView>(target, operation, 'PATCH')
+    } catch (failure) {
+      if (failure instanceof ApiError && ![0, 504].includes(failure.status)) throw failure
+      draft.value = await api<DraftView>(target, operation, 'PATCH')
+    }
     return true
   } catch (failure) {
     const code = failure instanceof ApiError ? failure.code : ''
-    if (code === 'CONFIRMATION_REQUIRED') {
+    if (code === 'CONFIRMATION_REQUIRED' && !('confirm' in payload)) {
       const options = type === 'setRounds'
         ? roundReduction(draft.value, (payload as { count: number }).count)
         : { title: 'Удалить тему?', message: 'Тема и её карточки будут удалены из пака.' }
@@ -417,6 +471,13 @@ async function patch(type: string, payload: object) {
     }
     return false
   } finally { saving.value = false }
+}
+
+function trackTopicSave(operation: Promise<boolean>) {
+  const tracked = operation.finally(() => {
+    if (topicSave === tracked) topicSave = Promise.resolve(true)
+  })
+  topicSave = tracked
 }
 
 function loadFields() {
@@ -498,18 +559,18 @@ function updateTopic(event: Event, slot: number, item?: Topic) {
   const name = (event.target as HTMLInputElement).value
   if (!draft.value || (!item && !name.trim())) return
   const roundId = draft.value.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : item?.roundId ?? null
-  topicSave = topicSave.then(() => patch('upsertTopic', { topicId: item?.id ?? newId(), roundId, slot, name }))
+  trackTopicSave(topicSave.then(() => patch('upsertTopic', { topicId: item?.id ?? newId(), roundId, slot, name })))
 }
 
 async function addTopic() {
   if (!await topicSave || !draft.value || saving.value) return
   const roundId = draft.value.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : null
-  topicSave = patch('upsertTopic', { topicId: newId(), roundId, slot: topicSlots.value.length, name: '' })
+  trackTopicSave(patch('upsertTopic', { topicId: newId(), roundId, slot: topicSlots.value.length, name: '' }))
 }
 
 async function removeTopic(item: Topic) {
   if (!await topicSave || saving.value) return
-  topicSave = patch('removeTopic', { topicId: item.id })
+  trackTopicSave(patch('removeTopic', { topicId: item.id }))
 }
 
 function photoPath(id: string) {
@@ -519,8 +580,20 @@ function photoPath(id: string) {
 async function readMedia(file: File) {
   if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
     if (file.size > 8 * 1024 * 1024) throw new Error('Image size')
-    const bitmap = await createImageBitmap(file)
-    bitmap.close()
+    const image = new Image()
+    const source = URL.createObjectURL(file)
+    let timer: number | undefined
+    try {
+      image.src = source
+      await Promise.race([
+        image.decode(),
+        new Promise<never>((_, reject) => { timer = window.setTimeout(reject, 8000) }),
+      ])
+    } finally {
+      window.clearTimeout(timer)
+      image.removeAttribute('src')
+      URL.revokeObjectURL(source)
+    }
     return
   }
   if (file.size > 250 * 1024 * 1024) throw new Error('Media size')
@@ -557,9 +630,11 @@ async function attachPhoto(event: Event, side: 'prompt' | 'answer') {
   error.value = ''
   try {
     await readMedia(file)
-    const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file })
-    if (!response.ok) throw new Error('Upload')
-    const photo = await response.json()
+    const photo = await withRequestDeadline(async signal => {
+      const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file, signal })
+      if (!response.ok) throw new Error('Upload')
+      return response.json()
+    }, { timeoutMs: archiveTimeoutMs })
     if (await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id }) && side === 'prompt') {
       cutoff.value = undefined
     }
@@ -589,10 +664,15 @@ async function writeArchive() {
   const filename = exportName.value.trim() || 'pack.zip'
   try {
     // Request the path while the browser still has the original click.
-    const handle = await savePicker?.call(window, {
+    let handle: SaveHandle | undefined
+    try {
+      handle = await savePicker?.call(window, {
       suggestedName: filename,
       types: [{ description: 'Архив пака', accept: { 'application/zip': ['.zip'] } }],
-    })
+      })
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'SecurityError')) throw error
+    }
     if (step.value === 1 && !await topicSave) return
     if (!await saveQuestion()) return
     if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
@@ -600,22 +680,30 @@ async function writeArchive() {
     if (step.value === 0 && roundCount.value !== draft.value.draft.rounds.length &&
         !await patch('setRounds', { count: roundCount.value })) return
     saving.value = true
-    const response = await fetch('/api/v1' + path.value + '/exports', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ revision: draft.value.revision }),
-    })
-    if (!response.ok) throw new Error('Export')
-    if (handle && response.body) {
-      const writer = await handle.createWritable()
-      await response.body.pipeTo(writer)
-    } else {
-      const file = await response.blob()
+    const target = path.value
+    const revision = draft.value.revision
+    if (!handle) {
+      const ticket = await api<{ path: string }>(target + '/exports', { revision, filename }, 'POST', { timeoutMs: 135000 })
       const link = document.createElement('a')
-      link.href = URL.createObjectURL(file)
+      link.href = ticket.path
       link.download = filename
       link.click()
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      return
     }
+    const destination = handle
+    await withRequestDeadline(async signal => {
+      const response = await fetch('/api/v1' + target + '/exports', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision }), signal,
+      })
+      if (!response.ok || !response.body) throw new Error('Export')
+      const writer = await destination.createWritable()
+      if (signal.aborted) {
+        void writer.abort(signal.reason).catch(() => {})
+        throw signal.reason
+      }
+      await response.body.pipeTo(writer, { signal })
+    }, { timeoutMs: archiveTimeoutMs })
   } catch (failure) {
     if (!(failure instanceof DOMException && failure.name === 'AbortError')) error.value = 'Не удалось сохранить архив.'
   } finally { saving.value = false }
@@ -629,9 +717,12 @@ async function importArchive(event: Event) {
   saving.value = true
   error.value = ''
   try {
-    const response = await fetch('/api/v1/drafts/import', { method: 'POST', body: file })
-    if (response.status !== 201) throw new Error('Import')
-    await open(undefined, await response.json() as DraftView)
+    const imported = await withRequestDeadline(async signal => {
+      const response = await fetch('/api/v1/drafts/import', { method: 'POST', body: file, signal })
+      if (response.status !== 201) throw new Error('Import')
+      return await response.json() as DraftView
+    }, { timeoutMs: archiveTimeoutMs })
+    await open(undefined, imported)
   } catch { error.value = 'Не удалось открыть архив. Выберите ZIP пака из конструктора.' }
   finally { saving.value = false }
 }
@@ -655,8 +746,14 @@ async function close() {
     <ul class="draft-library">
       <li v-for="item in visibleLibrary" :key="item.id"><strong>{{ item.title || 'Без названия' }}</strong><small v-if="item.rounds">Раундов · {{ item.rounds }}</small><div v-if="item.progress" class="draft-mini"><small>{{ item.progress.ready }} из {{ item.progress.required }}</small><progress aria-label="Готовые вопросы" :value="item.progress.ready" :max="item.progress.required"></progress></div><button :disabled="saving" @click="open(item.id)">Открыть ↗</button></li>
     </ul>
-    <p v-if="!visibleLibrary.length" class="muted">Черновиков пока нет.</p>
-    <button class="library-link" @click="showLibrary = !showLibrary">{{ showLibrary ? '← Недавние черновики' : 'Все сохранённые паки →' }}</button>
+    <p v-if="libraryLoading" class="muted" role="status">Загружаем список…</p>
+    <p v-else-if="libraryError" class="error" role="alert">Не удалось открыть список паков. <button @click="loadLibrary()">Обновить</button></p>
+    <p v-else-if="!visibleLibrary.length" class="muted">Черновиков пока нет.</p>
+    <template v-if="showLibrary && (libraryOffset || libraryMore)">
+      <button class="library-link" :disabled="libraryLoading || !libraryOffset" @click="changeLibraryPage(-1)">Назад</button>
+      <button class="library-link" :disabled="libraryLoading || !libraryMore" @click="changeLibraryPage(1)">Далее</button>
+    </template>
+    <button class="library-link" @click="showSavedPacks">{{ showLibrary ? '← Недавние черновики' : 'Все сохранённые паки →' }}</button>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
   </section>
   <section v-else class="builder workspace" :class="{ 'matrix-pool-screen': step === 3 && matrix && pooled }">
@@ -819,7 +916,7 @@ async function close() {
     </div>
     <footer v-if="step > 0" class="fill"><span>Заполнение пака</span><progress :value="percent" max="100"></progress><strong>{{ draft.progress.ready }} из {{ draft.progress.required }} вопросов　·　{{ percent }}%</strong></footer>
   </section>
-  <UiDialog v-if="confirmation" :title="confirmation.title" @close="resolveConfirmation(false)">
+  <UiDialog v-if="active && confirmation" :title="confirmation.title" @close="resolveConfirmation(false)">
     <p>{{ confirmation.message }}</p>
     <ul v-if="confirmation.rounds" class="reduction-rounds">
       <li v-for="item in confirmation.rounds" :key="item.number">
@@ -829,14 +926,14 @@ async function close() {
     </ul>
     <template #actions><button @click="resolveConfirmation(false)">{{ confirmation.keep ?? 'Отмена' }}</button><button class="danger" @click="resolveConfirmation(true)">{{ confirmation.remove ?? 'Подтвердить' }}</button></template>
   </UiDialog>
-  <UiDialog v-if="pasteOpen" title="Вставить список тем" class="paste-dialog" :block-dismiss="saving" @close="pasteOpen = false">
+  <UiDialog v-if="active && pasteOpen" title="Вставить список тем" class="paste-dialog" :block-dismiss="saving" @close="pasteOpen = false">
     <p class="paste-hint">Темы займут первые свободные поля.</p>
-    <label>Названия тем<textarea v-model="pasteText" autofocus placeholder="Кино, Музыка, Природа"></textarea></label>
+    <label>Названия тем<textarea v-model="pasteText" maxlength="48000" autofocus placeholder="Кино, Музыка, Природа"></textarea></label>
     <details><summary>Разделители <small>{{ selectedSeparators.length }} из {{ separators.length }}</small></summary><div class="separator-options"><label v-for="option in separators" :key="option.label"><input v-model="selectedSeparators" type="checkbox" :value="option.label"><code aria-hidden="true">{{ option.symbol }}</code><span>{{ option.label }}</span></label></div></details>
     <h3>Предпросмотр</h3><ol class="paste-preview"><li v-for="name in pastedTopics" :key="name">{{ name }}</li></ol>
     <template #actions><small class="paste-count">К вставке: {{ pastedTopics.length }}</small><button @click="pasteOpen = false">Отмена</button><button class="primary" :disabled="!pastedTopics.length || saving" @click="insertTopics">Вставить ({{ pastedTopics.length }})</button></template>
   </UiDialog>
-  <UiDialog v-if="mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" @close="mediaSide = null">
+  <UiDialog v-if="active && mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" @close="mediaSide = null">
     <div v-if="mediaSide === 'answer' && canReusePrompt" class="media-origin">
       <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Та же запись, что в вопросе</strong><small>На разборе продолжится с точки остановки</small></button>
       <button :aria-pressed="!!selectedMedia && !reusesPrompt" :disabled="saving" @click="pickMedia(fileTypes)"><strong>Отдельный файл…</strong><small>Выбрать на устройстве</small></button>
@@ -859,13 +956,13 @@ async function close() {
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
     <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia" class="remove-media" :disabled="saving" @click="removePhoto(mediaSide)">Удалить</button><button @click="mediaSide = null">Отмена</button><button class="primary" :disabled="saving || invalidCutoff" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
-  <UiDialog v-if="previewOpen" title="Предпросмотр карточки" class="builder-preview-dialog" @close="previewOpen = false">
+  <UiDialog v-if="active && previewOpen" title="Предпросмотр карточки" class="builder-preview-dialog" @close="previewOpen = false">
     <div class="segmented preview-tabs"><button :aria-pressed="previewSide === 'prompt'" @click="previewSide = 'prompt'">Вопрос</button><button :aria-pressed="previewSide === 'answer'" @click="previewSide = 'answer'">Ответ</button></div>
     <h3>{{ previewSide === 'prompt' ? prompt : answer }}</h3>
     <MediaView v-if="previewMedia" :key="previewSide" :src="photoPath(previewMedia.id)" :mime="previewMedia.mime" :cutoff-ms="previewCutoff" label="Медиа карточки" />
     <small v-if="previewMedia && previewCutoff" class="preview-timing">Фрагмент вопроса · 0:00 — {{ mediaTime(previewCutoff) }}</small>
   </UiDialog>
-  <UiDialog v-if="conflict" title="Конфликт правок" @close="conflict = false">
+  <UiDialog v-if="active && conflict" title="Конфликт правок" @close="conflict = false">
     <p>В другой вкладке изменён пак. Ваш вариант сохранён в форме.</p>
     <div v-if="compared" class="review-columns">
       <section class="builder-panel"><h3>Ваша версия</h3><p>{{ prompt }}</p><p>{{ answer }}</p></section>
@@ -873,10 +970,10 @@ async function close() {
     </div>
     <template #actions><button @click="conflict = false">Отмена</button><button v-if="!compared" class="primary" @click="compareVersions">Сравнить версии</button><button v-else class="primary" @click="useServerVersion">Открыть версию сервера</button></template>
   </UiDialog>
-  <UiDialog v-if="autosaveFailed" title="Ошибка автосохранения" @close="autosaveFailed = false">
+  <UiDialog v-if="active && autosaveFailed" title="Ошибка автосохранения" @close="autosaveFailed = false">
     <p>Связь потеряна. Введённое осталось в форме.</p><template #actions><button class="primary" @click="autosaveFailed = false; saveQuestion()">Повторить</button></template>
   </UiDialog>
-  <UiDialog v-if="exportOpen" :title="savePicker ? 'Сохранить архив' : 'Скачать архив'" @close="exportOpen = false">
+  <UiDialog v-if="active && exportOpen" :title="savePicker ? 'Сохранить архив' : 'Скачать архив'" @close="exportOpen = false">
     <label>Имя файла<input v-model.trim="exportName"></label>
     <p class="muted">{{ savePicker ? 'Место сохранения выбирается в системном диалоге.' : 'Папку можно выбрать, если включён запрос места сохранения в браузере.' }}</p>
     <template #actions><button @click="exportOpen = false">Отмена</button><button class="primary" @click="writeArchive">{{ savePicker ? 'Сохранить' : 'Скачать ZIP' }}</button></template>

@@ -6,15 +6,22 @@ use crate::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
     routing::{get, post},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
-use tokio::sync::Semaphore;
+use std::{
+    collections::HashMap,
+    fs::File,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -24,6 +31,17 @@ struct Store {
     photos: PathBuf,
     writer: Arc<Semaphore>,
     readers: Arc<Semaphore>,
+    archives: Arc<Semaphore>,
+    downloads: Arc<Semaphore>,
+    prepared: Arc<Mutex<HashMap<Uuid, PreparedExport>>>,
+}
+
+struct PreparedExport {
+    draft: Uuid,
+    file: File,
+    size: u64,
+    filename: String,
+    permit: OwnedSemaphorePermit,
 }
 
 pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
@@ -33,11 +51,18 @@ pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
         photos,
         writer: Arc::new(Semaphore::new(1)),
         readers: Arc::new(Semaphore::new(4)),
+        archives: Arc::new(Semaphore::new(2)),
+        downloads: Arc::new(Semaphore::new(2)),
+        prepared: Arc::default(),
     };
     Router::new()
         .route("/api/v1/drafts", post(create).get(list))
         .route("/api/v1/drafts/{id}", get(read).patch(update))
         .route("/api/v1/drafts/{id}/exports", post(export))
+        .route(
+            "/api/v1/drafts/{id}/exports/{ticket}",
+            get(download).head(download_metadata),
+        )
         .route("/api/v1/drafts/{id}/assets", post(upload_photo))
         .route("/api/v1/drafts/{id}/assets/{photo}", get(preview_photo))
         .route("/api/v1/drafts/import", post(import))
@@ -60,19 +85,32 @@ fn database(error: impl std::fmt::Display) -> ApiError {
 }
 
 impl Store {
+    async fn archive_slot(&self, headers: &HeaderMap) -> Result<OwnedSemaphorePermit, ApiError> {
+        self.lobby.verify_host(headers).await?;
+        self.archives
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "DRAFT_BUSY"))
+    }
+
     async fn access<T: Send + 'static>(
         &self,
         headers: HeaderMap,
         write: bool,
         operation: impl FnOnce(Connection) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
-        self.lobby.verify_host(&headers)?;
+        self.lobby.verify_host(&headers).await?;
         let pool = if write { &self.writer } else { &self.readers };
-        let permit = pool.clone().acquire_owned().await.map_err(database)?;
+        let permit = tokio::time::timeout(Duration::from_secs(5), pool.clone().acquire_owned())
+            .await
+            .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "DRAFT_BUSY"))?
+            .map_err(database)?;
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let conn = Connection::open(path).map_err(database)?;
+            conn.busy_timeout(Duration::from_secs(3))
+                .map_err(database)?;
             operation(conn)
         })
         .await
@@ -119,10 +157,11 @@ async fn create(
         .access(headers, true, move |db| {
             let draft = Draft::new(trim_limit(input.title, 120)?);
             db.execute(
-                "INSERT INTO drafts(id, body) VALUES (?, ?)",
+                "INSERT INTO drafts(id, body, summary) VALUES (?, ?, ?)",
                 params![
                     draft.id.to_string(),
-                    serde_json::to_string(&draft).map_err(database)?
+                    serde_json::to_string(&draft).map_err(database)?,
+                    serde_json::to_string(&Summary::of(&draft)).map_err(database)?,
                 ],
             )
             .map_err(database)?;
@@ -160,7 +199,7 @@ async fn read_question(
         .await
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Summary {
     id: Uuid,
     title: String,
@@ -168,31 +207,93 @@ struct Summary {
     progress: crate::pack::Progress,
 }
 
+impl Summary {
+    fn of(draft: &Draft) -> Self {
+        Self {
+            id: draft.id,
+            title: draft.title.clone(),
+            rounds: draft.rounds.len(),
+            progress: draft.progress(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LibraryQuery {
+    offset: Option<u32>,
+    ids: Option<String>,
+}
+
+#[derive(Serialize)]
+struct LibraryPage {
+    drafts: Vec<Summary>,
+    more: bool,
+}
+
+fn draft_summary(summary: Option<String>, draft: Option<String>) -> Result<Summary, ApiError> {
+    match summary {
+        Some(summary) => serde_json::from_str(&summary).map_err(database),
+        None => serde_json::from_str(&draft.ok_or_else(missing)?)
+            .map(|draft| Summary::of(&draft))
+            .map_err(database),
+    }
+}
+
 async fn list(
     State(store): State<Store>,
+    Query(query): Query<LibraryQuery>,
     headers: HeaderMap,
-) -> Result<Json<Vec<Summary>>, ApiError> {
+) -> Result<Json<LibraryPage>, ApiError> {
     store
-        .access(headers, false, |db| {
+        .access(headers, false, move |db| {
+            if let Some(ids) = query.ids {
+                let mut statement = db.prepare(
+                    "SELECT summary, CASE WHEN summary IS NULL THEN body END FROM drafts WHERE id=?"
+                ).map_err(database)?;
+                let drafts = ids
+                    .split(',')
+                    .take(8)
+                    .filter_map(|id| Uuid::parse_str(id).ok())
+                    .map(|id| {
+                        statement
+                            .query_row([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+                            .optional()
+                            .map_err(database)
+                            .and_then(|row| {
+                                row.map(|(summary, body)| draft_summary(summary, body))
+                                    .transpose()
+                            })
+                    })
+                    .filter_map(Result::transpose)
+                    .collect::<Result<_, _>>()?;
+                return Ok(Json(LibraryPage {
+                    drafts,
+                    more: false,
+                }));
+            }
             let mut statement = db
-                .prepare("SELECT body FROM drafts ORDER BY updated_at DESC, rowid DESC")
+                .prepare(
+                    "SELECT summary, CASE WHEN summary IS NULL THEN body END FROM drafts
+                          ORDER BY updated_at DESC, rowid DESC LIMIT 21 OFFSET ?",
+                )
                 .map_err(database)?;
             let bodies = statement
-                .query_map([], |row| row.get::<_, String>(0))
+                .query_map([query.offset.unwrap_or_default()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
                 .map_err(database)?;
-            let summaries = bodies
-                .map(|body| {
-                    let draft: Draft =
-                        serde_json::from_str(&body.map_err(database)?).map_err(database)?;
-                    Ok(Summary {
-                        id: draft.id,
-                        rounds: draft.rounds.len(),
-                        progress: draft.progress(),
-                        title: draft.title,
-                    })
+            let mut summaries = bodies
+                .map(|row| {
+                    let (summary, body) = row.map_err(database)?;
+                    draft_summary(summary, body)
                 })
                 .collect::<Result<Vec<_>, ApiError>>()?;
-            Ok(Json(summaries))
+            let more = summaries.len() > 20;
+            summaries.truncate(20);
+            Ok(Json(LibraryPage {
+                drafts: summaries,
+                more,
+            }))
         })
         .await
 }
@@ -204,6 +305,15 @@ struct Update {
     base_revision: u64,
     #[serde(flatten)]
     edit: Edit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopicEdit {
+    topic_id: Uuid,
+    slot: Option<usize>,
+    round_id: Option<Uuid>,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -225,11 +335,9 @@ enum Edit {
     SetTopicMode {
         mode: TopicMode,
     },
-    UpsertTopic {
-        topic_id: Uuid,
-        slot: Option<usize>,
-        round_id: Option<Uuid>,
-        name: String,
+    UpsertTopic(TopicEdit),
+    UpsertTopics {
+        topics: Vec<TopicEdit>,
     },
     RemoveTopic {
         topic_id: Uuid,
@@ -304,12 +412,12 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             draft.rounds.resize_with(count, Uuid::new_v4);
         }
         Edit::SetTopicMode { mode } => draft.topic_mode = mode,
-        Edit::UpsertTopic {
+        Edit::UpsertTopic(TopicEdit {
             topic_id,
             slot,
             round_id,
             name,
-        } => {
+        }) => {
             let name = trim_limit(name, 120)?;
             if round_id.is_some_and(|id| !draft.rounds.contains(&id)) {
                 return Err(invalid());
@@ -354,6 +462,14 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     name,
                     questions: Vec::new(),
                 });
+            }
+        }
+        Edit::UpsertTopics { topics } => {
+            if topics.is_empty() || topics.len() > 200 {
+                return Err(invalid());
+            }
+            for topic in topics {
+                edit(draft, Edit::UpsertTopic(topic))?;
             }
         }
         Edit::RemoveTopic { topic_id, confirm } => {
@@ -551,9 +667,10 @@ async fn update(
             }
             draft.revision += 1;
             tx.execute(
-                "UPDATE drafts SET body=?, updated_at=unixepoch() WHERE id=?",
+                "UPDATE drafts SET body=?, summary=?, updated_at=unixepoch() WHERE id=?",
                 params![
                     serde_json::to_string(&draft).map_err(database)?,
+                    serde_json::to_string(&Summary::of(&draft)).map_err(database)?,
                     id.to_string()
                 ],
             )
@@ -563,6 +680,12 @@ async fn update(
                 params![id.to_string(), input.operation_id.to_string(), i64::try_from(draft.revision).map_err(database)?],
             )
             .map_err(database)?;
+            if draft.revision > 4096 {
+                tx.execute(
+                    "DELETE FROM draft_receipts WHERE draft_id=? AND applied_revision<=?",
+                    params![id.to_string(), i64::try_from(draft.revision - 4096).map_err(database)?],
+                ).map_err(database)?;
+            }
             tx.commit().map_err(database)?;
             Ok(Json(view(draft)))
         })
@@ -572,6 +695,7 @@ async fn update(
 #[derive(Deserialize)]
 struct Export {
     revision: u64,
+    filename: Option<String>,
 }
 
 async fn export(
@@ -580,17 +704,91 @@ async fn export(
     headers: HeaderMap,
     Json(input): Json<Export>,
 ) -> Result<axum::response::Response, ApiError> {
-    let photos = store.photos.clone();
-    let content = store
+    let permit = store.archive_slot(&headers).await?;
+    let download_permit = store
+        .downloads
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "DRAFT_BUSY"))?;
+    let revision = input.revision;
+    let draft = store
         .access(headers, false, move |db| {
             let draft = load(&db, id)?;
-            if draft.revision != input.revision {
+            if draft.revision != revision {
                 return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
             }
-            archive::encode(draft, &photos)
+            Ok(draft)
         })
         .await?;
-    archive::response(content).await
+    let photos = store.photos.clone();
+    let (content, size) = archive::prepare(move |check| {
+        let _permit = permit;
+        let file = archive::encode(draft, &photos, check)?;
+        let size = file.metadata().map_err(database)?.len();
+        Ok((file, size))
+    })
+    .await?;
+    if let Some(filename) = input.filename {
+        let ticket = Uuid::new_v4();
+        store.prepared.lock().unwrap().insert(
+            ticket,
+            PreparedExport {
+                draft: id,
+                file: content,
+                size,
+                filename,
+                permit: download_permit,
+            },
+        );
+        let prepared = store.prepared.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            prepared.lock().unwrap().remove(&ticket);
+        });
+        return Ok(
+            Json(json!({"path": format!("/api/v1/drafts/{id}/exports/{ticket}")})).into_response(),
+        );
+    }
+    archive::response(content, size, "pack.zip", download_permit).await
+}
+
+async fn download_metadata(
+    State(store): State<Store>,
+    Path((id, ticket)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    store.lobby.verify_host(&headers).await?;
+    let prepared = store.prepared.lock().unwrap();
+    let export = prepared
+        .get(&ticket)
+        .filter(|export| export.draft == id)
+        .ok_or_else(missing)?;
+    Ok(archive::download_headers(export.size, &export.filename).into_response())
+}
+
+async fn download(
+    State(store): State<Store>,
+    Path((id, ticket)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    store.lobby.verify_host(&headers).await?;
+    let transfer = {
+        let mut prepared = store.prepared.lock().unwrap();
+        if prepared
+            .get(&ticket)
+            .is_none_or(|transfer| transfer.draft != id)
+        {
+            return Err(missing());
+        }
+        prepared.remove(&ticket).unwrap()
+    };
+    archive::response(
+        transfer.file,
+        transfer.size,
+        &transfer.filename,
+        transfer.permit,
+    )
+    .await
 }
 
 async fn import(
@@ -598,23 +796,24 @@ async fn import(
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    store.lobby.verify_host(&headers)?;
+    let permit = store.archive_slot(&headers).await?;
     let photos = store.photos.clone();
     let file = archive::receive(body, &photos).await?;
-    let mut draft = store
-        .access(headers.clone(), false, move |_| {
-            archive::decode(file, &photos, false)
-        })
-        .await?;
+    let mut draft = archive::prepare(move |check| {
+        let _permit = permit;
+        archive::decode_with_progress(file, &photos, false, check, |_, _| Ok(()))
+    })
+    .await?;
     draft.id = Uuid::new_v4();
     draft.revision = 0;
     let result = store
         .access(headers, true, move |db| {
             db.execute(
-                "INSERT INTO drafts(id, body) VALUES (?, ?)",
+                "INSERT INTO drafts(id, body, summary) VALUES (?, ?, ?)",
                 params![
                     draft.id.to_string(),
-                    serde_json::to_string(&draft).map_err(database)?
+                    serde_json::to_string(&draft).map_err(database)?,
+                    serde_json::to_string(&Summary::of(&draft)).map_err(database)?,
                 ],
             )
             .map_err(database)?;
@@ -630,18 +829,21 @@ async fn upload_photo(
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<assets::Media>), ApiError> {
-    store.lobby.verify_host(&headers)?;
+    let permit = store.archive_slot(&headers).await?;
+    store
+        .access(headers, false, move |db| load(&db, id).map(|_| ()))
+        .await?;
     let photos = store.photos.clone();
     let input = archive::receive_limited(body, &photos, assets::MEDIA_LIMIT).await?;
-    let media = store
-        .access(headers, false, move |db| {
-            load(&db, id)?;
-            let mut staging = tempfile::NamedTempFile::new_in(&photos).map_err(database)?;
-            let media = assets::copy_and_hash(input, staging.as_file_mut(), assets::MEDIA_LIMIT)?;
-            assets::install(staging, &media, &photos)?;
-            Ok(media)
-        })
-        .await?;
+    let media = archive::prepare(move |check| {
+        let _permit = permit;
+        let mut staging = tempfile::NamedTempFile::new_in(&photos).map_err(database)?;
+        let media =
+            assets::copy_and_hash(input, staging.as_file_mut(), assets::MEDIA_LIMIT, check)?;
+        assets::install(staging, &media, &photos, check)?;
+        Ok(media)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(media)))
 }
 
