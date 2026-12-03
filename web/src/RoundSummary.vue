@@ -83,7 +83,7 @@ function signed(value: number) {
 .round-change-values { display: contents }
 .final-change:not(.positive,.negative) { color: #adb0bd }
 .final-change b { min-width: 39px; text-align: right }
-.final-change progress { flex: 1; width: 0; max-width: 190px; min-width: 0 }
+.final-change progress { color: inherit; accent-color: currentColor; flex: 1; width: 0; max-width: 190px; min-width: 0 }
 .final-change small { order: 1; flex: 0 0 77px; white-space: nowrap; color: #aeb0bf; font-size: 12px }
 @media(max-width: 620px) {
   .round-results { padding: 10px }

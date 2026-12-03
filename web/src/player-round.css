@@ -114,6 +114,7 @@
   background: conic-gradient(#7988ff var(--remaining), #363847 0);
   border-radius: 50%;
 }
+.player-signal-ring.expired { background: #ec686e; }
 .player-signal-button {
   display: grid;
   place-items: center;

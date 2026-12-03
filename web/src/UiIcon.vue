@@ -1,6 +1,12 @@
 <script setup lang="ts">
 defineProps<{ name: keyof typeof paths }>()
 const paths = {
+  rounds: 'M5 7h14M5 12h14M5 17h14M7 5v4m5 1v4m5 1v4',
+  cat: 'M4 12V5l5 3h6l5-3v7c0 4-3.5 6-8 6s-8-2-8-6Zm5 0h.1m5.9 0h.1M11 15h2',
+  auction: 'm10 4 5 5-4 4-5-5Zm3 7 6 6m-15 3h10',
+  players: 'M14 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-4-4M8 4a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm8 0a3 3 0 0 1 0 6',
+  alert: 'M12 3 2 21h20L12 3zm0 6v5m0 3v1',
+  paperclip: 'm9 15 7-7a2 2 0 0 1 3 3l-9 9a5 5 0 0 1-7-7L13 3a3.5 3.5 0 0 1 5 5l-9 9',
   back: 'M19 12H5m6-6-6 6 6 6',
   download: 'M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4',
   upload: 'M12 16V4m-5 5 5-5 5 5M5 16v4h14v-4',

@@ -19,7 +19,7 @@ const reading = computed(() => props.game.phase === 'reading')
 const receiving = computed(() => props.game.phase === 'buzz')
 const answering = computed(() => props.game.phase === 'answer')
 const myAnswer = computed(() => props.game.speaker === props.snapshot.playerId)
-const judge = computed(() => answering.value && !(props.remaining && props.remaining > 0))
+const judge = computed(() => answering.value && !props.game.settings.unlimitedAnswer && !(props.remaining && props.remaining > 0))
 const mediaMime = computed(() => props.game.question?.promptMime)
 const audio = computed(() => mediaMime.value?.startsWith('audio/'))
 const video = computed(() => mediaMime.value?.startsWith('video/'))
@@ -37,7 +37,7 @@ const total = computed(() => playback.value ? mediaTotal.value : 1000 * (reading
 const progress = computed(() => timer.value !== null && total.value > 0 ? Math.min(100, Math.max(0, timer.value / total.value * 100)) : 0)
 const active = computed(() => props.connected && receiving.value && props.game.canBuzz && (props.remaining ?? 0) > 0 && !sent.value)
 const timerTitle = computed(() => playback.value ? 'Воспроизведение' : reading.value ? 'Чтение вопроса'
-  : receiving.value ? 'Приём сигналов' : judge.value ? 'Ожидание решения' : myAnswer.value ? 'Устный ответ' : 'Время на ответ')
+  : receiving.value ? 'Приём сигналов' : answering.value && props.game.settings.unlimitedAnswer ? 'Устный ответ без ограничения времени' : judge.value ? 'Ожидание решения' : myAnswer.value ? 'Устный ответ' : 'Время на ответ')
 const buttonLabel = computed(() => judge.value || answering.value && !myAnswer.value ? 'Ожидаем' : answering.value ? 'Ваш ответ' : 'Ответить')
 const buttonIcon = computed(() => reading.value ? 'lock' : receiving.value ? 'signal' : myAnswer.value && !judge.value ? 'mic' : 'clock')
 const hint = computed(() => {
@@ -97,12 +97,12 @@ function buzz() {
         </div>
       </article>
       <section v-if="reading || receiving || answering" class="player-question-dock" :class="{ 'signal-open': active }">
-        <div class="player-signal-ring" :style="{ '--remaining': progress + '%' }">
+        <div class="player-signal-ring" :class="{ expired: judge || timer === 0 }" :style="{ '--remaining': progress + '%' }">
           <button type="button" class="player-signal-button" :disabled="!active" @click="buzz">
             <UiIcon :name="buttonIcon"/><span>{{ buttonLabel }}</span>
           </button>
         </div>
-        <div class="player-signal-summary"><small>{{ timerTitle }}</small><strong v-if="timer !== null" role="timer">{{ clockLabel(timer) }}</strong><p role="status">{{ hint }}</p></div>
+        <div class="player-signal-summary"><small>{{ timerTitle }}</small><strong v-if="timer !== null && timer > 0" role="timer">{{ clockLabel(timer) }}</strong><p role="status">{{ hint }}</p></div>
       </section>
     </template>
     <p v-if="error && !game.paused" class="error player-round-error" role="alert">{{ error }}</p>

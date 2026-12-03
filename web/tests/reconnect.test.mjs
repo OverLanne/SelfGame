@@ -77,6 +77,7 @@ test('Первое открытие ведущего из фона работа�
     let reads = 0
     await page.route('http://localhost/**', async route => {
       const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/host/network') return route.fulfill({ json: { origin: null } })
       if (path === '/api/v1/host/home') {
         reads++
         return route.fulfill({ json: home })

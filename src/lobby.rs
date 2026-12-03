@@ -1776,6 +1776,59 @@ fn pack_attachments(pack: &crate::pack::Draft) -> HashMap<String, PackAttachment
     ids
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseLobby {
+    phase_id: Uuid,
+}
+
+pub async fn close_lobby(
+    State(state): State<Lobby>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CloseLobby>,
+) -> Result<StatusCode, ApiError> {
+    check_origin(&headers)?;
+    let host = Session::Host(
+        cookie(&headers, "sg_host")
+            .ok_or_else(unauthorized)?
+            .to_owned(),
+    );
+    let _permit = state
+        .pack_import
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "IMPORT_BUSY"))?;
+    let mut room = state.inner.clone().lock_owned().await;
+    room.validate_session(&id, &host)?;
+    if !room
+        .game
+        .as_ref()
+        .is_some_and(|g| g.accepting_players() && g.phase_id() == input.phase_id)
+    {
+        return Err(ApiError::new(StatusCode::CONFLICT, "GAME_CHANGED"));
+    }
+    room.id = token();
+    room.socket_attempts
+        .retain(|session, _| matches!(session, Session::Host(_)));
+    room.recovery_attempts = RateWindow::new(Instant::now());
+    room.game = None;
+    room.pack = None;
+    room.pack_name = None;
+    room.pack_photos.clear();
+    room.import_progress = None;
+    room.seats.clear();
+    room.join_attempts.clear();
+    room.recovery.clear();
+    room.requests.clear();
+    room.display_key = None;
+    room.display_session = None;
+    room.display_claim = None;
+    room.revision += 1;
+    state.commit(room, None, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn reset_game(
     State(state): State<Lobby>,
     Path(id): Path<String>,

@@ -120,12 +120,20 @@ pub fn page_id(raw: Option<&str>) -> Option<Uuid> {
 }
 
 pub async fn request(State(log): State<Logger>, request: Request, next: Next) -> Response {
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0);
     let path = request.uri().path();
-    let document_route = path == "/" || path.starts_with("/join/");
+    let document_route = path == "/" || path.starts_with("/join/") || path.starts_with("/display/");
     let route = if path == "/" {
         "/".to_owned()
     } else if path.starts_with("/join/") {
         "/join/{room}".to_owned()
+    } else if path.starts_with("/display/") {
+        "/display/{room}".to_owned()
+    } else if path.starts_with("/assets/") {
+        "/assets/{file}".to_owned()
     } else if let Some(matched) = request.extensions().get::<MatchedPath>() {
         matched.as_str().to_owned()
     } else {
@@ -155,6 +163,12 @@ pub async fn request(State(log): State<Logger>, request: Request, next: Next) ->
         .get("sec-fetch-user")
         .is_some_and(|value| value == "?1");
     let navigation = (document_route && method == Method::GET).then(Uuid::new_v4);
+    if document_route || route.ends_with("/join") || route.ends_with("/live") {
+        log.event(
+            "http.request",
+            json!({"peer":peer,"route":route,"navigationId":navigation,"pageId":page}),
+        );
+    }
     let mut response = next.run(request).await;
     if let Some(nav) = navigation
         && let Ok(timing) = HeaderValue::from_str(&format!("sg-nav;desc=\"{nav}\""))
@@ -168,7 +182,7 @@ pub async fn request(State(log): State<Logger>, request: Request, next: Next) ->
     if !route.contains("/media/") || status.is_client_error() || status.is_server_error() {
         log.event(
             "http.response",
-            json!({"method":method.as_str(),"route":route,
+            json!({"peer":peer,"method":method.as_str(),"route":route,
             "pageId":page,"navigationId":navigation,"userNavigation":user_navigation,"status":status.as_u16(),"elapsedMs":started.elapsed().as_millis(),
             "code":response.extensions().get::<&'static str>()}),
         );

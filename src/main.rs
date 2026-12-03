@@ -100,7 +100,7 @@ async fn serve(
         "Ведущий: http://{}/#host={secret}",
         SocketAddr::new(browser_ip.parse()?, port)
     );
-    println!("Укажите LAN-адрес компьютера в ссылке приглашения для телефона.");
+    println!("Ссылка для телефона появится в лобби ведущего.");
     if restored {
         println!("Комната восстановлена. Ведущий продолжает активную партию вручную.");
     }
@@ -108,6 +108,17 @@ async fn serve(
     let app = Router::new()
         .route("/api/v1/host/session", post(lobby::host_session))
         .route("/api/v1/host/home", get(lobby::home))
+        .route("/api/v1/host/network", get(move |axum::extract::State(state): axum::extract::State<lobby::Lobby>, headers: axum::http::HeaderMap| async move {
+            state.verify_host(&headers).await?;
+            let ip = if addr.ip().is_unspecified() {
+                // Ask for the link-local multicast route so a default VPN route does not mask Wi-Fi. No packet is transmitted.
+                std::net::UdpSocket::bind("0.0.0.0:0").ok().and_then(|socket| {
+                    socket.connect("224.0.0.1:9").ok()?;
+                    Some(socket.local_addr().ok()?.ip())
+                })
+            } else { Some(addr.ip()) };
+            Ok::<_, lobby::ApiError>(axum::Json(json!({"origin":ip.filter(|ip| !ip.is_loopback() && !ip.is_unspecified()).map(|ip| format!("http://{}", SocketAddr::new(ip, port)))})))
+        }))
         .route("/api/v1/host/name", post(lobby::rename_host))
         .route("/api/v1/rooms", post(lobby::load_pack))
         .route("/api/v1/rooms/import/{id}", delete(lobby::cancel_import))
@@ -131,6 +142,7 @@ async fn serve(
             delete(lobby::remove_player),
         )
         .route("/api/v1/rooms/{room}/state", get(lobby::snapshot))
+        .route("/api/v1/rooms/{room}", delete(lobby::close_lobby))
         .route("/api/v1/rooms/{room}/reset", post(lobby::reset_game))
         .route("/api/v1/rooms/{room}/display", post(lobby::display_link))
         .route(
@@ -150,16 +162,21 @@ async fn serve(
             diagnostics::request,
         ));
     let (shutdown, stopping) = tokio::sync::oneshot::channel();
-    let listener = listener.tap_io(|stream| {
+    let connection_log = log.clone();
+    let listener = listener.tap_io(move |stream| {
+        connection_log.event("tcp.accept", json!({"peer":stream.peer_addr().ok()}));
         if let Err(error) = stream.set_nodelay(true) {
             eprintln!("Не удалось включить TCP_NODELAY: {error}");
         }
     });
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = stopping.await;
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = stopping.await;
+    })
+    .into_future();
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => result?,

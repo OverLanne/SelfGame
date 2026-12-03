@@ -3,10 +3,116 @@
 .firstTurn{margin-top:24px;font-size:14px;color:#b7b8c7}
 .firstTurn b{color:#e0e4ff}
 .topicCards{display:flex;justify-content:center;gap:10px;margin:24px 0 0}
-.topicCards b{border-radius:8px;background:#252940;border:1px solid #434b70;font-size:20px;padding:12px 18px;animation:roundArrival .3s ease-out both;animation-delay:calc(var(--i)*110ms)}
+.topicCards b{border-radius:8px;background:#252940;border:1px solid #434b70;font-size:20px;padding:12px 18px;animation:roundArrival .6s ease-out both;animation-delay:calc(var(--i)*110ms)}
 .announcement p{color:#c1c2d1}
 .topicCards{flex-wrap:wrap}
 .topicCards b{min-width:0;max-width:100%;overflow-wrap:anywhere}
 @keyframes roundArrival{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media(max-width:650px){.topicCards{display:grid;grid-template-columns:1fr 1fr}.topicCards b{padding:11px 5px;font-size:17px}.announcement{padding:32px 15px}}
 @media(prefers-reduced-motion:reduce){.announcement,.topicCards b{animation:none}}
+
+.announcement-scenes{display:grid;position:relative}
+.announcement-scenes>.announcement{grid-area:1/1;animation:none}
+.announcement-scene-leave-active{position:absolute;inset:0;transition:opacity .3s ease-out}
+.announcement-scene-leave-active{pointer-events:none}
+.announcement-scene-enter-active{z-index:1}
+
+.announcement-scene-leave-to{opacity:0}
+.round-columns>.live-question,.player-question-card,.game-board.building{animation:roundArrival .36s cubic-bezier(.2,.75,.25,1) both}
+@media(prefers-reduced-motion:reduce){
+  .announcement-scene-enter-active,.announcement-scene-leave-active{transition:none}
+  .round-columns>.live-question,.player-question-card,.game-board.building{animation:none}
+}
+
+.question-preparing{display:grid;align-content:center;justify-items:center;gap:16px;min-height:220px;text-align:center}
+.question-preparing h2{margin:0}
+.question-preparing>div{width:min(180px,75%);height:4px;background:#343542;border-radius:4px;overflow:hidden}
+.question-preparing i{display:block;height:100%;background:#7988ff;transform-origin:left;transition:transform .1s linear}
+@media(prefers-reduced-motion:reduce){.question-preparing>div{display:none}}
+
+@media(prefers-reduced-motion:no-preference){.round-scene-surface .hostRoundActions{animation:none}}
+
+.round-opening {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(155deg,#17181f 14%,#1c1e2d 100%);
+}
+.round-opening .topicCards b { background: #252940ed; }
+.announcement-shapes {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.announcement-shapes i {
+  position: absolute;
+  display: block;
+  width: 68%;
+  height: 122%;
+  top: 34%;
+  left: -17%;
+  border-radius: 64% 36% 57% 43% / 52% 67% 33% 48%;
+  transform: translate(-1%,4%) rotate(-13deg) scale(.97,.90);
+  background: #2e3968;
+  filter: blur(34px);
+  opacity: .66;
+  animation: morph-indigo 24s ease-in-out infinite alternate;
+}
+.announcement-shapes i:nth-child(2) {
+  width: 60%;
+  height: 91%;
+  top: -39%;
+  left: 65%;
+  border-radius: 39% 61% 47% 53% / 64% 43% 57% 36%;
+  transform: translate(1%,-2%) rotate(20deg) scale(.92,.87);
+  background: #313d70;
+  filter: blur(38px);
+  opacity: .48;
+  animation: morph-indigo 31s -12s ease-in-out infinite alternate-reverse;
+}
+.announcement-shapes i:nth-child(3) {
+  width: 55%;
+  height: 100%;
+  top: 75%;
+  left: 33%;
+  border-radius: 63% 37% 43% 57% / 62% 46% 54% 38%;
+  transform: translate(0,0) rotate(-7deg) scale(1.06,1);
+  background: #3a4273;
+  filter: blur(41px);
+  opacity: .55;
+  animation: morph-indigo 27s -7s ease-in-out infinite alternate;
+}
+@keyframes morph-indigo {
+  46% {
+    border-radius: 42% 58% 67% 33% / 38% 59% 41% 62%;
+    transform: translate(10%,-12%) rotate(6deg) scale(1.08,1.18);
+  }
+  100% {
+    border-radius: 65% 35% 41% 59% / 66% 32% 68% 34%;
+    transform: translate(18%,-4%) rotate(-17deg) scale(.93,.89);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .round-opening .announcement-shapes i { animation: none; }
+}
+
+
+@keyframes introFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .announcement-scenes > .round-opening { animation: introFade .65s ease-in-out both; }
+  .announcement-scenes > .round-opening.announcement-scene-leave-active { animation: none; }
+  .round-opening > :is(small,h1,p), .round-opening .topicCards b {
+    display: block;
+    animation: introFade .68s ease-in-out var(--intro-delay) both;
+  }
+  .round-opening > small { --intro-delay: .18s; }
+  .round-opening > h1 { --intro-delay: .38s; }
+  .round-opening > .round-size { --intro-delay: .52s; }
+  .round-opening > .firstTurn { --intro-delay: .62s; }
+  .round-opening .topicCards b { --intro-delay: calc(.62s + var(--i) * .11s); }
+}

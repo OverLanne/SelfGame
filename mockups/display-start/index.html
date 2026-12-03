@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Своя игра · Макеты общего экрана</title>
+  <style>
+    :root { color-scheme: dark; background: #0b0b0e; color: #f1f1f4; font: 16px/1.5 system-ui,sans-serif; }
+    * { box-sizing: border-box; }
+    body { width: min(1300px,100%); margin: 0 auto; padding: 30px clamp(16px,3vw,40px) 56px; }
+    h1,h2,h3,p { margin: 0; }
+    h1 { font-size: clamp(30px,5vw,44px); line-height: 1.15; letter-spacing: -.045em; margin: 10px 0 16px; }
+    h2 { font-size: 25px; margin: 32px 0 10px; letter-spacing: -.02em; }
+    h3 { font-size: 18px; }
+    a { color: #c5cdff; }
+    a:focus-visible { outline: 2px solid #a2adff; outline-offset: 4px; }
+    nav { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-bottom: 18px; border-bottom: 1px solid #333440; }
+    .description { color: #b8b9c7; font-size: 14px; }
+    .option { margin-bottom: 14px; padding: 15px; border: 1px solid #323239; border-radius: 11px; background: #16161c; }
+    .option > p { margin-top: 3px; }
+    .grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+    .board-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+    .option .grid,.option h3 + .screen { margin-top: 12px; }
+    figure { margin: 0; }
+    figcaption { margin-top: 7px; font-size: 14px; }
+    .screen { display: block; overflow: hidden; border-radius: 8px; border: 1px solid #3b3c49; background: #101017; }
+    .screen:hover { border-color: #858fe0; }
+    .screen img { display: block; width: 100%; height: auto; aspect-ratio: 1080 / 700; }
+    .live { display: inline-flex; align-items: center; min-height: 36px; margin-top: 8px; padding: 5px 9px; border: 1px solid #3e4463; border-radius: 7px; background: #202235; text-decoration: none; font-size: 14px; }
+    .live:hover { border-color: #858fe0; }
+    .board-grid .option > p { margin-bottom: 10px; }
+    @media (max-width: 850px) { .board-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+    @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <a href="../index.html#section-6">← К сверке интерфейса</a>
+  <h1>Общий экран</h1>
+  <nav aria-label="Разделы макетов">
+    <a href="#lobby">Лобби</a>
+    <a href="#announcement">Анонс и темы</a>
+    <a href="#board">Открытие поля</a>
+  </nav>
+
+  <section id="lobby">
+    <h2>Лобби · ожидание старта</h2>
+    <article class="option">
+      <h3>A · Строки с правилами</h3>
+      <p class="description">Статус и имя ведущего сверху. Параметры игры идут тремя строками, количество вынесено вправо.</p>
+      <div class="grid">
+        <figure>
+          <a class="screen" href="lobby-a-players.png"><img src="lobby-a-players.png" alt="Макет A · Лобби с восемью игроками" width="1080" height="700"></a>
+          <figcaption>С игроками · 8 из 10</figcaption>
+        </figure>
+        <figure>
+          <a class="screen" href="lobby-a-empty.png"><img src="lobby-a-empty.png" alt="Макет A · Пустое лобби" width="1080" height="700"></a>
+          <figcaption>Пока нет игроков</figcaption>
+        </figure>
+      </div>
+    </article>
+
+    <article class="option">
+      <h3>B · Карточки событий</h3>
+      <p class="description">Раунды показаны широкой карточкой. Ниже рядом стоят две карточки особых событий.</p>
+      <div class="grid">
+        <figure>
+          <a class="screen" href="lobby-b-players.png"><img loading="lazy" src="lobby-b-players.png" alt="Макет B · Лобби с восемью игроками" width="1080" height="700"></a>
+          <figcaption>С игроками · 8 из 10</figcaption>
+        </figure>
+        <figure>
+          <a class="screen" href="lobby-b-empty.png"><img loading="lazy" src="lobby-b-empty.png" alt="Макет B · Пустое лобби" width="1080" height="700"></a>
+          <figcaption>Пока нет игроков</figcaption>
+        </figure>
+      </div>
+    </article>
+
+    <article class="option">
+      <h3>C · Статус по центру</h3>
+      <p class="description">Крупный статус и имя ведущего по центру. Под ними три показателя с короткими пояснениями.</p>
+      <div class="grid">
+        <figure>
+          <a class="screen" href="lobby-c-players.png"><img loading="lazy" src="lobby-c-players.png" alt="Макет C · Лобби с восемью игроками" width="1080" height="700"></a>
+          <figcaption>С игроками · 8 из 10</figcaption>
+        </figure>
+        <figure>
+          <a class="screen" href="lobby-c-empty.png"><img loading="lazy" src="lobby-c-empty.png" alt="Макет C · Пустое лобби" width="1080" height="700"></a>
+          <figcaption>Пока нет игроков</figcaption>
+        </figure>
+      </div>
+    </article>
+  </section>
+
+  <section id="announcement">
+    <h2>Анонс первого раунда и темы</h2>
+    <p><a href="background.html">Посмотреть анимацию фона отдельно</a></p>
+    <div class="grid">
+      <article class="option">
+        <h3>Анонс первого раунда</h3>
+        <a class="screen" href="intro.png"><img loading="lazy" src="intro.png" alt="Раунд 1 · первым выбирает Анна" width="1080" height="700"></a>
+        <a class="live" href="preview.html?v=5&amp;scene=intro">Посмотреть анимацию ↗</a>
+      </article>
+      <article class="option">
+        <h3>Темы раунда</h3>
+        <a class="screen" href="themes.png"><img loading="lazy" src="themes.png" alt="Темы раунда · Музыка, История, Космос и Спорт" width="1080" height="700"></a>
+        <a class="live" href="preview.html?v=5&amp;scene=themes">Посмотреть анимацию ↗</a>
+      </article>
+    </div>
+  </section>
+
+  <section id="board">
+    <h2>Открытие игрового поля</h2>
+    <div class="grid board-grid">
+      <article class="option">
+        <h3>A · По темам</h3>
+        <p class="description">Сначала появляются названия тем. Затем вопросы открываются диагональной волной от верхнего левого угла к нижнему правому.</p>
+        <a class="screen" href="board-a.png"><img loading="lazy" src="board-a.png" alt="Все темы видны, вопросы открываются диагональной волной" width="1080" height="700"></a>
+        <a class="live" href="preview.html?v=5&amp;scene=board&amp;variant=a">Посмотреть открытие ↗</a>
+      </article>
+      <article class="option">
+        <h3>B · По номиналам</h3>
+        <p class="description">Колонки открываются слева направо. Полоска над сеткой показывает ход открытия.</p>
+        <a class="screen" href="board-b.png"><img loading="lazy" src="board-b.png" alt="Номиналы 100, 200 и 300 открылись, следующие ещё скрыты" width="1080" height="700"></a>
+        <a class="live" href="preview.html?v=5&amp;scene=board&amp;variant=b">Посмотреть открытие ↗</a>
+      </article>
+      <article class="option">
+        <h3>C · Всё поле сразу</h3>
+        <p class="description">Поле видно под небольшой плашкой. Она плавно исчезает, и вся сетка набирает яркость.</p>
+        <a class="screen" href="board-c.png"><img loading="lazy" src="board-c.png" alt="На затемнённой сетке плашка «Открываем игровое поле»" width="1080" height="700"></a>
+        <a class="live" href="preview.html?v=5&amp;scene=board&amp;variant=c">Посмотреть открытие ↗</a>
+      </article>
+    </div>
+  </section>
+</body>
+</html>

@@ -124,6 +124,7 @@ enum Phase {
     Field,
     Cat,
     Auction,
+    Preparing,
     Reading,
     Buzz,
     Answer,
@@ -146,6 +147,8 @@ pub struct Settings {
     read: u64,
     buzz: u64,
     answer: u64,
+    #[serde(default)]
+    unlimited_answer: bool,
     cats: usize,
     auctions: usize,
     penalty: bool,
@@ -160,6 +163,7 @@ impl Default for Settings {
             read: 8,
             buzz: 10,
             answer: 10,
+            unlimited_answer: false,
             cats: 0,
             auctions: 0,
             penalty: true,
@@ -348,6 +352,10 @@ impl Game {
             duration_ms.map(|ms| self.paused_at.unwrap_or(now) + Duration::from_millis(ms));
     }
 
+    fn prepare_question(&mut self, now: Instant) {
+        self.set_phase(Phase::Preparing, Some(1500), now);
+    }
+
     fn begin_reading(&mut self, now: Instant) {
         let clip = self
             .current()
@@ -381,6 +389,7 @@ impl Game {
             Phase::Field => "field",
             Phase::Cat => "cat",
             Phase::Auction => "auction",
+            Phase::Preparing => "preparing",
             Phase::Reading => "reading",
             Phase::Buzz => "buzz",
             Phase::Answer => "answer",
@@ -418,6 +427,14 @@ impl Game {
             "answerPhoto": (host || self.public_answer && (player.is_some() || self.current().question.answer_mime.as_deref().is_none_or(crate::assets::is_picture))).then(|| self.current().question.answer_photo.as_deref()).flatten(),
             })
         });
+        // Public metadata for the selected cell. The prompt stays private until reading.
+        let display_selection = (!host && player.is_none() && matches!(self.phase,
+            Phase::Cat | Phase::Auction | Phase::Preparing | Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Review
+        )).then(|| json!({
+            "topic": self.board.rounds[self.round][self.selection.0].name,
+            "points": self.value(self.selection.1),
+            "recipient": if matches!(self.current().event, Some(Event::Cat)) { self.exclusive.as_deref() } else { None },
+        }));
         let race = self.race.as_ref();
         let event = matches!(self.phase, Phase::Cat | Phase::Auction).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
@@ -437,14 +454,14 @@ impl Game {
                 })
             })
             .flatten();
-        let signal_order = if host {
+        let signal_order = if host || player.is_none() {
             race.map(|race| &race.entries)
         } else {
             None
         };
         json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
-            "settings":self.settings,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
+            "settings":self.settings,"displaySelection":display_selection,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
             "participants":self.participants, "catRecipient":host.then(|| self.cat_recipient()).flatten(),
             "readingRecipient":host.then(|| self.reading_recipient()).flatten(),
             "scoreLimit": SCORE_LIMIT,
@@ -483,24 +500,30 @@ impl Game {
         self.advance(now) || changed
     }
 
+    fn begin_answer(&mut self, now: Instant) {
+        let duration = (!self.settings.unlimited_answer).then(|| self.settings.answer * 1000);
+        self.set_phase(Phase::Answer, duration, now);
+    }
+
     fn advance(&mut self, now: Instant) -> bool {
         match self.phase {
-            Phase::Round => self.set_phase(Phase::Themes, Some(3000), now),
-            Phase::Themes => self.set_phase(Phase::Building, Some(900), now),
+            Phase::Round => self.set_phase(Phase::Themes, None, now),
+            Phase::Preparing => self.begin_reading(now),
+            Phase::Themes => self.set_phase(Phase::Building, Some(2800), now),
             Phase::Building => self.set_phase(Phase::Waiting, Some(1500), now),
             Phase::Waiting => self.set_phase(Phase::Field, None, now),
             Phase::Auction => {
                 self.exclusive = self.top_bid.as_ref().map(|(id, _)| id.clone());
-                self.begin_reading(now);
+                self.prepare_question(now);
             }
             Phase::Reading if self.exclusive.is_some() => {
                 self.speaker = self.exclusive.clone();
-                self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
+                self.begin_answer(now);
             }
             Phase::Reading => self.set_phase(Phase::Buzz, Some(self.settings.buzz * 1000), now),
             Phase::Buzz => self.set_phase(Phase::Review, None, now),
             Phase::Answer => self.deadline = None,
-            Phase::Review => {
+            Phase::Review if self.public_answer => {
                 self.race = None;
                 if self.board.rounds[self.round]
                     .iter()
@@ -528,7 +551,7 @@ impl Game {
                 } else {
                     self.round += 1;
                     self.round_start_scores = self.scores.clone();
-                    self.set_phase(Phase::Round, Some(2000), now);
+                    self.set_phase(Phase::Round, None, now);
                 }
             }
             _ => return false,
@@ -764,9 +787,6 @@ impl Game {
                 );
             }
             Action::Start {} if host && self.phase == Phase::Lobby => {
-                if online.is_empty() {
-                    return Err("NO_ONLINE_PLAYERS");
-                }
                 self.participants = online.to_vec();
                 self.chooser = self
                     .settings
@@ -792,7 +812,7 @@ impl Game {
                     };
                 }
                 self.start_review = false;
-                self.set_phase(Phase::Round, Some(2000), now);
+                self.set_phase(Phase::Round, None, now);
             }
             Action::RoomReview { open } if host && self.phase == Phase::Lobby => {
                 self.start_review = open;
@@ -827,7 +847,7 @@ impl Game {
                 }
                 if host {
                     self.exclusive = Some(target);
-                    self.begin_reading(now);
+                    self.prepare_question(now);
                 } else {
                     self.cat_nominee = Some(target);
                 }
@@ -851,6 +871,9 @@ impl Game {
                 }
                 self.bids.push((id.to_owned(), amount));
             }
+            Action::Advance {} if host && self.phase == Phase::Review && self.public_answer => {
+                self.advance(now);
+            }
             Action::Advance {}
                 if host
                     && matches!(
@@ -861,7 +884,6 @@ impl Game {
                             | Phase::Waiting
                             | Phase::Auction
                             | Phase::Reading
-                            | Phase::Review
                             | Phase::RoundComplete
                             | Phase::RoundSummary
                     ) =>
@@ -875,7 +897,7 @@ impl Game {
                         self.participants.contains(id) && Some(id) != self.chooser.as_ref()
                     }) =>
             {
-                self.begin_reading(now);
+                self.prepare_question(now);
             }
             Action::Choose { row, column }
                 if self.phase == Phase::Field
@@ -921,7 +943,7 @@ impl Game {
                             .collect();
                         self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now)
                     }
-                    _ => self.begin_reading(now),
+                    _ => self.prepare_question(now),
                 }
             }
             Action::Buzz {} if self.phase == Phase::Buzz => {
@@ -947,9 +969,15 @@ impl Game {
                 });
                 self.speaker = Some(id.to_owned());
                 self.verdict = None;
-                self.set_phase(Phase::Answer, Some(self.settings.answer * 1000), now);
+                self.begin_answer(now);
             }
-            Action::Publish {} if host && self.phase == Phase::Review => {
+            Action::Publish {}
+                if host
+                    && (self.phase == Phase::Review
+                        || self.phase == Phase::Answer
+                            && !self.settings.unlimited_answer
+                            && self.deadline.is_none_or(|end| end <= now)) =>
+            {
                 self.public_answer = true;
             }
             Action::Skip {}
@@ -983,6 +1011,7 @@ impl Game {
                     self.chooser = Some(speaker);
                 }
                 if correct
+                    || self.public_answer
                     || self.exclusive.is_some()
                     || self.attempted.len() == self.participants.len()
                 {
@@ -1043,9 +1072,12 @@ impl Game {
         {
             self.cat_nominee = None;
         }
-        if self.phase == Phase::Reading
+        if matches!(self.phase, Phase::Reading | Phase::Preparing)
             && self.exclusive.as_deref().is_some_and(|id| !is_online(id))
         {
+            if self.phase == Phase::Preparing {
+                self.begin_reading(now);
+            }
             self.pause_for_host_disconnect(now);
         }
     }
@@ -1144,7 +1176,10 @@ impl Game {
         if let Some(race) = &mut self.race {
             race.closed = true;
         }
-        self.deadline = remaining.and_then(|remaining| now.checked_add(remaining));
+        self.deadline = match self.phase {
+            Phase::Round | Phase::Themes => None,
+            _ => remaining.and_then(|remaining| now.checked_add(remaining)),
+        };
         self.pause_for_host_disconnect(now);
         Ok(())
     }
@@ -1196,6 +1231,35 @@ mod tests {
     }
 
     #[test]
+    fn host_can_start_without_players() {
+        let now = Instant::now();
+        let mut game = Game::new(Board {
+            rounds: vec![Vec::new()],
+            reserve: Vec::new(),
+        });
+        assert_eq!(
+            command(&mut game, Action::Start {}, None, &[], &[], now),
+            Ok(true)
+        );
+        assert!(game.participants.is_empty());
+        assert!(game.chooser.is_none());
+        assert!(game.phase == Phase::Round);
+        let later = now + Duration::from_secs(60);
+        assert!(!game.tick(later));
+        assert_eq!(
+            command(&mut game, Action::Advance {}, None, &[], &[], later),
+            Ok(true)
+        );
+        assert!(game.phase == Phase::Themes);
+        assert!(!game.tick(later + Duration::from_secs(60)));
+        assert_eq!(
+            command(&mut game, Action::Advance {}, None, &[], &[], later),
+            Ok(true)
+        );
+        assert!(game.phase == Phase::Building);
+    }
+
+    #[test]
     fn start_excludes_reserved_offline_seats() {
         let now = Instant::now();
         let mut game = Game::new(Board {
@@ -1204,10 +1268,6 @@ mod tests {
         });
         let seats = ["online", "offline"].map(str::to_owned);
         game.settings.first = Some(seats[1].clone());
-        assert_eq!(
-            command(&mut game, Action::Start {}, None, &seats, &[], now),
-            Err("NO_ONLINE_PLAYERS")
-        );
         assert_eq!(
             command(&mut game, Action::Start {}, None, &seats, &seats[..1], now),
             Ok(true)
@@ -1226,6 +1286,57 @@ mod tests {
             ),
             Err("NOT_PARTICIPATING")
         );
+    }
+
+    #[test]
+    fn oral_answer_deadline_respects_lobby_setting() {
+        let now = Instant::now();
+        let seats = ["first".to_string()];
+        for unlimited in [false, true] {
+            for exclusive in [false, true] {
+                let mut game = Game::new(Board {
+                    rounds: vec![Vec::new()],
+                    reserve: Vec::new(),
+                });
+                game.settings.unlimited_answer = unlimited;
+                game.participants = seats.to_vec();
+                if exclusive {
+                    game.exclusive = Some(seats[0].clone());
+                    game.set_phase(Phase::Reading, None, now);
+                    assert!(game.advance(now));
+                } else {
+                    game.set_phase(Phase::Buzz, Some(1000), now);
+                    command(
+                        &mut game,
+                        Action::Buzz {},
+                        Some("first"),
+                        &seats,
+                        &seats,
+                        now,
+                    )
+                    .unwrap();
+                }
+                assert!(game.phase == Phase::Answer);
+                assert_eq!(
+                    game.deadline,
+                    (!unlimited).then_some(now + Duration::from_secs(10))
+                );
+                let later = now + Duration::from_secs(600);
+                if unlimited {
+                    assert!(!game.tick(later));
+                }
+                command(
+                    &mut game,
+                    Action::Judge { correct: true },
+                    None,
+                    &seats,
+                    &seats,
+                    later,
+                )
+                .unwrap();
+                assert!(game.phase == Phase::Review);
+            }
+        }
     }
 
     #[test]
@@ -1427,6 +1538,64 @@ mod tests {
     }
 
     #[test]
+    fn chooser_waits_for_the_same_reveal_as_every_other_role() {
+        let now = Instant::now();
+        let seats = ["one".to_owned(), "two".to_owned()];
+        let mut game = Game::new(Board {
+            rounds: vec![vec![Row {
+                name: "Тема".into(),
+                cells: vec![Cell {
+                    question: question(),
+                    used: false,
+                    event: None,
+                }],
+            }]],
+            reserve: Vec::new(),
+        });
+        game.participants = seats.to_vec();
+        game.chooser = Some(seats[0].clone());
+        game.set_phase(Phase::Field, None, now);
+        command(
+            &mut game,
+            Action::Choose { row: 0, column: 0 },
+            Some("one"),
+            &seats,
+            &seats,
+            now,
+        )
+        .unwrap();
+        let roles = [
+            (true, None),
+            (false, Some("one")),
+            (false, Some("two")),
+            (false, None),
+        ];
+        assert!(!game.tick(now + Duration::from_millis(1499)));
+        for (host, player) in roles {
+            let view = game.view(host, player, now);
+            assert_eq!(view["phase"], "preparing");
+            assert!(view["question"].is_null());
+        }
+        let reveal = now + Duration::from_millis(1500);
+        assert!(game.tick(reveal));
+        for (host, player) in roles {
+            let view = game.view(host, player, reveal);
+            assert_eq!(view["phase"], "reading");
+            assert!(view["question"]["prompt"].is_string());
+            assert_eq!(view["remainingMs"], 8000);
+        }
+        let buzz = reveal + Duration::from_secs(8);
+        assert!(game.tick(buzz));
+        let review = buzz + Duration::from_secs(10);
+        assert!(game.tick(review));
+        assert!(game.view(false, None, review)["question"]["answer"].is_null());
+        assert!(command(&mut game, Action::Advance {}, None, &seats, &seats, review).is_err());
+        command(&mut game, Action::Publish {}, None, &seats, &seats, review).unwrap();
+        assert!(game.view(false, None, review)["question"]["answer"].is_string());
+        command(&mut game, Action::Advance {}, None, &seats, &seats, review).unwrap();
+    }
+
+    #[test]
     fn offline_cat_recipient_can_be_reassigned_without_losing_pause() {
         let now = Instant::now();
         let seats = ["chooser".into(), "alternative".into(), "recipient".into()];
@@ -1468,6 +1637,11 @@ mod tests {
             ),
             Ok(true)
         );
+        let display = game.view(false, None, now);
+        assert_eq!(display["displaySelection"]["recipient"], "recipient");
+        assert_eq!(display["displaySelection"]["topic"], "Тема");
+        assert!(display["question"].is_null());
+        assert!(game.view(false, Some("chooser"), now)["displaySelection"].is_null());
         let disconnected = now + Duration::from_secs(1);
         game.pause_if_recipient_offline(disconnected, |id| id != "recipient");
         let reassigned = disconnected + Duration::from_secs(30);
