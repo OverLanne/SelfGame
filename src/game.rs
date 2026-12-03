@@ -30,6 +30,8 @@ struct Row {
 
 #[derive(Deserialize, Serialize)]
 pub struct Board {
+    #[serde(default)]
+    warmup: bool,
     rounds: Vec<Vec<Row>>,
     #[serde(with = "crate::live_store::question_bank")]
     reserve: Vec<(String, Vec<Question>)>,
@@ -110,7 +112,47 @@ impl Board {
                     )
                 }),
         );
-        Self { rounds, reserve }
+        let warmup = pack.warmup.enabled;
+        if warmup {
+            let mut topic = pack
+                .warmup
+                .topics
+                .into_iter()
+                .filter(|t| pack.warmup.selected.is_none_or(|id| id == t.id))
+                .min_by_key(|_| Uuid::new_v4())
+                .expect("validated warmup topic");
+            topic
+                .questions
+                .retain(|q| !q.prompt.trim().is_empty() && !q.answer.trim().is_empty());
+            topic.questions.sort_by_cached_key(|_| Uuid::new_v4());
+            let mut cells = Vec::with_capacity(9);
+            for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+                cells.extend(
+                    topic
+                        .questions
+                        .iter()
+                        .filter(|q| q.difficulty == difficulty)
+                        .take(3)
+                        .map(|q| Cell {
+                            question: q.clone(),
+                            used: false,
+                            event: None,
+                        }),
+                );
+            }
+            rounds.insert(
+                0,
+                vec![Row {
+                    name: topic.name,
+                    cells,
+                }],
+            );
+        }
+        Self {
+            rounds,
+            reserve,
+            warmup,
+        }
     }
 }
 
@@ -374,8 +416,15 @@ impl Game {
         &self.board.rounds[self.round][self.selection.0].cells[self.selection.1]
     }
 
+    fn round_number(&self) -> usize {
+        self.round + 1 - usize::from(self.board.warmup)
+    }
+
     fn value(&self, column: usize) -> i64 {
-        ((column + 1) * (self.round + 1) * 100) as i64
+        if self.round_number() == 0 {
+            return 100;
+        }
+        ((column + 1) * self.round_number() * 100) as i64
     }
 
     pub fn view(&self, host: bool, player: Option<&str>, now: Instant) -> Value {
@@ -468,7 +517,7 @@ impl Game {
             "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host, player.is_some())),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
-            "round":self.round+1,"rounds":self.board.rounds.len(),"rows":rows,"question":question,
+            "round":self.round_number(),"warmup":self.board.warmup,"rounds":self.board.rounds.len()-usize::from(self.board.warmup),"rows":rows,"question":question,
             "roundTopics": self.board.rounds[self.round].len(),
             "roundQuestions": self.board.rounds[self.round].iter().map(|row| row.cells.len()).sum::<usize>(),
             "played":self.board.rounds[self.round].iter().flat_map(|row| &row.cells).filter(|cell| cell.used).count(),
@@ -619,7 +668,7 @@ impl Game {
                     }
                     self.change_score(player, *delta);
                     self.record_journal(
-                        json!({"player":player,"delta":delta,"reason":reason,"round":self.round+1}),
+                        json!({"player":player,"delta":delta,"reason":reason,"round":self.round_number()}),
                     );
                     return Ok(true);
                 }
@@ -665,10 +714,10 @@ impl Game {
                     self.change_score(from, -*amount);
                     self.change_score(to, *amount);
                     self.record_journal(
-                        json!({"player":from,"delta":-amount,"reason":reason,"round":self.round+1}),
+                        json!({"player":from,"delta":-amount,"reason":reason,"round":self.round_number()}),
                     );
                     self.record_journal(
-                        json!({"player":to,"delta":amount,"reason":reason,"round":self.round+1}),
+                        json!({"player":to,"delta":amount,"reason":reason,"round":self.round_number()}),
                     );
                     return Ok(true);
                 }
@@ -677,7 +726,7 @@ impl Game {
                         return Err("INVALID_RECIPIENT");
                     }
                     let from = self.chooser.replace(player.clone());
-                    self.record_journal(json!({"player":player,"from":from,"delta":0,"reason":"Передача хода","round":self.round+1}));
+                    self.record_journal(json!({"player":player,"from":from,"delta":0,"reason":"Передача хода","round":self.round_number()}));
                     return Ok(true);
                 }
                 Action::Finish {} => {
@@ -798,6 +847,7 @@ impl Game {
                     .board
                     .rounds
                     .iter_mut()
+                    .skip(usize::from(self.board.warmup))
                     .flatten()
                     .flat_map(|row| &mut row.cells)
                     .collect::<Vec<_>>();
@@ -822,7 +872,7 @@ impl Game {
                     .into_iter()
                     .any(|seconds| !(1..=120).contains(&seconds))
                     || settings.cats.saturating_add(settings.auctions)
-                        > self.board.rounds.len() * 20
+                        > (self.board.rounds.len() - usize::from(self.board.warmup)) * 20
                     || settings
                         .first
                         .as_ref()
@@ -856,7 +906,8 @@ impl Game {
                 let id = player.unwrap();
                 let nominal = self.value(self.selection.1);
                 let limit = *self.auction_limits.get(id).ok_or("INVALID_BID")?;
-                if amount < nominal
+                if self.deadline.is_some_and(|end| end <= now)
+                    || amount < nominal
                     || amount > limit
                     || self
                         .top_bid
@@ -865,6 +916,7 @@ impl Game {
                 {
                     return Err("INVALID_BID");
                 }
+                self.deadline = Some(now + Duration::from_secs(self.settings.buzz));
                 self.top_bid = Some((id.to_owned(), amount));
                 if self.bids.len() == 64 {
                     self.bids.remove(0);
@@ -1004,7 +1056,7 @@ impl Game {
                     0
                 };
                 let delta = self.change_score(&speaker, delta);
-                self.record_journal(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"},"round":self.round+1}));
+                self.record_journal(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"},"round":self.round_number()}));
                 self.verdict = Some(json!({"player":speaker,"correct":correct,"delta":delta}));
                 self.attempted.insert(speaker.clone());
                 if correct {
@@ -1121,6 +1173,7 @@ impl Game {
         self.board
             .rounds
             .iter()
+            .skip(usize::from(self.board.warmup))
             .flatten()
             .map(|row| row.name.as_str())
             .collect()
@@ -1152,6 +1205,7 @@ impl Game {
         let catalog = pack
             .topics
             .iter()
+            .chain(&pack.warmup.topics)
             .flat_map(|topic| &topic.questions)
             .map(|question| (question.id, question))
             .collect::<HashMap<_, _>>();
@@ -1231,9 +1285,132 @@ mod tests {
     }
 
     #[test]
+    fn warmup_draw_restores_cards_and_preserves_round_prices() {
+        use crate::pack::{Topic, Warmup};
+        let mut draft = Draft::new("Пак".into());
+        draft.rounds.truncate(1);
+        let topic = |round_id| Topic {
+            id: Uuid::new_v4(),
+            name: "Тема".into(),
+            round_id,
+            round_slot: None,
+            pool_slot: None,
+            questions: [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard]
+                .into_iter()
+                .flat_map(|difficulty| {
+                    (0..4).map(move |_| Question {
+                        difficulty,
+                        ..question()
+                    })
+                })
+                .collect(),
+        };
+        draft.topics = (0..4).map(|_| topic(Some(draft.rounds[0]))).collect();
+        let chosen = topic(None);
+        let selected = chosen.id;
+        let ids: HashSet<_> = chosen.questions.iter().map(|q| q.id).collect();
+        draft.warmup = Warmup {
+            enabled: true,
+            selected: Some(selected),
+            topics: vec![topic(None), chosen],
+        };
+        let now = Instant::now();
+        let mut game = Game::new(Board::from_pack(draft.clone()));
+        command(&mut game, Action::Start {}, None, &[], &[], now).unwrap();
+        assert_eq!(game.round_number(), 0);
+        let cells = &game.board.rounds[0][0].cells;
+        assert_eq!(cells.len(), 9);
+        let mut seen = HashSet::new();
+        for (i, c) in cells.iter().enumerate() {
+            assert!(ids.contains(&c.question.id) && seen.insert(c.question.id));
+            assert!(c.event.is_none());
+            assert_eq!(
+                c.question.difficulty,
+                [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard][i / 3]
+            );
+            assert_eq!(game.value(i), 100);
+        }
+        let mut restored: Game =
+            serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        restored.restore_checkpoint(&draft, None, now).unwrap();
+        assert_eq!(
+            restored.board.rounds[0][0].cells[8].question.prompt,
+            "Вопрос"
+        );
+        game.set_phase(Phase::RoundSummary, None, now);
+        game.advance(now);
+        assert_eq!(game.round_number(), 1);
+        assert_eq!(game.value(4), 500);
+        draft.warmup.topics[0].questions.clear();
+        assert!(draft.warmup.ready());
+        draft.warmup.selected = None;
+        assert!(!draft.warmup.ready());
+    }
+
+    #[test]
+    fn accepted_auction_bids_restart_the_clock() {
+        let now = Instant::now();
+        let seats = ["one".to_owned(), "two".to_owned()];
+        let mut game = Game::new(Board {
+            warmup: false,
+            rounds: vec![vec![Row {
+                name: "Тема".into(),
+                cells: vec![Cell {
+                    question: question(),
+                    used: false,
+                    event: Some(Event::Auction),
+                }],
+            }]],
+            reserve: Vec::new(),
+        });
+        game.participants = seats.to_vec();
+        game.set_phase(Phase::Field, None, now);
+        command(
+            &mut game,
+            Action::Choose { row: 0, column: 0 },
+            None,
+            &seats,
+            &seats,
+            now,
+        )
+        .unwrap();
+        game.auction_limits.insert("two".into(), 200);
+        for (second, player, amount) in [(8, "one", 100), (15, "two", 200)] {
+            let bid_time = now + Duration::from_secs(second);
+            command(
+                &mut game,
+                Action::Bid { amount },
+                Some(player),
+                &seats,
+                &seats,
+                bid_time,
+            )
+            .unwrap();
+            assert_eq!(
+                game.deadline,
+                Some(bid_time + Duration::from_secs(game.settings.buzz))
+            );
+        }
+        let deadline = game.deadline.unwrap();
+        assert!(
+            command(
+                &mut game,
+                Action::Bid { amount: 200 },
+                Some("one"),
+                &seats,
+                &seats,
+                deadline
+            )
+            .is_err()
+        );
+        assert_eq!(game.deadline, Some(deadline));
+    }
+
+    #[test]
     fn host_can_start_without_players() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1263,6 +1440,7 @@ mod tests {
     fn start_excludes_reserved_offline_seats() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1295,6 +1473,7 @@ mod tests {
         for unlimited in [false, true] {
             for exclusive in [false, true] {
                 let mut game = Game::new(Board {
+                    warmup: false,
                     rounds: vec![Vec::new()],
                     reserve: Vec::new(),
                 });
@@ -1343,6 +1522,7 @@ mod tests {
     fn buzz_resume_rejects_buffered_press_and_keeps_remaining_time() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1387,6 +1567,7 @@ mod tests {
         let now = Instant::now();
         let seats = ["first".into(), "second".into()];
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![Vec::new()],
             reserve: (0..3)
                 .map(|n| (format!("Тема {n}"), vec![question(), question()]))
@@ -1542,6 +1723,7 @@ mod tests {
         let now = Instant::now();
         let seats = ["one".to_owned(), "two".to_owned()];
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![vec![Row {
                 name: "Тема".into(),
                 cells: vec![Cell {
@@ -1600,6 +1782,7 @@ mod tests {
         let now = Instant::now();
         let seats = ["chooser".into(), "alternative".into(), "recipient".into()];
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![vec![Row {
                 name: "Тема".into(),
                 cells: vec![Cell {
@@ -1680,6 +1863,7 @@ mod tests {
     #[test]
     fn scores_remain_precise_after_an_extreme_accepted_wager() {
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1696,6 +1880,7 @@ mod tests {
     fn round_summary_tracks_peak_and_last_change_across_rounds() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            warmup: false,
             rounds: vec![Vec::new(), Vec::new()],
             reserve: Vec::new(),
         });

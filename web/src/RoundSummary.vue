@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import ConnectionDot from './ConnectionDot.vue'
 import { computed } from 'vue'
 import type { GameView, Player } from './api'
 
-const props = defineProps<{ players: Player[]; game: GameView }>()
+const props = defineProps<{ players: Player[]; game: GameView; host?: boolean }>()
 const medal = ['gold', 'silver', 'bronze']
 
 const rows = computed(() => {
@@ -39,7 +40,7 @@ function signed(value: number) {
         <tr v-for="row in rows" :key="row.id" :class="medal[row.rank - 1]">
           <td><span class="result-position">{{ row.rank }}</span></td>
           <th scope="row">
-            <span class="round-player-name">{{ row.name }}
+            <span class="round-player-name"><ConnectionDot v-if="host" :connected="row.connected"/>{{ row.name }}
               <svg v-if="row.rank === 1" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                 <path d="m2 7 5.5 4L12 4l4.5 7L22 7l-2 11H4Z" stroke-linejoin="round"/><path d="M5 21h14"/>
               </svg>

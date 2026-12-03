@@ -1,0 +1,24 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Настройки лобби · Варианты</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0c10;color:#f2f2f6;font:15px/1.4 system-ui,sans-serif}nav,main{width:min(960px,100%);margin:auto;padding:16px}nav{display:flex;gap:6px;flex-wrap:wrap}button,a,select,input[type=number]{font:inherit;color:inherit;background:#1b1c22;border:1px solid #393a44;border-radius:8px;padding:7px 11px}button,a{cursor:pointer}a{text-decoration:none}a[aria-current],button[aria-pressed=true]{background:#282e52;border-color:#6271bf;color:#e1e6ff}
+article{background:#16171b;border:1px solid #373840;border-radius:15px;overflow:hidden;margin:auto;max-width:770px}header,footer{padding:16px 22px;display:flex;align-items:center;gap:9px}header{border-bottom:1px solid #303139}footer{border-top:1px solid #303139;justify-content:flex-end}h1{font-size:23px;margin:0;letter-spacing:-.045em}h2{font-size:16px;margin:0 0 13px}label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0}input[type=checkbox]{accent-color:#6677ff;width:18px;height:18px}input[type=number]{width:66px}input:disabled{opacity:.38}small{color:#aaaaba}.group{padding:15px 18px;min-width:0}.body{padding:12px 18px}.primary{background:#3646df}.tabs{display:flex;gap:5px;margin:4px 0 8px;flex-wrap:wrap}.tabs+section{min-height:225px}.rows{max-width:560px}.rows .group+.group{border-top:1px solid #373840}.rows h2{color:#bcc4ff}.cols .body{display:grid;grid-template-columns:1.05fr 1fr;gap:10px}.cols .group{border:1px solid #30323d;border-radius:10px}.cols .timers{grid-row:span 2;background:linear-gradient(135deg,#20253c,#191b22 65%)}.cols .preflight{grid-column:1/-1}.preflight p{margin:0 0 9px;color:#aaaaba;font-size:13px}.timerline{display:flex;align-items:center;gap:6px}.group label:first-of-type{margin-top:0}
+@media(max-width:620px){main{padding:9px}.cols .body{grid-template-columns:1fr}.group,.body,header,footer{padding:12px}.tabs button{padding:6px}.group label{flex-wrap:wrap}}
+</style>
+<nav aria-label="Макеты"><a href="#tabs">Вкладки</a><a href="#rows">Список</a><a href="#cols">Две колонки</a></nav><main></main>
+<script>
+const groups={timers:'Таймеры',rules:'Правила',events:'События',preflight:'Проверка пака'}
+function num(name,value,min,max,id=''){return '<label>'+name+'<span class="timerline"><input '+(id?'id="'+id+'" ':'')+'type="number" min="'+min+'" max="'+max+'" value="'+value+'">'+(min===1?' с':'')+'</span></label>'}
+function toggle(s,id,checked=false){return '<label>'+s+'<input type="checkbox" id="'+id+'" '+(checked?'checked':'')+'></label>'}
+function group(key){
+const sections={timers:num('Чтение',8,1,120)+num('Приём сигнала',10,1,120)+num('Устный ответ',10,1,120,'seconds')+toggle('Устный ответ без ограничения времени','unlimited',true),rules:'<label>Первый ход<select><option>Жеребьёвка</option><option>Алиса</option></select></label>'+toggle('Автостарт аудио и видео','auto')+toggle('Штраф за неверный ответ','penalty',true),events:num('Кот в мешке',0,0,60)+num('Аукцион',0,0,60),preflight:'<p>Проверить загрузку и воспроизведение вложений.</p><button>Проверить</button>'}
+return '<section class="group '+key+'" data-section="'+key+'"><h2>'+groups[key]+'</h2>'+sections[key]+'</section>'
+}
+function render(){const mode=['tabs','rows','cols'].includes(location.hash.slice(1))?location.hash.slice(1):'tabs'
+document.querySelectorAll('nav a').forEach(a=>a.toggleAttribute('aria-current',a.hash==='#'+mode))
+const tabs=mode==='tabs'?'<div class="tabs">'+Object.entries(groups).map(([k,v])=>'<button data-tab="'+k+'">'+v+'</button>').join('')+'</div>':''
+document.querySelector('main').innerHTML='<article class="'+mode+'"><header><h1>Настройки лобби</h1></header><div class="body">'+tabs+Object.keys(groups).map(group).join('')+'</div><footer><button>Отмена</button><button class="primary">Сохранить</button></footer></article>'
+function select(key){document.querySelectorAll('[data-section]').forEach(s=>s.hidden=s.dataset.section!==key);document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===key)))}
+if(tabs){select('timers');document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>select(b.dataset.tab))}
+const input=document.querySelector('#seconds'),limit=document.querySelector('#unlimited');input.disabled=limit.checked;limit.onchange=()=>input.disabled=limit.checked}
+addEventListener('hashchange',render);render()
+</script></html>

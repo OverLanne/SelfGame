@@ -18,7 +18,7 @@ const events = [
         <div class="round-count">
           <dt><span class="icon"><UiIcon name="rounds"/></span>Раунды</dt>
           <dd class="total">{{ snapshot.game.rounds }}</dd>
-          <dd class="detail">20 вопросов в каждом</dd>
+          <dd class="detail">20 вопросов в каждом{{ snapshot.game.warmup ? ' + разминка' : '' }}</dd>
         </div>
         <div v-for="event in events" :key="event.key">
           <dt><span class="icon"><UiIcon :name="event.icon"/></span>{{ event.label }}</dt>

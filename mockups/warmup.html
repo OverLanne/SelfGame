@@ -1,0 +1,29 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Разминка · макеты</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c0c10;color:#f0f0f5;font:16px/1.45 system-ui}header{height:60px;background:#131317;border-bottom:1px solid #313138;display:flex;align-items:center;justify-content:space-between;padding:0 4%}header b{display:flex;align-items:center;gap:10px}header img{width:30px}main,nav{width:min(960px,94%);margin:30px auto}h1,h2,h3,p{margin:0}h1{font-size:34px;letter-spacing:-.04em}h2{font-size:21px}small,label{color:#b7b8c8}section,aside,article{border:1px solid #36363f;border-radius:14px;background:#17171e;padding:20px}.head,.foot,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}.head{margin-bottom:18px}.foot{border-top:1px solid #33333e;padding-top:14px;margin-top:18px;flex-wrap:wrap}button,select,input{font:inherit;color:inherit;padding:9px 14px;border:1px solid #40414e;border-radius:8px;background:#22232a}button{cursor:pointer}.primary{background:#3545e8;border-color:#707af5}label{display:grid;gap:6px;margin:14px 0}.grid{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,3fr);gap:14px}.cells{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.cells button{background:#252940;color:#c7ceff;font-weight:700}.row{padding:11px 0;border-bottom:1px solid #30313b}.stage{text-align:center;background:radial-gradient(at 50% 110%,#2e3354,#181920 76%);padding:50px 18px}.stage h2{font-size:clamp(24px,5vw,48px)}.stage p{color:#c3c6dc;margin-top:10px}.good{color:#9ad9ad}nav{display:flex;gap:6px;flex-wrap:wrap}nav button{font-size:13px}nav button[aria-pressed=true]{border-color:#929cff;color:#c9cdff}kbd{border:1px solid #8889a3;border-radius:4px;padding:2px 5px}.phone{max-width:390px;margin:auto}.phone button{width:100%}@media(max-width:600px){.grid{grid-template-columns:1fr}.head{align-items:start}.head small{max-width:40%}h1{font-size:26px}section,article,aside{padding:14px}}
+</style><header><b><img src="icon-packs.png" alt="">Своя игра</b><small id="role"></small></header><main></main><nav aria-label="Экраны прототипа"></nav>
+<script>
+const screens=['Настройки','Банк тем','Редактор','Проверка пака','Лобби','Анонс','Поле ведущего','Поле игрока','Общий экран','Вопрос игрока','Итоги','Первый раунд']
+const main=document.querySelector('main'), nav=document.querySelector('nav')
+let random=false
+const head=(title,info='Конструктор пака')=>'<div class="head"><div><small>'+info+'</small><h1>'+title+'</h1></div></div>'
+const go=(n,text,cl='')=>'<button class="'+cl+'" onclick="openScreen('+n+')">'+text+'</button>'
+const foot=(a,b)=>'<div class="foot">'+a+b+'</div>'
+const row=(a,b)=>'<div class="row"><b>'+a+'</b><span>'+b+'</span></div>'
+const stage=(k,t,d)=>'<article class="stage"><small>'+k+'</small><h2>'+t+'</h2><p>'+d+'</p></article>'
+const cells=(click)=>[0,1,2].map((d)=>'<h3 style="margin:14px 0 8px">'+['Лёгкие','Средние','Сложные'][d]+'</h3><div class="cells">'+[0,1,2].map((v)=>go(click,'100')).join('')+'</div>').join('')
+function openScreen(n){const role=n<4?'Конструктор':[7,9].includes(n)?'Игрок':n===8?'Общий экран':'Ведущий';document.querySelector('#role').textContent=role
+const page=[
+()=>head('Настройте раунды')+'<section>'+row('Основные раунды','3')+row('Раунд 0 · Разминка','Включена')+'<label>Выбор темы разминки<select onchange="random=this.selectedIndex===1;openScreen(0)"><option>Выбрать тему</option><option '+(random?'selected':'')+'>Случайная тема</option></select></label>'+(random?row('Банк разминки','2 готовые темы'):row('Тема разминки','Вокруг света'))+foot(go(1,'Настроить банк разминки'),go(3,'К проверке','primary'))+'</section>',
+()=>head('Темы разминки')+'<section>'+row('Вокруг света','9 / 9')+row('Наука рядом','9 / 9')+foot(go(0,'К настройкам'),go(2,'Вопросы темы →','primary'))+'</section>',
+()=>head('Вокруг света','Разминка · редактор темы')+'<section>'+row('Лёгкие · 3 / 3','Средние · 3 / 3　 Сложные · 3 / 3')+'<label>Вопрос · лёгкий · 100 очков<input value="Какой океан самый большой?"></label><label>Ответ<input value="Тихий"></label>'+foot(go(1,'К темам'),go(3,'Проверка пака','primary'))+'</section>',
+()=>head('Проверка пака')+'<section>'+row('В составе пака','Разминка + 3 раунда')+row('Выбор темы',random?'Случайно из 2 тем':'Вокруг света')+row('В каждой теме','<span class="good">✓ По 3 каждой сложности</span>')+foot(go(1,'К темам разминки'),go(4,'Посмотреть лобби','primary'))+'</section>',
+()=>head('Вечер викторин','Лобби')+'<section>'+row('Перед первым раундом','Разминка')+row('Тема',random?'Жеребьёвка при старте':'Вокруг света')+row('Игровое поле','9 вопросов × 100 очков')+go(5,'Начать игру →','primary')+'</section>',
+()=>stage('Раунд 0 · Разминка','Вокруг света','9 вопросов · 100 очков за каждый')+foot('',go(6,'Открыть поле →','primary')),
+...['Ведущий','Игрок','Общий экран'].map((r,i)=>()=>head('Разминка','Раунд 0 · Выбирает Анна')+'<div class="'+(i===1?'phone':'grid')+'">'+(i===1?'':'<aside><h2>Игроки</h2>'+row('Анна','0')+row('Илья','0')+'</aside>')+'<section><h2>Вокруг света</h2>'+cells(9)+'</section></div>'),
+()=>'<div class="phone">'+head('Разминка','Анна · 0 очков')+stage('Вокруг света · 100 очков','Какой океан самый большой?','Приём сигналов')+foot('',go(10,'Ответить','primary'))+'</div>',
+()=>head('Итоги разминки','Раунд 0 завершён')+'<section>'+row('1　Анна','+500')+row('2　Илья','+400')+foot('',go(11,'Начать раунд 1 →','primary'))+'</section>',
+()=>stage('Начало основного раунда','Раунд 1 из 3','4 темы · 20 вопросов')
+];main.innerHTML=page[n]();[...nav.children].forEach((el,i)=>el.setAttribute('aria-pressed',i===n))}
+screens.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s;b.onclick=()=>openScreen(i);nav.append(b)});openScreen(0)
+</script></html>

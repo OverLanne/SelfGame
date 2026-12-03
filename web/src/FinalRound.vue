@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConnectionDot from './ConnectionDot.vue'
 import { computed, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
 import MediaResize from './MediaResize.vue'
@@ -90,7 +91,7 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
           <small>Только ведущему</small>
           <ul class="final-private-list player-cards">
             <li v-for="id in final.participants" :key="id" class="player-card" :class="{ highlighted: ready.includes(id) }">
-              <small>{{ name(id) }}</small>
+              <small><ConnectionDot :connected="!!snapshot.players.find(p => p.id === id)?.connected"/>{{ name(id) }}</small>
               <strong v-if="final.stage === 'bets'">{{ ready.includes(id) ? (final.bets?.[id] ?? 0) + ' очк.' : 'Ожидаем ставку' }}</strong>
               <strong v-else>{{ ready.includes(id) ? final.answers?.[id] ?? 'Пропуск' : 'Ожидаем ответ' }}</strong>
             </li>

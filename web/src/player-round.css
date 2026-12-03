@@ -287,3 +287,16 @@
   .finished-screen.player-game .podium .result .final-change { margin-top: auto; min-width: 0; font-variant-numeric: tabular-nums; }
   .finished-screen.player-game .result-table :is(th,td) { padding-inline: 5px; }
 }
+
+@media(max-width:700px),(max-height:500px) and (pointer:coarse){
+  #app:has(>main.phone-layout){display:flex;flex-direction:column;height:100dvh;min-height:0;overflow:hidden}
+  #app>main.phone-layout{flex:1;min-height:0;min-width:0;width:100%;grid-template-columns:minmax(0,1fr);overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;align-items:safe center}
+  main.phone-layout>*:not(.ambient-shapes){min-width:0;max-width:100%;box-sizing:border-box}
+  .phone-layout .player-pause{grid-template-columns:minmax(0,1fr);width:100%;min-height:min(320px,65dvh);padding:12px}
+  .phone-layout .player-pause-card{width:100%;max-width:350px;min-width:0;overflow-wrap:anywhere}
+  .phone-layout .player-remote{min-height:0}
+  .phone-layout .player-round-meta,.phone-layout .player-score{min-width:0;overflow-wrap:anywhere}
+}
+
+.signal-shortcut{display:none}
+@media (hover:hover) and (pointer:fine){.signal-shortcut{display:inline-block;border:1px solid #ffffff65;border-radius:4px;padding:1px 5px;font:11px system-ui}}

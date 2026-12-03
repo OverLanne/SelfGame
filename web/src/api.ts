@@ -131,6 +131,7 @@ export interface GameView {
   round: number
   rounds: number
   roundTopics?: number
+  warmup?: boolean
   roundQuestions?: number
   rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
   question: { topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null

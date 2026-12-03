@@ -133,13 +133,12 @@ fn load(db: &Connection, id: Uuid) -> Result<Draft, ApiError> {
 fn view(draft: Draft) -> Value {
     let progress = draft.progress();
     let themes_ready = draft.themes_ready();
-    let ready =
-        themes_ready && progress.ready == progress.required && !draft.title.trim().is_empty();
+    let ready = draft.ready();
     let quotas: Vec<_> = (0..draft.rounds.len())
         .map(|index| draft.quota(index))
         .collect();
     json!({"draftId":draft.id,"revision":draft.revision,"progress":progress,"themesReady":themes_ready,
-        "ready":ready,"roundQuotas":quotas,"poolQuota":draft.pool_quota(),"draft":draft})
+        "ready":ready,"warmupReady":draft.warmup.ready(),"roundQuotas":quotas,"poolQuota":draft.pool_quota(),"draft":draft})
 }
 
 #[derive(Deserialize)]
@@ -188,9 +187,11 @@ async fn read_question(
 ) -> Result<Json<Question>, ApiError> {
     store
         .access(headers, false, move |db| {
-            load(&db, id)?
+            let draft = load(&db, id)?;
+            draft
                 .topics
                 .into_iter()
+                .chain(draft.warmup.topics)
                 .flat_map(|topic| topic.questions)
                 .find(|item| item.id == question)
                 .map(Json)
@@ -324,6 +325,7 @@ struct TopicEdit {
     content = "payload"
 )]
 enum Edit {
+    SetWarmup(crate::pack::Warmup),
     SetInfo {
         title: String,
     },
@@ -385,6 +387,28 @@ fn confirm_required() -> ApiError {
 
 fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
     match operation {
+        Edit::SetWarmup(mut warmup) => {
+            if !warmup.valid(&draft.topics, &draft.rounds) {
+                return Err(invalid());
+            }
+            // Attachment metadata belongs to the asset/import paths, not the text editor.
+            let existing: std::collections::HashMap<_, _> = draft
+                .warmup
+                .topics
+                .iter()
+                .flat_map(|t| &t.questions)
+                .map(|q| (q.id, q))
+                .collect();
+            for q in warmup.topics.iter_mut().flat_map(|t| &mut t.questions) {
+                let original = existing.get(&q.id);
+                q.prompt_photo = original.and_then(|q| q.prompt_photo.clone());
+                q.prompt_mime = original.and_then(|q| q.prompt_mime.clone());
+                q.answer_photo = original.and_then(|q| q.answer_photo.clone());
+                q.answer_mime = original.and_then(|q| q.answer_mime.clone());
+                q.cutoff_ms = original.and_then(|q| q.cutoff_ms);
+            }
+            draft.warmup = warmup;
+        }
         Edit::SetInfo { title } => draft.title = trim_limit(title, 120)?,
         Edit::SetRounds { count, confirm } => {
             if !(1..=20).contains(&count) {
@@ -611,6 +635,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             }
             draft.cursor = question_id;
         }
+    }
+    if !draft.warmup.topics.is_empty() && !draft.warmup.valid(&draft.topics, &draft.rounds) {
+        return Err(invalid());
     }
     if draft.cursor.is_some_and(|id| {
         !draft

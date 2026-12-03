@@ -324,6 +324,7 @@ pub fn decode_with_progress(
     for card in pack
         .topics
         .iter_mut()
+        .chain(&mut pack.warmup.topics)
         .flat_map(|topic| &mut topic.questions)
     {
         card.prompt_mime = card
@@ -340,6 +341,7 @@ pub fn decode_with_progress(
     if pack
         .topics
         .iter()
+        .chain(&pack.warmup.topics)
         .flat_map(|topic| &topic.questions)
         .any(|card| {
             card.cutoff_ms.is_some_and(|ms| {
@@ -386,6 +388,7 @@ fn read(
     if manifest.format_version != 1
         || !(1..=20).contains(&pack.rounds.len())
         || pack.title.chars().count() > 120
+        || !pack.warmup.valid(&pack.topics, &pack.rounds)
         || pack.topics.len() > 200
         || !pack.rounds.iter().all(|id| ids.insert(*id))
     {
@@ -394,10 +397,11 @@ fn read(
     let mut cursor_found = pack.cursor.is_none();
     let mut pool_slots = HashSet::new();
     let mut round_slots = HashSet::new();
-    for (index, topic) in pack.topics.iter().enumerate() {
+    let count = pack.topics.len() + pack.warmup.topics.len();
+    for (index, topic) in pack.topics.iter().chain(&pack.warmup.topics).enumerate() {
         notify(
-            (35 + index * 29 / pack.topics.len()) as u8,
-            Some((&topic.name, index + 1, pack.topics.len())),
+            (35 + index * 29 / count) as u8,
+            Some((&topic.name, index + 1, count)),
         )?;
         if !ids.insert(topic.id)
             || topic.name.chars().count() > 120

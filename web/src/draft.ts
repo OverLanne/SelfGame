@@ -20,15 +20,17 @@ export interface Topic {
   name: string
   questions: Question[]
 }
+export interface Warmup { enabled: boolean; selected: string | null; topics: Topic[] }
 export interface DraftView {
   draftId: string
   revision: number
   progress: { ready: number; required: number }
+  warmupReady: boolean
   themesReady: boolean
   ready: boolean
   roundQuotas: number[][]
   poolQuota: number[]
-  draft: { id: string; title: string; rounds: string[]; topicMode: Mode; topics: Topic[]; cursor: string | null }
+  draft: { id: string; title: string; rounds: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
 }
 export function newId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))

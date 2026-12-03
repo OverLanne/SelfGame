@@ -38,7 +38,66 @@ pub struct Draft {
     pub rounds: Vec<Uuid>,
     pub topic_mode: TopicMode,
     pub topics: Vec<Topic>,
+    #[serde(default)]
+    pub warmup: Warmup,
     pub cursor: Option<Uuid>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Warmup {
+    pub enabled: bool,
+    pub selected: Option<Uuid>,
+    pub topics: Vec<Topic>,
+}
+
+impl Warmup {
+    pub fn valid(&self, regular: &[Topic], rounds: &[Uuid]) -> bool {
+        let mut ids: std::collections::HashSet<_> = rounds.iter().copied().collect();
+        for topic in regular {
+            ids.insert(topic.id);
+            ids.extend(topic.questions.iter().map(|q| q.id));
+        }
+        self.topics.len() <= 100
+            && self
+                .selected
+                .is_none_or(|id| self.topics.iter().any(|t| t.id == id))
+            && self.topics.iter().all(|t| {
+                ids.insert(t.id)
+                    && t.name.chars().count() <= 120
+                    && t.round_id.is_none()
+                    && t.round_slot.is_none()
+                    && t.pool_slot.is_none()
+                    && t.questions.len() <= 100
+                    && t.questions.iter().all(|q| {
+                        ids.insert(q.id)
+                            && q.prompt.chars().count() <= 4000
+                            && q.answer.chars().count() <= 4000
+                    })
+            })
+    }
+
+    fn progress(&self) -> Progress {
+        let mut progress = Progress {
+            ready: 0,
+            required: 0,
+        };
+        if self.enabled {
+            progress.add_group(
+                self.topics
+                    .iter()
+                    .filter(|t| self.selected.is_none_or(|id| t.id == id)),
+                [3, 3, 3],
+                1,
+            );
+        }
+        progress
+    }
+
+    pub fn ready(&self) -> bool {
+        let progress = self.progress();
+        progress.ready == progress.required
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -105,6 +164,7 @@ impl Draft {
     pub fn photo_ids(&self) -> std::collections::HashSet<&str> {
         self.topics
             .iter()
+            .chain(&self.warmup.topics)
             .flat_map(|topic| &topic.questions)
             .flat_map(|question| {
                 [
@@ -124,6 +184,7 @@ impl Draft {
             rounds: (0..3).map(|_| Uuid::new_v4()).collect(),
             topic_mode: TopicMode::PerRound,
             topics: Vec::new(),
+            warmup: Warmup::default(),
             cursor: None,
         }
     }
@@ -167,6 +228,9 @@ impl Draft {
                 );
             }
         }
+        let warmup = self.warmup.progress();
+        progress.required += warmup.required;
+        progress.ready += warmup.ready;
         progress
     }
 

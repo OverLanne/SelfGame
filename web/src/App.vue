@@ -71,6 +71,27 @@ async function copyDisplayLink() {
   catch { document.querySelector<HTMLInputElement>('#display-link')?.select() }
 }
 const snapshot = ref<Snapshot>()
+const ticketOpen = ref(false)
+const invitationText = ref('')
+const invitationError = ref('')
+function enterInvitation() {
+  try {
+    const url = new URL(invitationText.value.trim())
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !/^\/join\/[a-f0-9]+\/?$/.test(url.pathname)) throw new Error()
+    location.assign(url.origin + url.pathname)
+  } catch { invitationError.value = 'Вставьте полную ссылку приглашения с /join/ из лобби ведущего.' }
+}
+const scoreChange = ref(0)
+const scoreNoticeKey = ref(0)
+watch(snapshot, (current, previous) => {
+  const id = current?.playerId
+  if (!id || current.role !== 'player' || previous?.playerId !== id || previous.roomId !== current.roomId
+    || !current.game || !previous.game || current.game.phase === 'lobby' || previous.game.phase === 'lobby') return
+  const delta = (current.game.scores[id] ?? 0) - (previous.game.scores[id] ?? 0)
+  if (!delta) return
+  scoreChange.value = delta
+  scoreNoticeKey.value++
+})
 const returningToLobby = ref(false)
 const playerLimit = computed(() => snapshot.value?.playerLimit ?? DEFAULT_PLAYER_LIMIT)
 const name = ref('')
@@ -837,6 +858,7 @@ async function initializeSession() {
     initializationFailed.value = true
     diagnostic('session.initialization_failed', { status: failure instanceof ApiError ? failure.status : null, role })
     const rejected = failure instanceof ApiError && [401, 403, 404].includes(failure.status)
+    ticketOpen.value = rejected && !room && !displayRoom && !new URLSearchParams(location.hash.slice(1)).has('host')
     needsInitialization = !rejected && !navigator.onLine
     error.value = !rejected ? 'Связь с сервером не установлена. Повторите подключение.'
       : displayRoom ? 'Получите новую ссылку общего экрана у ведущего.'
@@ -1151,7 +1173,7 @@ async function copyInvite() {
     <p role="alert">{{ uploadNotice }}</p>
     <button type="button" @click="uploadNotice = ''">Закрыть</button>
   </aside>
-  <main :class="{ 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
+  <main :class="{ 'phone-layout': room || snapshot?.role === 'player' || ticketOpen, 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
     <div v-if="playerSurface || waitingStage || playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '')" class="ambient-shapes" aria-hidden="true"></div>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
     <div v-if="builderOpened" v-show="screen === 'builder' && !!snapshot" class="builder-surface">
@@ -1194,7 +1216,7 @@ async function copyInvite() {
         <small>Сверка перед стартом</small>
         <h1>{{ snapshot.packName }}</h1>
         <div class="start-facts">
-          <span>Раундов · {{ snapshot.game.rounds }}</span><span class="start-players" :title="startPlayersLabel">{{ startPlayersLabel }}</span>
+          <span>Раундов · {{ snapshot.game.rounds }}{{ snapshot.game.warmup ? ' + разминка' : '' }}</span><span class="start-players" :title="startPlayersLabel">{{ startPlayersLabel }}</span>
           <span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span>
         </div>
         <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</p>
@@ -1217,7 +1239,7 @@ async function copyInvite() {
       </button>
       <div class="panel player-lobby-card">
         <div class="player-lobby-head">
-          <div class="player-lobby-status" role="status"><span class="player-kicker">Лобби</span><span><i :class="{ ready: connected }" aria-hidden="true"></i>{{ lobbyStatus }}</span></div>
+          <div class="player-lobby-status" role="status"><span class="player-kicker">{{ snapshot.game?.warmup ? 'Лобби · впереди разминка' : 'Лобби' }}</span><span><i :class="{ ready: connected }" aria-hidden="true"></i>{{ lobbyStatus }}</span></div>
           <div class="player-lobby-title"><h1>{{ snapshot.packName || 'Лобби' }}</h1><small>Ведущий · {{ snapshot.hostName }}</small></div>
           <div class="player-identity"><strong>{{ ownName }}</strong><small>{{ snapshot.playerId ? snapshot.game?.scores[snapshot.playerId] ?? 0 : 0 }} очков</small></div>
         </div>
@@ -1251,6 +1273,7 @@ async function copyInvite() {
           <button class="address-toggle" @click="editInvitation = !editInvitation">Адрес подключения</button>
           <div v-if="editInvitation"><label for="address">Адрес компьютера в локальной сети</label><input id="address" v-model.trim="inviteOrigin" @input="copied = false"></div>
           <dl v-if="snapshot.game" class="room-facts">
+            <div v-if="snapshot.game.warmup"><dt>Перед первым раундом</dt><dd>Разминка · 9 × 100</dd></div>
             <div><dt>Чтение / сигнал / ответ</dt><dd>{{ snapshot.game.settings.read }} с / {{ snapshot.game.settings.buzz }} с / {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</dd></div>
             <div><dt>Коты / аукционы</dt><dd>{{ snapshot.game.settings.cats }} / {{ snapshot.game.settings.auctions }}</dd></div>
             <div><dt>Медиа / штраф</dt><dd>{{ snapshot.game.settings.autoplay ? 'Авто' : 'Вручную' }} / {{ snapshot.game.settings.penalty ? 'Вкл.' : 'Выкл.' }}</dd></div>
@@ -1354,6 +1377,14 @@ async function copyInvite() {
         {{ checkingInvitation ? 'Проверяем…' : 'Проверить доступность' }}
       </button>
     </section>
+    <section v-else-if="!snapshot && ticketOpen" class="panel invitation-ticket">
+      <div class="ticket-top"><div><span><UiIcon name="link"/></span><h1>Приглашение в игру</h1></div><p>Вставьте ссылку, которую прислал ведущий.</p></div>
+      <form @submit.prevent="enterInvitation"><label for="ticket-url">Ссылка приглашения</label>
+        <input id="ticket-url" v-model="invitationText" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://…/join/…" @input="invitationError = ''">
+        <p v-if="invitationError" class="error" role="alert">{{ invitationError }}</p>
+        <button class="primary" :disabled="!invitationText.trim()">Перейти в лобби <UiIcon name="arrow"/></button>
+      </form>
+    </section>
     <section v-else-if="!snapshot" class="panel entry join-panel">
       <div class="panel-head"><div><small>Своя игра</small><h1>{{ displayRoom ? 'Общий экран' : 'Ведущий' }}</h1></div></div>
       <div class="join-body">
@@ -1402,6 +1433,9 @@ async function copyInvite() {
       <div class="dialog-summary"><strong>{{ playerToRemove.name }}</strong><small class="summary-error">Место {{ playerToRemove.seat + 1 }} · {{ playerToRemove.connected ? 'В лобби' : 'Нет связи' }}</small></div>
       <template #actions><button @click="playerToRemove = undefined">Отмена</button><button class="danger" @click="removeSeat">Удалить игрока</button></template>
     </UiDialog>
+    <div v-if="scoreChange && snapshot?.role === 'player' && playStage" :key="scoreNoticeKey" class="score-notice" :class="{loss:scoreChange < 0}" role="status" @animationend="scoreChange = 0">
+      {{ scoreChange > 0 ? 'Начислено' : 'Списано' }} <b>{{ scoreChange > 0 ? '+' : '−' }}{{ Math.abs(scoreChange) }}</b>
+    </div>
   </main>
   <footer v-if="isHost" class="diagnostic-footer diagnostic-footer-fixed"><button type="button" @click="downloadDiagnostics">Скачать журнал диагностики</button></footer>
 </template>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Проверка пака — варианты компоновки</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0b0d;color:#f1f1f4;font:15px/1.45 system-ui,sans-serif}
+nav,main{max-width:1000px;margin:auto;padding:18px 26px}nav{display:flex;gap:6px;flex-wrap:wrap}button,a{font:inherit;color:inherit;background:#19191c;border:1px solid #373740;border-radius:8px;padding:8px 14px;text-decoration:none}
+nav a[aria-current]{color:#dfe1ff;background:#252a51;border-color:#5662b8}small{color:#aaaab7}
+h1{font-size:30px;letter-spacing:-.04em;margin:14px 0}h2{font-size:18px;margin:0 0 8px}
+.row,.header,.export,.stats{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 16px}.row{margin:15px 0}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}.box,.export{padding:20px;border:1px solid #333338;border-radius:12px;background:#151517}
+.box p{color:#babac5;margin:4px 0 14px}.ok{color:#a2dbbb;margin:8px 0}.export{margin-top:14px}.primary{background:#3545e8}
+.headstat{display:grid;gap:4px;min-width:150px}.bar{height:5px;background:#7785ff;border-radius:6px}.meta{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}.count{font-variant-numeric:tabular-nums}
+.box .stats{padding:12px 0;border-block:1px solid #303036;margin-bottom:16px}
+@media(max-width:650px){.cols{grid-template-columns:1fr}main{padding:12px}.header,.row{align-items:start}}
+</style>
+<nav aria-label="Компоновка"><a href="#row">В строке навигации</a><a href="#header">В заголовке</a><a href="#summary">В составе пака</a></nav><main></main>
+<script>
+function render(){
+const mode=['row','header','summary'].includes(location.hash.slice(1))?location.hash.slice(1):'row'
+for(const a of document.querySelectorAll('nav a')){if(a.hash==='#'+mode)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')}
+const title='Считай устно — общий пул', counter='Готово вопросов: 132 из 132'
+const meta='<div class="meta"><strong>'+title+'</strong><small class="count">'+counter+'</small></div>'
+const paperclip='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle"><path d="m9 15 7-7a2 2 0 0 1 3 3l-9 9a5 5 0 0 1-7-7L13 3"/></svg>'
+document.querySelector('main').innerHTML='<small>Конструктор　/　Проверка и экспорт</small><div class="header"><div><h1>Проверка и экспорт</h1>'+(mode==='header'?'<strong>'+title+'</strong>':'')+'</div>'+(mode==='header'?'<div class="headstat"><small>'+counter+'</small><div class="bar"></div></div>':'')+'</div><div class="row"><button>← К выбору темы</button>'+(mode==='row'?meta:'')+'</div><div class="cols"><section class="box"><h2>Все карточки готовы</h2></section><section class="box"><h2>Состав пака</h2>'+(mode==='summary'?'<div class="stats">'+meta+'</div>':'')+'<p>3 раунда · 12 тем · 132 вопроса</p><div class="ok">✓　Названия тем заполнены</div><div class="ok">✓　Все вопросы заполнены</div><div class="ok">'+paperclip+'　Вложений нет</div><button>Открыть полную матрицу</button></section></div><div class="export"><strong>Пак готов к игре</strong><button class="primary">Экспортировать игровой пак…</button></div>'
+}
+addEventListener('hashchange',render);render()
+</script></html>

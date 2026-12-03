@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { mediaPath, type GameView, type Snapshot } from './api'
 import { clockLabel, scoreLabel } from './gameLabels'
 import MediaView from './MediaView.vue'
@@ -35,7 +35,7 @@ const mediaTotal = computed(() => Math.min(duration.value * 1000 || Infinity, pr
 const timer = computed(() => playback.value ? Number.isFinite(mediaTotal.value) ? Math.max(0, mediaTotal.value - position.value * 1000) : null : judge.value ? null : props.remaining)
 const total = computed(() => playback.value ? mediaTotal.value : 1000 * (reading.value ? props.game.settings.read : receiving.value ? props.game.settings.buzz : props.game.settings.answer))
 const progress = computed(() => timer.value !== null && total.value > 0 ? Math.min(100, Math.max(0, timer.value / total.value * 100)) : 0)
-const active = computed(() => props.connected && receiving.value && props.game.canBuzz && (props.remaining ?? 0) > 0 && !sent.value)
+const active = computed(() => props.connected && !props.game.paused && receiving.value && props.game.canBuzz && (props.remaining ?? 0) > 0 && !sent.value)
 const timerTitle = computed(() => playback.value ? 'Воспроизведение' : reading.value ? 'Чтение вопроса'
   : receiving.value ? 'Приём сигналов' : answering.value && props.game.settings.unlimitedAnswer ? 'Устный ответ без ограничения времени' : judge.value ? 'Ожидание решения' : myAnswer.value ? 'Устный ответ' : 'Время на ответ')
 const buttonLabel = computed(() => judge.value || answering.value && !myAnswer.value ? 'Ожидаем' : answering.value ? 'Ваш ответ' : 'Ответить')
@@ -49,6 +49,16 @@ const hint = computed(() => {
   if (judge.value) return myAnswer.value ? 'Ведущий оценивает ваш ответ' : 'Ведущий оценивает ответ · ' + name(props.game.speaker)
   return myAnswer.value ? 'Вы отвечаете · скажите ответ вслух' : 'Отвечает ' + name(props.game.speaker)
 })
+function handleSpace(event: KeyboardEvent) {
+  if (event.code !== 'Space' || event.repeat || event.isComposing || event.defaultPrevented
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !active.value
+    || document.querySelector('dialog[open]')) return
+  if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], a, summary, button:not(.player-signal-button), [role="button"]')) return
+  event.preventDefault()
+  buzz()
+}
+onMounted(() => window.addEventListener('keydown', handleSpace))
+onUnmounted(() => window.removeEventListener('keydown', handleSpace))
 function buzz() {
   if (!active.value) return
   sent.value = true
@@ -60,7 +70,7 @@ function buzz() {
   <section class="player-round-screen" :class="{ 'player-event-screen': game.event && !game.paused, 'player-remote': game.question && !game.paused }">
     <div class="player-round-meta">
       <div class="player-score"><strong>{{ own?.name }}</strong><small>{{ scoreLabel(game.scores[own?.id ?? ''] ?? 0) }}</small></div>
-      <small>Раунд {{ game.round }} из {{ game.rounds }}</small>
+      <small>{{ game.round === 0 ? 'Раунд 0 · Разминка' : 'Раунд ' + game.round + ' из ' + game.rounds }}</small>
     </div>
     <div v-if="game.paused" class="player-pause" role="status">
       <div class="player-pause-backdrop" aria-hidden="true"><i v-for="cell in 24" :key="cell"/></div>
@@ -98,8 +108,8 @@ function buzz() {
       </article>
       <section v-if="reading || receiving || answering" class="player-question-dock" :class="{ 'signal-open': active }">
         <div class="player-signal-ring" :class="{ expired: judge || timer === 0 }" :style="{ '--remaining': progress + '%' }">
-          <button type="button" class="player-signal-button" :disabled="!active" @click="buzz">
-            <UiIcon :name="buttonIcon"/><span>{{ buttonLabel }}</span>
+          <button type="button" class="player-signal-button" aria-keyshortcuts="Space" :disabled="!active" @click="buzz">
+            <UiIcon :name="buttonIcon"/><span>{{ buttonLabel }}</span><kbd v-if="active" class="signal-shortcut">Пробел</kbd>
           </button>
         </div>
         <div class="player-signal-summary"><small>{{ timerTitle }}</small><strong v-if="timer !== null && timer > 0" role="timer">{{ clockLabel(timer) }}</strong><p role="status">{{ hint }}</p></div>

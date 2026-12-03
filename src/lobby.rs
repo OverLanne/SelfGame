@@ -1755,7 +1755,7 @@ fn check_pack_replacement(room: &Room) -> Result<(), ApiError> {
 
 fn pack_attachments(pack: &crate::pack::Draft) -> HashMap<String, PackAttachment> {
     let mut ids = HashMap::<String, PackAttachment>::new();
-    for topic in &pack.topics {
+    for topic in pack.topics.iter().chain(&pack.warmup.topics) {
         for (index, card) in topic.questions.iter().enumerate() {
             for (side, photo, mime) in [
                 ("вопрос", &card.prompt_photo, &card.prompt_mime),
