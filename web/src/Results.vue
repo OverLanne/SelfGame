@@ -19,6 +19,7 @@ const scale = computed(() => Math.max(1, ...rows.value.map(row => Math.abs(row.f
 
 <template>
   <div class="results">
+    <p v-if="host && game.riskFreeOpened != null">Вопросы без риска · открыто {{ game.riskFreeOpened }} из {{ game.settings.riskFree }}</p>
     <div class="podium">
       <article v-for="row in rows.filter(item => item.rank <= 3)" :key="row.id" class="result" :class="'rank-' + row.rank"
         :style="{ '--delay': (rows.length - row.rank) * 170 + 'ms' }">

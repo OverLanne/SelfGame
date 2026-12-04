@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RiskFreeTicket from "./RiskFreeTicket.vue"
 import QuestionPreparation from "./QuestionPreparation.vue"
 import WarmupDecks from "./WarmupDecks.vue"
 import ConnectionDot from './ConnectionDot.vue'
@@ -65,7 +66,7 @@ const displayStatus = computed(() => {
     case 'waiting': return 'Ожидаем разрешения ведущего'
     case 'cat': return 'Выбор получателя'
     case 'auction': return 'Торги открыты'
-    case 'preparing': return game.displaySelection?.recipient ? 'Вопрос передан' : 'Подготовка к чтению'
+    case 'preparing': return game.riskFree ? 'Вопрос без риска' : game.displaySelection?.recipient ? 'Вопрос передан' : 'Подготовка к чтению'
     case 'field': return 'Выбирает ' + (game.chooser ? playerName(game.chooser) : props.snapshot.hostName)
     case 'reading': return 'Чтение вопроса'
     case 'buzz': return 'Приём сигналов открыт'
@@ -114,10 +115,11 @@ const sharedRecording = computed(() => {
   return !!q?.promptPhoto && q.answerPhoto === q.promptPhoto && playableQuestion.value
 })
 const configuredCutoff = computed(() => sharedRecording.value ? props.game.question?.cutoffMs : null)
-const promptCutoff = computed(() => reading.value && !fullPromptPlayback.value ? configuredCutoff.value : null)
+const showingPrompt = computed(() => reading.value || !!props.game.riskFree && judging.value)
+const promptCutoff = computed(() => showingPrompt.value && !fullPromptPlayback.value ? configuredCutoff.value : null)
 const hostPromptMedia = computed(() => {
   const q = props.game.question
-  return q?.promptPhoto && (!playableQuestion.value || reading.value || reviewing.value && sharedRecording.value) ? q.promptPhoto : null
+  return q?.promptPhoto && (!playableQuestion.value || showingPrompt.value || reviewing.value && sharedRecording.value) ? q.promptPhoto : null
 })
 const hostAnswerMedia = computed(() => {
   const q = props.game.question
@@ -382,13 +384,14 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
       </section>
       <section v-else-if="game.paused && !game.question && !['field','building','waiting'].includes(game.phase)" class="game-board">
         <p>Игра приостановлена.</p>
-        <button v-if="host && ['cat','auction'].includes(game.phase)" type="button" :disabled="!connected" @click="confirmAction = 'skip'">Пропустить вопрос</button>
+        <button v-if="host && (['cat','auction'].includes(game.phase) || game.phase === 'preparing' && game.riskFree)" type="button" :disabled="!connected" @click="confirmAction = 'skip'">Пропустить вопрос</button>
       </section>
       <FinalRound v-else-if="game.finalRound" :final="game.finalRound" :snapshot="snapshot" :connected="connected" :remaining="remaining"
         @command="(type, payload) => emit('command', type, payload)" />
       <DisplayStage v-else-if="display && (game.event || game.question || game.phase === 'preparing')" :game="game" :snapshot="snapshot" :remaining="remaining" :show-signals="showSignalCards"/>
       <section v-else-if="game.phase === 'preparing'" class="panel question-preparing">
-        <QuestionPreparation :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
+        <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree" :personal-title="snapshot.playerId === game.riskFree.recipient ? 'Ваш личный вопрос' : 'Личный вопрос · ' + playerName(game.riskFree.recipient)"/>
+        <QuestionPreparation v-else :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
       </section>
       <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ building: game.phase === 'building' }">
         <WarmupDecks v-if="game.round === 0" :player="playerView" :game="game" :connected="connected" :turn="game.phase === 'field' && !playerView ? 'Выбирает ' + (game.chooser ? playerName(game.chooser) : snapshot.hostName) : playerBoardTitle" @choose="column => emit('command','board.choose',{row:0,column})"/>
@@ -475,7 +478,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
               :src="mediaPath(snapshot, hostPromptMedia)" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
               :caption="reviewing && sharedRecording ? 'Запись вопроса' : playableQuestion ? (promptCutoff ? 'Фрагмент вопроса' : 'Полный вопрос') : undefined"
               :timecode="promptCutoff ? timecode(promptCutoff) : undefined"
-              :full-label="reviewing && sharedRecording && !continueRecording ? continueLabel : reading && promptCutoff ? 'Отключить таймкод' : undefined"
+              :full-label="reviewing && sharedRecording && !continueRecording ? continueLabel : showingPrompt && promptCutoff ? 'Отключить таймкод' : undefined"
               :connected="connected" :reading="reading" :paused="game.paused"
               :position="reviewing ? (configuredCutoff ?? 0) / 1000 : mediaPosition"
               :autoplay="reviewing ? continueRecording : game.settings.autoplay && playableQuestion" :cutoff-ms="promptCutoff"
@@ -487,6 +490,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
               <div><strong>{{ playerName(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><small v-if="host">{{ game.verdict.correct ? 'Выбирает следующий вопрос' : game.phase === 'buzz' ? 'Приём сигналов открыт для остальных' : 'Попытка завершена' }}</small></div>
               <div><strong>{{ game.verdict.delta > 0 ? '+' : game.verdict.delta < 0 ? '−' : '' }}{{ Math.abs(game.verdict.delta) }}</strong><small v-if="host">Счёт {{ points(game.verdict.player) }}</small></div>
             </div>
+            <RiskFreeTicket v-if="host && game.riskFree" class="host-risk-divider" :event="game.riskFree"/>
             <section v-if="host" class="host-answer" :class="{ 'with-media': answerVisible && hostAnswerMedia }">
               <div class="answer-toolbar">
                 <button class="icon-button answer-eye" :title="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-pressed="answerVisible" @click="answerVisible = !answerVisible"><UiIcon :name="answerVisible ? 'eye' : 'eyeOff'"/></button>
@@ -518,7 +522,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             <section v-if="judging" class="decision-rail">
               <div class="decision-player"><small>Отвечает</small><strong>{{ playerName(game.speaker) }}</strong><span>{{ points(game.speaker || '') }} очков</span></div>
               <div class="decision-actions"><button class="accept-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ game.question.points }}</b></button>
-              <button class="reject-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>{{ game.settings.penalty ? '−' + game.question.points : '0' }}</b></button></div>
+              <button class="reject-answer" :disabled="!connected" @click="emit('command','answer.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>{{ game.settings.penalty && !game.riskFree ? '−' + game.question.points : '0' }}</b></button></div>
             </section>
           </div>
         </div>
@@ -592,6 +596,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
     <div v-if="error || (host && (game.phase !== 'finished' || $slots['display-link']))" class="lobby-foot round-toolbar">
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <slot v-if="host" name="display-link"/>
+      <button v-if="host && game.phase === 'finished' && game.settings.riskFree" @click="showJournal = true">Журнал</button>
       <template v-if="host && game.phase !== 'finished'">
         <button :disabled="!connected" @click="adjusting = !adjusting">± Очки</button>
         <button :disabled="!connected || game.phase !== 'field' || !turnCandidates.length" @click="turnRecipient = ''; transferOpen = true">Передать ход</button>

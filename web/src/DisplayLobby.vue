@@ -25,6 +25,11 @@ const events = [
           <dd class="total">{{ snapshot.game.settings[event.key] }}</dd>
           <dd class="detail">{{ event.detail }}</dd>
         </div>
+        <div v-if="snapshot.game.settings.riskFree" class="round-count">
+          <dt><span class="icon"><UiIcon name="shield"/></span>Вопросы без риска</dt>
+          <dd class="total">{{ snapshot.game.settings.riskFree }}</dd>
+          <dd class="detail">Отвечает владелец хода за двойной номинал</dd>
+        </div>
       </dl>
     </section>
     <section class="host-lobby-roster">

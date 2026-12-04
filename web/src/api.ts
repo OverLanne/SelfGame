@@ -111,6 +111,8 @@ export async function api<T>(path: string, body?: unknown, method = 'POST', opti
 export interface WarmupSettings { enabled: boolean; topic: string | null; counts: number[] }
 export interface WarmupTopic { id: string; name: string; counts: number[] }
 export interface GameView {
+  riskFreeOpened?: number | null
+  riskFree?: { recipient: string; nominal: number; topic: string } | null
   warmupTopics?: WarmupTopic[] | null
   phase: 'lobby' | 'round' | 'themes' | 'building' | 'waiting' | 'field' | 'auction' | 'cat' | 'preparing' | 'reading' | 'buzz' | 'answer' | 'review' | 'roundComplete' | 'roundSummary' | 'final' | 'finished'
   phaseId: string
@@ -121,7 +123,7 @@ export interface GameView {
   finalRound: FinalView | null
   finalScores: Record<string, number> | null
   journalCount: number | null
-  settings: { prepare?: number; warmup?: WarmupSettings; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; penalty: boolean; autoplay: boolean; first: string | null }
+  settings: { prepare?: number; warmup?: WarmupSettings; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; riskFree: number; penalty: boolean; autoplay: boolean; first: string | null }
   participants?: string[]
   catRecipient?: string | null
   displaySelection?: { topic: string; points: number; recipient: string | null } | null

@@ -259,6 +259,7 @@ enum Phase {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 enum Event {
+    RiskFree,
     Cat,
     Auction,
 }
@@ -277,6 +278,8 @@ pub struct Settings {
     unlimited_answer: bool,
     cats: usize,
     auctions: usize,
+    #[serde(default)]
+    risk_free: usize,
     penalty: bool,
     #[serde(default)]
     autoplay: bool,
@@ -298,6 +301,7 @@ impl Default for Settings {
             unlimited_answer: true,
             cats: 0,
             auctions: 0,
+            risk_free: 0,
             penalty: true,
             autoplay: false,
             first: None,
@@ -505,6 +509,32 @@ impl Game {
         );
     }
 
+    fn risk_free(&self) -> bool {
+        self.settings.risk_free > 0 && matches!(self.current().event, Some(Event::RiskFree))
+    }
+
+    fn question_price(&self) -> i64 {
+        let nominal = self.value(self.selection.1);
+        if self.risk_free() {
+            return 2 * nominal;
+        }
+        self.top_bid.as_ref().map_or(nominal, |(_, amount)| *amount)
+    }
+
+    fn opened_risk_questions(&self) -> usize {
+        self.board
+            .rounds
+            .iter()
+            .flatten()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.used && matches!(cell.event, Some(Event::RiskFree)))
+            .count()
+    }
+
+    fn record_risk_pass(&mut self) {
+        self.record_journal(json!({"player":self.exclusive,"delta":0,"reason":"Вопрос без риска · без ответа","round":self.round_number()}));
+    }
+
     fn current(&self) -> &Cell {
         &self.board.rounds[self.round][self.selection.0].cells[self.selection.1]
     }
@@ -561,7 +591,7 @@ impl Game {
                 "prompt": self.current().question.prompt,
                 "topic":self.board.rounds[self.round][self.selection.0].name,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
-                "points": self.top_bid.as_ref().map_or_else(|| self.value(self.selection.1), |(_, value)| *value),
+                "points": self.question_price(),
             "promptPhoto": (host || player.is_some() || self.current().question.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.prompt_photo.as_deref()).flatten(),
             "promptMime": self.current().question.prompt_mime,
             "cutoffMs": self.current().question.cutoff_ms,
@@ -603,12 +633,14 @@ impl Game {
         };
         json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
+            "riskFree":(matches!(self.phase,Phase::Preparing | Phase::Answer | Phase::Review) && self.risk_free()).then(|| json!({"recipient":self.exclusive,"topic":self.board.rounds[self.round][self.selection.0].name,"nominal":self.value(self.selection.1)})),
             "settings":self.settings,"buzzLeftMs":self.buzz_left_ms,"displaySelection":display_selection,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
             "participants":self.participants, "catRecipient":host.then(|| self.cat_recipient()).flatten(),
             "readingRecipient":host.then(|| self.reading_recipient()).flatten(),
             "scoreLimit": SCORE_LIMIT,
             "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host, player.is_some())),
+            "riskFreeOpened":(self.phase == Phase::Finished && self.settings.risk_free > 0).then(|| self.opened_risk_questions()),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "warmupTopics":(host && self.phase == Phase::Lobby).then(|| self.board.warmup_candidates.iter().map(|t|json!({"id":t.id,"name":t.name,"counts":t.counts()})).collect::<Vec<_>>()),
             "round":self.round_number(),"warmup":self.board.warmup || (self.phase == Phase::Lobby && self.settings.warmup.enabled),"rounds":self.board.rounds.len()-usize::from(self.board.warmup),"rows":rows,"question":question,
@@ -651,6 +683,10 @@ impl Game {
     fn advance(&mut self, now: Instant) -> bool {
         match self.phase {
             Phase::Round => self.set_phase(Phase::Themes, None, now),
+            Phase::Preparing if self.risk_free() => {
+                self.speaker = self.exclusive.clone();
+                self.begin_answer(now);
+            }
             Phase::Preparing => self.begin_reading(now),
             Phase::Themes => self.set_phase(Phase::Building, Some(2800), now),
             Phase::Building => self.set_phase(Phase::Field, None, now),
@@ -665,6 +701,10 @@ impl Game {
             }
             Phase::Reading => self.set_phase(Phase::Buzz, Some(self.settings.buzz * 1000), now),
             Phase::Buzz => self.set_phase(Phase::Review, None, now),
+            Phase::Answer if self.risk_free() => {
+                self.record_risk_pass();
+                self.set_phase(Phase::Review, None, now);
+            }
             Phase::Answer => self.deadline = None,
             Phase::Review if self.public_answer => {
                 self.race = None;
@@ -824,6 +864,9 @@ impl Game {
                     return Ok(true);
                 }
                 Action::Finish {} => {
+                    if self.settings.risk_free > 0 {
+                        self.record_journal(json!({"player":null,"delta":0,"reason":format!("Вопросы без риска · открыто {} из {}",self.opened_risk_questions(),self.settings.risk_free),"round":self.round_number()}));
+                    }
                     self.paused_at = None;
                     self.race = None;
                     self.set_phase(Phase::Finished, None, now);
@@ -930,6 +973,9 @@ impl Game {
                 );
             }
             Action::Start {} if host && self.phase == Phase::Lobby => {
+                if self.settings.risk_free > 0 && online.is_empty() {
+                    return Err("RISK_PLAYER_REQUIRED");
+                }
                 self.board.start_warmup(&self.settings.warmup);
                 self.participants = online.to_vec();
                 self.chooser = self
@@ -952,6 +998,11 @@ impl Game {
                         Some(Event::Cat)
                     } else if i < self.settings.cats + self.settings.auctions {
                         Some(Event::Auction)
+                    } else if i < self.settings.cats
+                        + self.settings.auctions
+                        + self.settings.risk_free
+                    {
+                        Some(Event::RiskFree)
                     } else {
                         None
                     };
@@ -968,7 +1019,11 @@ impl Game {
                     || [settings.read, settings.buzz, settings.answer]
                         .into_iter()
                         .any(|seconds| !(1..=120).contains(&seconds))
-                    || settings.cats.saturating_add(settings.auctions)
+                    || (!settings.penalty && settings.risk_free != 0)
+                    || settings
+                        .cats
+                        .saturating_add(settings.auctions)
+                        .saturating_add(settings.risk_free)
                         > (self.board.rounds.len() - usize::from(self.board.warmup)) * 20
                     || settings
                         .first
@@ -1070,6 +1125,10 @@ impl Game {
                 self.public_answer = false;
                 self.attempted.clear();
                 match event {
+                    Some(Event::RiskFree) => {
+                        self.exclusive = self.chooser.clone();
+                        self.prepare_question(now);
+                    }
                     Some(Event::Cat)
                         if online
                             .iter()
@@ -1139,29 +1198,31 @@ impl Game {
             }
             Action::Skip {}
                 if host
-                    && matches!(
+                    && (matches!(
                         self.phase,
                         Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Auction | Phase::Cat
-                    ) =>
+                    ) || self.paused_at.is_some()
+                        && self.phase == Phase::Preparing
+                        && self.risk_free()) =>
             {
+                if self.risk_free() {
+                    self.record_risk_pass();
+                }
                 self.race = None;
                 self.set_phase(Phase::Review, None, now);
             }
             Action::Judge { correct } if host && self.phase == Phase::Answer => {
                 let speaker = self.speaker.clone().unwrap();
-                let points = self
-                    .top_bid
-                    .as_ref()
-                    .map_or_else(|| self.value(self.selection.1), |(_, amount)| *amount);
+                let points = self.question_price();
                 let delta = if correct {
                     points
-                } else if self.settings.penalty {
+                } else if self.settings.penalty && !self.risk_free() {
                     -points
                 } else {
                     0
                 };
                 let delta = self.change_score(&speaker, delta);
-                self.record_journal(json!({"player":speaker,"delta":delta,"reason":if correct {"Верный ответ"} else {"Неверный ответ"},"round":self.round_number()}));
+                self.record_journal(json!({"player":speaker,"delta":delta,"reason":match (self.risk_free(), correct) { (true,true) => "Вопрос без риска · верно", (true,false) => "Вопрос без риска · ошибка", (false,true) => "Верный ответ", (false,false) => "Неверный ответ" },"round":self.round_number()}));
                 self.verdict = Some(json!({"player":speaker,"correct":correct,"delta":delta}));
                 self.attempted.insert(speaker.clone());
                 if correct {
@@ -1234,10 +1295,11 @@ impl Game {
         {
             self.cat_nominee = None;
         }
-        if matches!(self.phase, Phase::Reading | Phase::Preparing)
+        if (matches!(self.phase, Phase::Reading | Phase::Preparing)
+            || self.phase == Phase::Answer && self.risk_free())
             && self.exclusive.as_deref().is_some_and(|id| !is_online(id))
         {
-            if self.phase == Phase::Preparing {
+            if self.phase == Phase::Preparing && !self.risk_free() {
                 self.begin_reading(now);
             }
             self.pause_for_host_disconnect(now);
@@ -1251,7 +1313,9 @@ impl Game {
     }
 
     fn reading_recipient(&self) -> Option<&str> {
-        if self.phase == Phase::Reading {
+        if self.phase == Phase::Reading
+            || matches!(self.phase, Phase::Preparing | Phase::Answer) && self.risk_free()
+        {
             self.exclusive.as_deref()
         } else {
             None
@@ -1471,6 +1535,130 @@ mod tests {
         assert!(draft.warmup.ready());
         draft.warmup.selected = None;
         assert!(!draft.warmup.ready());
+    }
+
+    #[test]
+    fn risk_free_is_hidden_then_exclusive_and_never_charges_a_penalty() {
+        let now = Instant::now();
+        let seats = ["one".to_owned(), "two".to_owned()];
+        let cells = (0..5)
+            .map(|_| Cell {
+                question: question(),
+                used: false,
+                event: None,
+            })
+            .collect();
+        let mut game = Game::new(Board {
+            warmup: false,
+            warmup_candidates: vec![],
+            rounds: vec![vec![Row {
+                name: "Тема".into(),
+                cells,
+            }]],
+            reserve: vec![],
+        });
+        game.settings.first = Some(seats[0].clone());
+        game.settings.risk_free = 4;
+        game.settings.cats = 1;
+        assert_eq!(
+            command(&mut game, Action::Start {}, None, &seats, &[], now),
+            Err("RISK_PLAYER_REQUIRED")
+        );
+        command(&mut game, Action::Start {}, None, &seats, &seats, now).unwrap();
+        let cells: Vec<_> = game.board.rounds[0][0]
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| matches!(c.event, Some(Event::RiskFree)).then_some(i))
+            .collect();
+        assert_eq!(cells.len(), 4);
+        for (attempt, column) in cells.into_iter().enumerate() {
+            game.set_phase(Phase::Field, None, now);
+            assert!(game.view(true, None, now)["riskFree"].is_null());
+            game.settings.unlimited_answer = attempt != 3;
+            command(
+                &mut game,
+                Action::Choose { row: 0, column },
+                Some("one"),
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+            for (host, player) in [
+                (true, None),
+                (false, Some("one")),
+                (false, Some("two")),
+                (false, None),
+            ] {
+                let intro = game.view(host, player, now);
+                assert_eq!(intro["riskFree"]["recipient"], "one");
+                assert!(intro["question"].is_null());
+            }
+            if attempt == 0 {
+                game.pause_if_recipient_offline(now, |id| id != "one");
+                let later = now + Duration::from_secs(7);
+                assert!(!game.tick(later));
+                assert!(
+                    game.phase == Phase::Preparing
+                        && game.view(false, Some("two"), later)["question"].is_null()
+                );
+                assert_eq!(
+                    command(
+                        &mut game,
+                        Action::Pause {},
+                        None,
+                        &seats,
+                        &seats[1..],
+                        later
+                    ),
+                    Err("RECIPIENT_OFFLINE")
+                );
+                command(&mut game, Action::Pause {}, None, &seats, &seats, later).unwrap();
+            }
+            let opens = game.deadline.unwrap();
+            assert!(game.tick(opens));
+            assert!(game.phase == Phase::Answer);
+            assert_eq!(game.speaker.as_deref(), Some("one"));
+            assert!(
+                command(
+                    &mut game,
+                    Action::Buzz {},
+                    Some("two"),
+                    &seats,
+                    &seats,
+                    opens
+                )
+                .is_err()
+            );
+            let before = game.scores.get("one").copied().unwrap_or(0);
+            if attempt < 2 {
+                command(
+                    &mut game,
+                    Action::Judge {
+                        correct: attempt == 0,
+                    },
+                    None,
+                    &seats,
+                    &seats,
+                    opens,
+                )
+                .unwrap();
+            } else if attempt == 2 {
+                command(&mut game, Action::Skip {}, None, &seats, &seats, opens).unwrap();
+            } else {
+                game.advance(game.deadline.unwrap());
+            }
+            assert!(game.phase == Phase::Review && !game.public_answer);
+            assert_eq!(
+                game.scores["one"] - before,
+                if attempt == 0 {
+                    2 * game.value(column)
+                } else {
+                    0
+                }
+            );
+        }
     }
 
     #[test]

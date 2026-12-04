@@ -8,6 +8,12 @@ const props = defineProps<{ game: GameView; players: Player[]; packStatus?: stri
 const emit = defineEmits<{ save: [settings: GameView['settings']]; close: [] }>()
 const form = ref({ ...props.game.settings })
 const section = ref<'timers' | 'rules' | 'events' | 'pack' | 'warmup'>()
+const eventFields = [
+  { key: 'cats', title: 'Кот в мешке', hint: 'Выбирающий передаёт вопрос другому игроку. Только получатель может ответить.' },
+  { key: 'riskFree', title: 'Вопрос без риска', hint: 'Отвечает владелец хода. Верный ответ приносит двойной номинал, ошибка или пас — ноль.' },
+  { key: 'auctions', title: 'Аукцион', hint: 'Игроки делают ставки. Победитель торгов отвечает за свою ставку.' },
+] as const
+const eventHint = ref<string>()
 const emptyWarmup: WarmupSettings = { enabled:false, topic:null, counts:[0,0,0] }
 const detailed = ref<WarmupSettings>()
 const warmup = computed(() => detailed.value ?? form.value.warmup ?? emptyWarmup)
@@ -33,13 +39,14 @@ const groups = computed(() => [
   { key: 'timers', icon: 'clock', title: 'Время на вопрос', detail: [form.value.read + ' с', form.value.buzz + ' с', form.value.unlimitedAnswer ? 'Ответ без лимита' : form.value.answer + ' с'].join(' · ') },
   { key: 'rules', icon: 'list', title: 'Ход и правила', detail: (props.players.find(p => p.id === form.value.first)?.name ?? 'Жеребьёвка') + ' · Штраф ' + (form.value.penalty ? 'вкл.' : 'выкл.') },
   { key: 'warmup', icon: 'rounds', title: 'Разминка', detail: form.value.warmup?.enabled ? 'Включена' : 'Выключена' },
-  { key: 'events', icon: 'grid', title: 'Особые события', detail: 'Коты · ' + form.value.cats + '　Аукционы · ' + form.value.auctions },
+  { key: 'events', icon: 'grid', title: 'Особые события', detail: 'Коты · ' + form.value.cats + '　Аукционы · ' + form.value.auctions + (form.value.riskFree ? '　Без риска · ' + form.value.riskFree : '') },
   { key: 'pack', icon: 'paperclip', title: 'Проверка пака', detail: props.packStatus || 'Фото, видео и аудио' },
 ] as const)
 async function navigate(key?: typeof section.value) {
   if (detailed.value) { detailed.value = undefined; return }
   if (!formElement.value?.reportValidity()) return
   const previous = section.value
+  eventHint.value = undefined
   section.value = key
   await nextTick()
   if (key) heading.value?.focus()
@@ -75,15 +82,25 @@ function setLimit(unlimited: boolean) {
       </template>
       <template v-else-if="section === 'rules'">
         <label>Первый ход<select v-model="form.first"><option :value="null">Жеребьёвка при старте</option><option v-for="p in players" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
-        <label class="toggle-row">Штраф за неверный ответ<input v-model="form.penalty" type="checkbox" role="switch"></label>
+        <label class="toggle-row">Штраф за неверный ответ<input v-model="form.penalty" type="checkbox" role="switch" @change="!form.penalty && (form.riskFree = 0)"></label>
         <label class="toggle-row">Автостарт аудио и видео<input v-model="form.autoplay" type="checkbox" role="switch"></label>
       </template>
       <LobbyWarmup v-else-if="section === 'warmup'" :model="warmup" :topics="candidates" :detailed="!!detailed"
         @update="updateWarmup" @details="detailed = { ...warmup, counts: [...warmup.counts] }" />
       <template v-else-if="section === 'events'">
-        <label>Кот в мешке<input v-model.number="form.cats" type="number" min="0" :max="game.rounds * 20 - form.auctions" required></label>
-        <label>Аукцион<input v-model.number="form.auctions" type="number" min="0" :max="game.rounds * 20 - form.cats" required></label>
-        <small>Количество событий на всю игру.</small>
+        <div v-for="field in eventFields" :key="field.key" class="event-setting">
+          <label :for="'count-' + field.key">{{ field.title }}</label>
+          <span class="event-info" @pointerenter="eventHint = field.key" @pointerleave="eventHint = undefined">
+            <button type="button" :aria-label="'О событии «' + field.title + '»'" :aria-describedby="'hint-' + field.key"
+              @focus="eventHint = field.key" @click="eventHint = field.key" @blur="eventHint = undefined"
+              @keydown.esc.stop.prevent="eventHint = undefined">i</button>
+            <span v-show="eventHint === field.key" :id="'hint-' + field.key" role="tooltip">{{ field.hint }}</span>
+          </span>
+          <input :id="'count-' + field.key" v-model.number="form[field.key]" type="number" min="0"
+            :disabled="field.key === 'riskFree' && !form.penalty"
+            :max="game.rounds * 20 - eventFields.reduce((sum, other) => sum + (other.key === field.key ? 0 : form[other.key]), 0)" required>
+        </div>
+        <small>Количество событий на всю игру.<template v-if="!form.penalty"> Для вопроса без риска включите штраф в разделе «Ход и правила».</template></small>
       </template>
       <slot v-else/>
     </div>
@@ -103,4 +120,10 @@ function setLimit(unlimited: boolean) {
 .menu-content>label,.mode-row{justify-content:space-between;flex-wrap:wrap;font-size:14px;min-height:38px;margin:0}
 .menu-content input[type=number]{width:67px;margin:0}.menu-content select{width:auto;max-width:100%;margin:0}
 .menu-form .host-actions{border-top:1px solid var(--line);padding-top:12px}
+.event-setting {position:relative;display:flex;align-items:center;gap:5px;min-height:38px}
+.event-setting label {margin:0;font-size:14px}
+.event-setting input {margin-left:auto!important}
+.event-info button {display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;background:none;color:#b7b9cc;font:bold 13px Georgia,serif}
+.event-info button::before {content:"";position:absolute;width:16px;height:16px;border:1px solid currentColor;border-radius:50%}
+.event-info [role=tooltip] {position:absolute;z-index:2;left:0;top:calc(50% + 10px);width:min(260px,100%);padding:9px 12px;color:#edecfa;background:#292a39;border:1px solid #51536d;border-radius:8px;font-size:13px;box-shadow:0 5px 15px #0005}
 </style>

@@ -608,6 +608,7 @@ function finishCommand(message: { id?: string; kind: string; code?: string }) {
   if (message.code === 'STALE_PHASE' && !changesScore(command.type)) return
   const errors: Record<string, string> = {
     INVALID_BID: 'Ставка недоступна. Проверьте ставку и свой предел.',
+    RISK_PLAYER_REQUIRED: 'Для вопроса без риска нужен игрок. Подключите игрока или установите количество событий в ноль.',
     RECIPIENT_OFFLINE: 'Игрок вне сети. Дождитесь его возвращения или пропустите вопрос.',
     FINAL_ACTION_UNAVAILABLE: 'Этот шаг финала уже изменился. Проверьте текущее состояние игры.',
     SCORE_LIMIT: 'После этого действия счёт выйдет за допустимый предел.',
@@ -1230,15 +1231,15 @@ async function copyInvite() {
         <h1>{{ snapshot.packName }}</h1>
         <div class="start-facts">
           <span>Раундов · {{ snapshot.game.rounds }}{{ snapshot.game.warmup ? ' + разминка' : '' }}</span><span class="start-players" :title="startPlayersLabel">{{ startPlayersLabel }}</span>
-          <span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span>
+          <span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span><span v-if="snapshot.game.settings.riskFree">Без риска · {{ snapshot.game.settings.riskFree }}</span>
         </div>
         <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</p>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
-        <p v-if="!startPlayers.length" class="start-no-players">Игра начнётся без игроков. Вопросы выбирает ведущий.</p>
+        <p v-if="!startPlayers.length" class="start-no-players">{{ snapshot.game.settings.riskFree ? 'Для вопроса без риска подключите игрока или отключите событие в настройках лобби.' : 'Игра начнётся без игроков. Вопросы выбирает ведущий.' }}</p>
         <div class="start-actions">
           <button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button>
           <button :disabled="starting" @click="startConfirmation = false; send('room.review',{open:false})">В лобби</button>
-          <button class="primary" :disabled="!connected || starting" @click="startGame">Подтвердить и начать →</button>
+          <button class="primary" :disabled="!connected || starting || (!!snapshot.game.settings.riskFree && !startPlayers.length)" @click="startGame">Подтвердить и начать →</button>
         </div>
       </section>
     </div>
@@ -1292,6 +1293,7 @@ async function copyInvite() {
           <dl v-if="snapshot.game" class="room-facts">
             <div v-if="snapshot.game.warmup"><dt>Перед первым раундом</dt><dd>Разминка · {{ snapshot.game.settings.warmup?.counts.reduce((a,b) => a+b,0) }} × 100</dd></div>
             <div><dt>Чтение / сигнал / ответ</dt><dd>{{ snapshot.game.settings.read }} с / {{ snapshot.game.settings.buzz }} с / {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</dd></div>
+            <div v-if="snapshot.game.settings.riskFree"><dt>Вопросы без риска</dt><dd>{{ snapshot.game.settings.riskFree }}</dd></div>
             <div><dt>Коты / аукционы</dt><dd>{{ snapshot.game.settings.cats }} / {{ snapshot.game.settings.auctions }}</dd></div>
             <div><dt>Медиа / штраф</dt><dd>{{ snapshot.game.settings.autoplay ? 'Авто' : 'Вручную' }} / {{ snapshot.game.settings.penalty ? 'Вкл.' : 'Выкл.' }}</dd></div>
           </dl>

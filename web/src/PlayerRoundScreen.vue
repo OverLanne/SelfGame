@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RiskFreeTicket from "./RiskFreeTicket.vue"
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { mediaPath, type GameView, type Snapshot } from './api'
 import { clockLabel, scoreLabel } from './gameLabels'
@@ -102,6 +103,7 @@ function buzz() {
             @duration="duration = $event" @position="position = $event" />
           <figcaption v-if="!game.publicAnswer && (audio || video)"><strong>{{ audio ? 'Аудио' : 'Видео' }}{{ isClip ? 'фрагмент' : ' вопроса' }}</strong><span>У ведущего</span></figcaption>
         </figure>
+        <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree"/>
         <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">
           <strong>{{ name(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><strong>{{ game.verdict.delta > 0 ? '+' : '' }}{{ game.verdict.delta }}</strong>
         </div>

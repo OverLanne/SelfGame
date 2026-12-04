@@ -751,3 +751,24 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 
 .topic-editor-layout .rounds button {display:grid;grid-template-columns:1fr auto;gap:5px 10px}
 .topic-editor-layout .rounds .topic-progress {grid-column:1/-1;margin:0}
+
+.host-question .question-stack:has(> .host-risk-divider) > .question-stage:has(+ .host-risk-divider) {
+  border-bottom:0;
+  border-radius:9px 9px 0 0;
+}
+.host-question .host-risk-divider {
+  position:relative;
+  border:1px solid #333956;
+  border-top:1px dashed #717790;
+  border-radius:0 0 9px 9px;
+}
+.host-risk-divider::before,.host-risk-divider::after {
+  content:"";
+  position:absolute;
+  top:-5px;
+  width:5px;
+  height:9px;
+  background:#15151a;
+}
+.host-risk-divider::before {left:-1px;border-radius:0 5px 5px 0}
+.host-risk-divider::after {right:-1px;border-radius:5px 0 0 5px}

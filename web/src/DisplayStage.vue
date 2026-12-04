@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RiskFreeTicket from "./RiskFreeTicket.vue"
 import QuestionPreparation from "./QuestionPreparation.vue"
 import { computed } from 'vue'
 import type { GameView, Snapshot } from './api'
@@ -55,8 +56,9 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
     <template v-if="!cat && !auction">
       <div v-if="game.phase === 'answer' && !game.publicAnswer && !showSignals" class="display-answerer"><small>Отвечает</small><strong>{{ name(game.speaker) }}</strong></div>
       <div class="phase-stage">
-        <QuestionPreparation v-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
-        <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3></template>
+        <RiskFreeTicket v-if="game.phase === 'preparing' && game.riskFree" :event="game.riskFree" :personal-title="'Личный вопрос · ' + name(game.riskFree.recipient)"/>
+        <QuestionPreparation v-else-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
+        <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3><RiskFreeTicket v-if="game.riskFree" :event="game.riskFree"/></template>
       </div>
       <div v-if="game.publicAnswer" class="phase-foot"><strong>Вопрос</strong><span>{{ q?.prompt }}</span></div>
       <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем решения ведущего</span></div>
