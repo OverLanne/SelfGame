@@ -314,6 +314,8 @@ struct Player {
     seat: usize,
     #[serde(skip_deserializing)]
     connected: bool,
+    #[serde(skip_deserializing)]
+    reconnecting: bool,
 }
 
 #[derive(Serialize)]
@@ -510,7 +512,19 @@ impl Lobby {
         let player_id = room.validate_session(id, session)?.map(str::to_owned);
         let role = session.role();
         let now = Instant::now();
-        let mut players: Vec<_> = room.seats.values().cloned().collect();
+        let mut players: Vec<_> = room
+            .seats
+            .iter()
+            .map(|(key, player)| {
+                let mut player = player.clone();
+                player.reconnecting = !player.connected
+                    && room.sockets.iter().any(|(session, count)| {
+                        matches!(session, Session::Player(token) if token == key)
+                            && count.reserved > count.online
+                    });
+                player
+            })
+            .collect();
         players.sort_by_key(|player| player.seat);
         Ok(Snapshot {
             room_id: room.id.clone(),
@@ -629,6 +643,10 @@ impl Lobby {
             return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "SOCKET_LIMIT"));
         }
         room.sockets.entry(session.clone()).or_default().reserved += 1;
+        if matches!(&session, Session::Player(_)) {
+            room.revision += 1;
+            self.changes.send_replace(room.revision);
+        }
         Ok(SocketSlot {
             state: self.clone(),
             session,
@@ -806,6 +824,9 @@ impl Drop for SocketSlot {
             }
             if offline {
                 state.socket_presence(&mut room, &session, false);
+            } else if !opened && matches!(&session, Session::Player(_)) {
+                room.revision += 1;
+                state.changes.send_replace(room.revision);
             }
             state.socket_released.notify_one();
         });
@@ -974,6 +995,7 @@ pub async fn join(
             .find(|seat| !room.seats.values().any(|p| p.seat == *seat))
             .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "ROOM_FULL"))?,
         connected: false,
+        reconnecting: false,
     };
     let key = token();
     room.seats.insert(key.clone(), player.clone());
@@ -1459,21 +1481,15 @@ async fn stream(mut socket: WebSocket, mut slot: SocketSlot, id: String, trace: 
     let reason = if *stopping.borrow_and_update() {
         "server_shutdown"
     } else {
-        match tokio::time::timeout(SOCKET_ROOM_TIMEOUT, slot.open(&id)).await {
-            Ok(Ok(())) => {
-                socket_loop(
-                    &mut socket,
-                    &state,
-                    &id,
-                    &slot.session,
-                    &mut changes,
-                    &mut stopping,
-                )
-                .await
-            }
-            Ok(Err(error)) => session_close(error),
-            Err(_) => "room_busy",
-        }
+        socket_loop(
+            &mut socket,
+            &state,
+            &id,
+            &mut slot,
+            &mut changes,
+            &mut stopping,
+        )
+        .await
     };
     let close_code = match reason {
         "session_ended" => Some(4001),
@@ -1508,10 +1524,17 @@ async fn socket_loop(
     socket: &mut WebSocket,
     state: &Lobby,
     id: &str,
-    session: &Session,
+    slot: &mut SocketSlot,
     changes: &mut watch::Receiver<u64>,
     stopping: &mut watch::Receiver<bool>,
 ) -> &'static str {
+    if !matches!(&slot.session, Session::Player(_)) {
+        match tokio::time::timeout(SOCKET_ROOM_TIMEOUT, slot.open(id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return session_close(error),
+            Err(_) => return "room_busy",
+        }
+    }
     let mut pending = true;
     let mut last_seen = Instant::now();
     let mut messages = RateWindow::new(last_seen);
@@ -1523,12 +1546,16 @@ async fn socket_loop(
     loop {
         if pending {
             changes.borrow_and_update();
-            let view =
-                match tokio::time::timeout(SOCKET_ROOM_TIMEOUT, state.view(id, session)).await {
-                    Ok(Ok(view)) => view,
-                    Ok(Err(error)) => return session_close(error),
-                    Err(_) => return "room_busy",
-                };
+            let view = match tokio::time::timeout(
+                SOCKET_ROOM_TIMEOUT,
+                state.view(id, &slot.session),
+            )
+            .await
+            {
+                Ok(Ok(view)) => view,
+                Ok(Err(error)) => return session_close(error),
+                Err(_) => return "room_busy",
+            };
             let message = SnapshotMessage {
                 v: 1,
                 kind: "snapshot",
@@ -1564,6 +1591,13 @@ async fn socket_loop(
                 if !messages.take(last_seen, Duration::from_secs(1), MAX_MESSAGES_PER_SECOND) {
                     return "message_rate_limit";
                 }
+                if !slot.opened {
+                    match tokio::time::timeout(SOCKET_ROOM_TIMEOUT, slot.open(id)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => return session_close(error),
+                        Err(_) => return "room_busy",
+                    }
+                }
                 if let Message::Text(text) = frame {
                     let response = match serde_json::from_str::<SocketMessage>(&text) {
                         Ok(SocketMessage::Control(ControlMessage { v: 1, kind: SocketControl::Ping })) => {
@@ -1571,7 +1605,7 @@ async fn socket_loop(
                         }
                         Ok(SocketMessage::Command(command)) => {
                             let id = command.id.clone();
-                            match tokio::time::timeout(SOCKET_ROOM_TIMEOUT, state.command(session, command)).await {
+                            match tokio::time::timeout(SOCKET_ROOM_TIMEOUT, state.command(&slot.session, command)).await {
                                 Ok(Ok(revision)) => serde_json::json!({"v":1,"kind":"ack","id":id,"revision":revision}),
                                 Ok(Err(code)) => serde_json::json!({"v":1,"kind":"error","id":id,"code":code}),
                                 Err(_) => return "room_busy",

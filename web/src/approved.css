@@ -430,7 +430,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .journal-cards{margin:0;padding:0;list-style:none}
 .journal-cards li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
 .journal-cards li :is(strong,small){display:block}
-.journal-cards li b{color:#c7cfff}
+.journal-cards li b{font-variant-numeric:tabular-nums}
 .transfer-dialog{width:min(478px,calc(100% - 28px))}
 .turn-transfer{display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1.25fr);gap:12px;align-items:end}
 .turn-transfer p,.turn-transfer label{margin:0;font-size:13px;color:var(--secondary)}
@@ -696,3 +696,58 @@ main.playing-surface:has(.display-round){padding:30px 4vw 36px}
 @keyframes score-change{0%{opacity:0;transform:translate(-50%,8px)}12%,85%{opacity:1;transform:translate(-50%,0)}100%{opacity:0;transform:translate(-50%,-5px)}}
 @media(prefers-reduced-motion:reduce){.score-notice{transform:translateX(-50%);animation-name:score-still}@keyframes score-still{from,to{opacity:1}}}
 .lobby-players .remove-offline{margin-left:auto;color:#f28c98;min-width:34px;min-height:34px;display:grid;place-items:center}
+
+.topic-controls { position:relative }
+.topic-controls input { padding-left:40px }
+.topic-controls .topic-eye { position:absolute; left:5px;right:auto; display:grid; place-items:center; width:29px; padding:3px }
+.topic-controls .topic-eye svg { width:16px;height:16px }
+.topic-hidden,.selection-grid .inactive-topic { opacity:.6 }
+.selection-grid .inactive-topic { cursor:default }
+.topic-progress { display:block;width:100%;height:4px;margin-top:8px;background:#2c2d3b;border:1px solid #404150;border-radius:10px;overflow:hidden }
+.topic-progress i { display:block;height:100%;background:#848eff }
+.topic-progress.empty { border-color:#cc777c;background:transparent }
+.topic-progress.full i { background:#7bd19c }
+.question-label,.warmup-setting-row,.warmup-setting-step { display:flex;justify-content:space-between;align-items:center;gap:8px }
+.remove-entry { background:#88334355!important;color:#ffafb3!important;border-color:#884450!important;border-radius:6px!important }
+.warmup-setting-step button { padding:4px 9px }
+.warmup-setting-step b { min-width:18px;text-align:center }
+.warmup-setting-topic select { display:block;width:100%;margin-top:4px }
+.settings-dialog:has(.menu-form) { height:min(434.25px,calc(100dvh - 24px)); }
+.settings-dialog .menu-form { height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto }
+.settings-dialog .menu-content { align-content:start;overflow:auto }
+@media(max-width:440px){.settings-dialog:has(.menu-form){height:min(412.25px,calc(100dvh - 24px))}}
+.game-row strong,.question-path button,.selection-grid strong,.warmup-heading h2,.display-stage h3 { overflow-wrap:anywhere;min-width:0 }
+.invitation-ticket { display:grid;grid-template-rows:1fr 1fr }
+.ticket-top,.invitation-ticket form { display:flex;flex-direction:column;justify-content:center;min-width:0 }
+body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-footer-fixed { bottom:calc(env(safe-area-inset-bottom) + 48px) }
+.diagnostic-footer button { display:flex;align-items:center;gap:5px }
+.diagnostic-footer button span { max-width:0;opacity:0;overflow:hidden;white-space:nowrap;transition:max-width .25s ease,opacity .2s ease }
+.diagnostic-footer button:hover span,.diagnostic-footer button:focus-visible span { max-width:220px;opacity:1 }
+.invite-copy-input { position:relative;flex:1;min-width:0 }
+.invite-copy-input input { width:100%;padding-inline-end:42px }
+.invite-copy-input button { position:absolute;right:4px;top:50%;transform:translateY(-50%);background:transparent;border:0;padding:5px }
+.copy-invite-feedback { animation:invite-feedback .2s ease both }
+@keyframes invite-feedback { from {opacity:0;transform:translateY(2px)} to {opacity:1;transform:none} }
+.lobby-players .player-avatar.seat-offline { background:#853b48;color:#ffccd0 }
+.lobby-players .player-avatar.seat-reconnecting { background:#81522e;color:#ffdab0 }
+.seat-reconnecting .ui-icon { width:17px;height:17px }
+.invite-copy-enter-active,.invite-copy-leave-active { transition:opacity .16s,transform .16s }
+.invite-copy-enter-from,.invite-copy-leave-to { opacity:0;transform:translateY(2px) }
+
+.settings-dialog .menu-item { padding-block:6px }
+
+.question-path button { height:auto;min-height:34px;padding-block:4px }
+
+.question-editor .question-label {margin-bottom:8px}
+.question-editor > label textarea {display:block;margin-top:8px}
+.difficulty .steps .add-question {border-style:dashed}
+.turn-transfer {grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr)}
+.turn-transfer > .ui-icon {justify-self:center;margin:0 0 15px}
+.turn-transfer > label,.turn-transfer > div {min-width:0}
+.upload-toast > button {margin-left:auto;display:grid;place-items:center}
+
+.lobby-toast {top:12px;bottom:auto;pointer-events:none}
+.lobby-toast button {pointer-events:auto}
+
+.topic-editor-layout .rounds button {display:grid;grid-template-columns:1fr auto;gap:5px 10px}
+.topic-editor-layout .rounds .topic-progress {grid-column:1/-1;margin:0}

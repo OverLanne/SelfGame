@@ -343,6 +343,7 @@ async function copyRecovery() {
 
 const connected = ref(false)
 const copied = ref(false)
+let inviteFeedbackTimer: number | undefined
 const receivedAt = ref(0)
 const packInput = ref<HTMLInputElement>()
 const settingsBox = ref(false)
@@ -402,9 +403,11 @@ function checkIssueTitle(issue: CheckIssue) {
 const inviteOrigin = ref('')
 const networkBusy = ref(false)
 const networkHint = ref('')
+const networkHintDismissed = ref(false)
 async function refreshNetwork() {
   if (networkBusy.value) return
   networkBusy.value = true
+  networkHintDismissed.value = false
   copied.value = false
   try {
     const { origin } = await api<{origin: string | null}>('/host/network')
@@ -670,6 +673,7 @@ function openChannel(view: Snapshot) {
     revision = incoming.revision
     if (!connected.value) {
       diagnostic('socket.synchronized', { revision })
+      socket.send(JSON.stringify({ v:1, kind:'ping' }))
       clearTimeout(socketDeadline)
       stableSince = document.hidden ? undefined : now
       heartbeatTimer = window.setInterval(() => checkHeartbeat(socket), heartbeatInterval)
@@ -885,6 +889,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearInterval(themeTimer)
   clearTimeout(recoveryCopyTimer)
+  clearTimeout(inviteFeedbackTimer)
   activeUpload?.request?.abort()
   packCheck?.abort()
   window.removeEventListener('pagehide', suspendConnection)
@@ -1147,13 +1152,21 @@ function togglePackCheck() {
 
 async function copyInvite() {
   const field = document.querySelector<HTMLInputElement>('#invite')
+  let success = false
   try {
     await navigator.clipboard.writeText(invite.value)
-    copied.value = true
+    success = true
   } catch {
+    field?.focus()
     field?.select()
+    try { success = document.execCommand('copy') } catch { /* Leave the selected link available. */ }
   }
+  if (!success) return
+  copied.value = true
+  window.clearTimeout(inviteFeedbackTimer)
+  inviteFeedbackTimer = window.setTimeout(() => { copied.value = false }, 2500)
 }
+
 </script>
 
 <template>
@@ -1267,13 +1280,17 @@ async function copyInvite() {
         <div class="invite">
           <div v-if="visibleTheme" class="theme-highlight"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>
           <h2>Приглашение в игру</h2>
-          <div class="copy"><input id="invite" readonly :value="invite" aria-label="Ссылка приглашения"><button :disabled="!invite || networkBusy" @click="copyInvite">{{ copied ? 'Скопировано' : 'Копировать' }}</button></div>
-          <button type="button" class="address-toggle" :disabled="networkBusy" @click="refreshNetwork">{{ networkBusy ? 'Определяем адрес…' : 'Обновить ссылку' }}</button>
-          <p v-if="networkHint && !invite" role="status">{{ networkHint }}</p>
+          <div class="copy"><div class="invite-copy-input"><input id="invite" readonly :value="invite" aria-label="Ссылка приглашения">
+            <button type="button" title="Обновить ссылку" aria-label="Обновить ссылку" :disabled="networkBusy" @click="refreshNetwork"><UiIcon name="refresh"/></button></div>
+            <button type="button" title="Скопировать ссылку" aria-label="Скопировать ссылку" :disabled="!invite || networkBusy" @click="copyInvite">
+              <Transition name="invite-copy" mode="out-in"><span v-if="copied" key="copied" role="status">Скопировано</span><UiIcon v-else key="copy" name="copy"/></Transition>
+            </button>
+          </div>
+
           <button class="address-toggle" @click="editInvitation = !editInvitation">Адрес подключения</button>
           <div v-if="editInvitation"><label for="address">Адрес компьютера в локальной сети</label><input id="address" v-model.trim="inviteOrigin" @input="copied = false"></div>
           <dl v-if="snapshot.game" class="room-facts">
-            <div v-if="snapshot.game.warmup"><dt>Перед первым раундом</dt><dd>Разминка · 9 × 100</dd></div>
+            <div v-if="snapshot.game.warmup"><dt>Перед первым раундом</dt><dd>Разминка · {{ snapshot.game.settings.warmup?.counts.reduce((a,b) => a+b,0) }} × 100</dd></div>
             <div><dt>Чтение / сигнал / ответ</dt><dd>{{ snapshot.game.settings.read }} с / {{ snapshot.game.settings.buzz }} с / {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</dd></div>
             <div><dt>Коты / аукционы</dt><dd>{{ snapshot.game.settings.cats }} / {{ snapshot.game.settings.auctions }}</dd></div>
             <div><dt>Медиа / штраф</dt><dd>{{ snapshot.game.settings.autoplay ? 'Авто' : 'Вручную' }} / {{ snapshot.game.settings.penalty ? 'Вкл.' : 'Выкл.' }}</dd></div>
@@ -1302,7 +1319,10 @@ async function copyInvite() {
           </div>
         </LobbySettings>
       </dialog>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
+      <Teleport to="body"><aside v-if="isHost && !settingsBox && !closeTarget && (error || (networkHint && !networkHintDismissed && !invite))" class="upload-toast lobby-toast" role="alert">
+        <span class="upload-toast-icon" aria-hidden="true">!</span><div>{{ error || networkHint }}</div>
+        <button type="button" aria-label="Закрыть сообщение" @click="error ? error = '' : networkHintDismissed = true"><UiIcon name="close"/></button>
+      </aside></Teleport>
       <div v-if="snapshot.role === 'host' && snapshot.game" class="lobby-foot">
         <button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button>
         <small class="lobby-turn">Первый ход · {{ firstName || 'жеребьёвка при старте' }}</small>
@@ -1321,8 +1341,8 @@ async function copyInvite() {
         <button type="button" class="primary" @click="exitNameConflict('code')">Вернуть своё место</button>
       </div>
     </section>
-    <section v-else-if="room && invitation && joinMode === 'name' && !joinUnavailable" class="panel player-entry">
-      <div class="player-entry-intro"><small class="player-kicker">Приглашение в игру</small><h1>{{ invitationTitle }}</h1><small>Ведущий · {{ invitation.hostName }}</small></div>
+    <section v-else-if="room && invitation && joinMode === 'name' && !joinUnavailable" class="panel player-entry invitation-ticket">
+      <div class="ticket-top"><small class="player-kicker">Приглашение в игру</small><div><span><UiIcon name="link"/></span><h1>{{ invitationTitle }}</h1></div><p>Ведущий · {{ invitation.hostName }}</p></div>
       <form class="player-join-form" @submit.prevent="join">
         <label for="name">Ваше имя</label>
         <input id="name" ref="loginNameField" v-model="name" required maxlength="24" autocomplete="nickname" placeholder="Например, Павел" aria-describedby="join-name-help">
@@ -1437,5 +1457,5 @@ async function copyInvite() {
       {{ scoreChange > 0 ? 'Начислено' : 'Списано' }} <b>{{ scoreChange > 0 ? '+' : '−' }}{{ Math.abs(scoreChange) }}</b>
     </div>
   </main>
-  <footer v-if="isHost" class="diagnostic-footer diagnostic-footer-fixed"><button type="button" @click="downloadDiagnostics">Скачать журнал диагностики</button></footer>
+  <footer v-if="isHost" class="diagnostic-footer diagnostic-footer-fixed"><button type="button" @click="downloadDiagnostics" aria-label="Скачать журнал диагностики"><UiIcon name="download"/><span>Скачать журнал диагностики</span></button></footer>
 </template>

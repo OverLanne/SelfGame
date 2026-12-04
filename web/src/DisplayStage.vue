@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionPreparation from "./QuestionPreparation.vue"
 import { computed } from 'vue'
 import type { GameView, Snapshot } from './api'
 import { mediaPath } from './api'
@@ -54,8 +55,7 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
     <template v-if="!cat && !auction">
       <div v-if="game.phase === 'answer' && !game.publicAnswer && !showSignals" class="display-answerer"><small>Отвечает</small><strong>{{ name(game.speaker) }}</strong></div>
       <div class="phase-stage">
-        <template v-if="game.phase === 'preparing'"><span class="stage-icon"><UiIcon name="clock"/></span><h3>Приготовьтесь к вопросу</h3>
-          <div class="prepare-track"><i :style="{width:(100 - (remaining ?? 1500)/15)+'%'}"/></div></template>
+        <QuestionPreparation v-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
         <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3></template>
       </div>
       <div v-if="game.publicAnswer" class="phase-foot"><strong>Вопрос</strong><span>{{ q?.prompt }}</span></div>
@@ -75,8 +75,6 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
 .phase-stage p { color: #c0c1ce; }
 .stage-icon { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid #454b6d; border-radius: 9px; color: #c5ccff; background: #292d46; }
 .stage-icon .ui-icon { width: 23px; height: 23px; }
-.prepare-track { width: 150px; height: 4px; margin-top: 5px; border-radius: 4px; background: #393b50; overflow: hidden; }
-.prepare-track i { display: block; width: 45%; height: 100%; background: #8693fa; }
 .phase-timer { margin: 0 0 13px; }
 .phase-timer > div:first-child,.phase-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .phase-timer > div:first-child { margin-bottom: 5px; color: #c4c6d7; font-size: 14px; }

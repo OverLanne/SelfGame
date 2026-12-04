@@ -325,6 +325,13 @@ struct TopicEdit {
     content = "payload"
 )]
 enum Edit {
+    HideTopic {
+        topic_id: Uuid,
+        hidden: bool,
+    },
+    CompactTopics {
+        round_id: Option<Uuid>,
+    },
     SetWarmup(crate::pack::Warmup),
     SetInfo {
         title: String,
@@ -417,22 +424,17 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             if count < draft.rounds.len() {
                 let cut = &draft.rounds[count..];
                 let affected = |topic: &Topic| topic.round_id.is_some_and(|id| cut.contains(&id));
-                if draft.topics.iter().any(affected)
-                    && !confirm
-                    && draft.topic_mode == TopicMode::PerRound
-                {
+                if draft.topics.iter().any(affected) && !confirm {
                     return Err(confirm_required());
                 }
-                if draft.topic_mode == TopicMode::PerRound {
-                    draft.topics.retain(|topic| !affected(topic));
-                } else {
-                    draft
-                        .topics
-                        .iter_mut()
-                        .filter(|topic| affected(topic))
-                        .for_each(|topic| topic.round_id = None);
-                }
+                let mut hidden = draft.rounds.split_off(count);
+                hidden.append(&mut draft.hidden_rounds);
+                draft.hidden_rounds = hidden;
             }
+            let restore = count
+                .saturating_sub(draft.rounds.len())
+                .min(draft.hidden_rounds.len());
+            draft.rounds.extend(draft.hidden_rounds.drain(..restore));
             draft.rounds.resize_with(count, Uuid::new_v4);
         }
         Edit::SetTopicMode { mode } => draft.topic_mode = mode,
@@ -451,6 +453,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 && (position >= 200
                     || draft.topics.iter().any(|topic| {
                         topic.id != topic_id
+                            && !topic
+                                .round_id
+                                .is_some_and(|id| draft.hidden_rounds.contains(&id))
                             && if pooled {
                                 topic.pool_slot == slot
                             } else {
@@ -479,6 +484,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     return Err(invalid());
                 }
                 draft.topics.push(Topic {
+                    hidden: false,
                     id: topic_id,
                     round_id,
                     round_slot: if pooled { None } else { slot },
@@ -496,17 +502,63 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 edit(draft, Edit::UpsertTopic(topic))?;
             }
         }
+        Edit::HideTopic { topic_id, hidden } => {
+            draft
+                .topics
+                .iter_mut()
+                .chain(&mut draft.warmup.topics)
+                .find(|t| t.id == topic_id)
+                .ok_or_else(missing)?
+                .hidden = hidden;
+        }
+        Edit::CompactTopics { round_id } => {
+            let pooled = draft.topic_mode == TopicMode::SharedPool;
+            let included = |t: &Topic| {
+                !t.round_id
+                    .is_some_and(|id| draft.hidden_rounds.contains(&id))
+                    && (pooled || t.round_id == round_id)
+            };
+            draft
+                .topics
+                .retain(|t| !included(t) || !t.name.trim().is_empty() || !t.questions.is_empty());
+            let mut group: Vec<_> = draft.topics.iter_mut().filter(|t| included(t)).collect();
+            group.sort_by_key(|t| {
+                (
+                    t.name.trim().is_empty(),
+                    if pooled { t.pool_slot } else { t.round_slot }.unwrap_or(usize::MAX),
+                )
+            });
+            for (i, topic) in group.into_iter().enumerate() {
+                if pooled {
+                    topic.pool_slot = Some(i);
+                } else {
+                    topic.round_slot = Some(i);
+                }
+            }
+        }
         Edit::RemoveTopic { topic_id, confirm } => {
-            let position = draft
+            let topic = draft
                 .topics
                 .iter()
-                .position(|topic| topic.id == topic_id)
+                .find(|t| t.id == topic_id)
                 .ok_or_else(missing)?;
-            let topic = &draft.topics[position];
-            if !confirm && (!topic.questions.is_empty() || !topic.name.is_empty()) {
-                return Err(confirm_required());
+            let pooled = draft.topic_mode == TopicMode::SharedPool;
+            let group = draft
+                .topics
+                .iter()
+                .filter(|t| {
+                    !t.round_id
+                        .is_some_and(|id| draft.hidden_rounds.contains(&id))
+                        && (pooled || t.round_id == topic.round_id)
+                })
+                .count();
+            let minimum = if pooled { draft.rounds.len() * 4 } else { 4 };
+            if group <= minimum || !topic.name.is_empty() || !confirm {
+                return Err(invalid());
             }
-            draft.topics.remove(position);
+            let round_id = topic.round_id;
+            draft.topics.retain(|t| t.id != topic_id);
+            edit(draft, Edit::CompactTopics { round_id })?;
         }
         Edit::UpsertQuestion {
             topic_id,
@@ -611,18 +663,54 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             question_id,
             confirm,
         } => {
-            let questions = draft
+            let topic = draft
                 .topics
-                .iter_mut()
-                .find(|topic| topic.questions.iter().any(|q| q.id == question_id))
-                .map(|topic| &mut topic.questions)
+                .iter()
+                .find(|t| t.questions.iter().any(|q| q.id == question_id))
                 .ok_or_else(missing)?;
-            let index = questions.iter().position(|q| q.id == question_id).unwrap();
-            let question = &questions[index];
-            if !confirm && (!question.prompt.is_empty() || !question.answer.is_empty()) {
+            let question = topic
+                .questions
+                .iter()
+                .find(|q| q.id == question_id)
+                .unwrap();
+            let difficulty = question.difficulty;
+            let minimum = if draft.topic_mode == TopicMode::SharedPool {
+                draft.pool_quota()
+            } else {
+                draft
+                    .rounds
+                    .iter()
+                    .position(|id| Some(*id) == topic.round_id)
+                    .map_or([0; 3], |i| draft.quota(i))
+            }[difficulty.index()];
+            let group = topic
+                .questions
+                .iter()
+                .filter(|q| q.difficulty == difficulty);
+            if group.clone().count() <= minimum
+                && !group.clone().any(|q| q.slot.is_some_and(|s| s >= minimum))
+            {
+                return Err(invalid());
+            }
+            if !confirm {
                 return Err(confirm_required());
             }
-            questions.remove(index);
+            let topic_id = topic.id;
+            let questions = &mut draft
+                .topics
+                .iter_mut()
+                .find(|t| t.id == topic_id)
+                .unwrap()
+                .questions;
+            questions.retain(|q| q.id != question_id);
+            let mut group: Vec<_> = questions
+                .iter_mut()
+                .filter(|q| q.difficulty == difficulty)
+                .collect();
+            group.sort_by_key(|q| q.slot.unwrap_or(usize::MAX));
+            for (i, q) in group.into_iter().enumerate() {
+                q.slot = Some(i);
+            }
         }
         Edit::SetCursor { question_id } => {
             if question_id.is_some_and(|id| {
@@ -904,6 +992,7 @@ mod tests {
         let mut draft = Draft::new("Пак".into());
         let question_id = Uuid::new_v4();
         draft.topics.push(Topic {
+            hidden: false,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),

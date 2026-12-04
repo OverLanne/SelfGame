@@ -20,7 +20,7 @@ pub enum Difficulty {
 }
 
 impl Difficulty {
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         match self {
             Self::Easy => 0,
             Self::Medium => 1,
@@ -36,6 +36,8 @@ pub struct Draft {
     pub revision: u64,
     pub title: String,
     pub rounds: Vec<Uuid>,
+    #[serde(default)]
+    pub hidden_rounds: Vec<Uuid>,
     pub topic_mode: TopicMode,
     pub topics: Vec<Topic>,
     #[serde(default)]
@@ -105,6 +107,8 @@ impl Warmup {
 pub struct Topic {
     pub id: Uuid,
     pub round_id: Option<Uuid>,
+    #[serde(default)]
+    pub hidden: bool,
     #[serde(default)]
     pub round_slot: Option<usize>,
     #[serde(default)]
@@ -181,12 +185,23 @@ impl Draft {
             id: Uuid::new_v4(),
             revision: 0,
             title,
+            hidden_rounds: Vec::new(),
             rounds: (0..3).map(|_| Uuid::new_v4()).collect(),
             topic_mode: TopicMode::PerRound,
             topics: Vec::new(),
             warmup: Warmup::default(),
             cursor: None,
         }
+    }
+
+    pub fn active_topics(&self) -> impl Iterator<Item = &Topic> {
+        self.topics.iter().filter(|t| {
+            !t.hidden
+                && !t
+                    .round_id
+                    .is_some_and(|id| self.hidden_rounds.contains(&id))
+                && (self.topic_mode == TopicMode::SharedPool || t.round_id.is_some())
+        })
     }
 
     pub fn pool_quota(&self) -> [usize; 3] {
@@ -213,24 +228,20 @@ impl Draft {
         };
         if self.topic_mode == TopicMode::SharedPool {
             progress.add_group(
-                self.topics.iter(),
+                self.active_topics(),
                 self.pool_quota(),
                 self.rounds.len() * TOPICS_PER_ROUND,
             );
         } else {
             for (index, round) in self.rounds.iter().enumerate() {
                 progress.add_group(
-                    self.topics
-                        .iter()
+                    self.active_topics()
                         .filter(|topic| topic.round_id == Some(*round)),
                     self.quota(index),
                     TOPICS_PER_ROUND,
                 );
             }
         }
-        let warmup = self.warmup.progress();
-        progress.required += warmup.required;
-        progress.ready += warmup.ready;
         progress
     }
 
@@ -248,12 +259,11 @@ impl Draft {
                 && names.len() >= minimum
         }
         if self.topic_mode == TopicMode::SharedPool {
-            complete(self.topics.iter(), self.rounds.len() * TOPICS_PER_ROUND)
+            complete(self.active_topics(), self.rounds.len() * TOPICS_PER_ROUND)
         } else {
             self.rounds.iter().all(|round| {
                 complete(
-                    self.topics
-                        .iter()
+                    self.active_topics()
                         .filter(|topic| topic.round_id == Some(*round)),
                     TOPICS_PER_ROUND,
                 )

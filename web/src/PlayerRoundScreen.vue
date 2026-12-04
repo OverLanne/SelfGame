@@ -70,7 +70,7 @@ function buzz() {
   <section class="player-round-screen" :class="{ 'player-event-screen': game.event && !game.paused, 'player-remote': game.question && !game.paused }">
     <div class="player-round-meta">
       <div class="player-score"><strong>{{ own?.name }}</strong><small>{{ scoreLabel(game.scores[own?.id ?? ''] ?? 0) }}</small></div>
-      <small>{{ game.round === 0 ? 'Раунд 0 · Разминка' : 'Раунд ' + game.round + ' из ' + game.rounds }}</small>
+      <small>{{ game.round === 0 ? 'Разминка' : 'Раунд ' + game.round + ' из ' + game.rounds }}</small>
     </div>
     <div v-if="game.paused" class="player-pause" role="status">
       <div class="player-pause-backdrop" aria-hidden="true"><i v-for="cell in 24" :key="cell"/></div>

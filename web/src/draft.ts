@@ -13,6 +13,7 @@ export interface Question {
   answer: string
 }
 export interface Topic {
+  hidden?: boolean
   id: string
   roundId: string | null
   roundSlot: number | null
@@ -30,7 +31,7 @@ export interface DraftView {
   ready: boolean
   roundQuotas: number[][]
   poolQuota: number[]
-  draft: { id: string; title: string; rounds: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
+  draft: { id: string; title: string; rounds: string[]; hiddenRounds?: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
 }
 export function newId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))

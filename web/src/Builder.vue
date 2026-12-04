@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import WarmupEditor from "./WarmupEditor.vue"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
 import AttachmentTile from './AttachmentTile.vue'
@@ -42,9 +41,11 @@ let topicSave: Promise<boolean> = Promise.resolve(true)
 const archiveTimeoutMs = 17 * 60 * 1000
 
 const path = computed(() => '/drafts/' + draft.value?.draftId)
-const activeTopics = computed(() => draft.value?.draft.topics.filter(item =>
-  draft.value?.draft.topicMode === 'sharedPool' || item.roundId !== null) ?? [])
-const topics = computed(() => activeTopics.value.filter(item =>
+const availableTopics = computed(() => draft.value?.draft.topics.filter(item =>
+  !draft.value?.draft.hiddenRounds?.includes(item.roundId ?? '') &&
+  (draft.value?.draft.topicMode === 'sharedPool' || item.roundId !== null)) ?? [])
+const activeTopics = computed(() => availableTopics.value.filter(item => !item.hidden))
+const topics = computed(() => availableTopics.value.filter(item =>
   draft.value?.draft.topicMode === 'sharedPool' || item.roundId === draft.value?.draft.rounds[round.value]))
 const minimumTopics = computed(() => draft.value?.draft.topicMode === 'sharedPool' ? draft.value.draft.rounds.length * 4 : 4)
 const topicSlots = computed(() => {
@@ -133,9 +134,9 @@ function roundReduction(view: DraftView, count: number): Confirmation {
   })
   return {
     title: 'Сократить пак до ' + count + (count === 1 ? ' раунда?' : ' раундов?'),
-    message: 'Будут удалены перечисленные раунды вместе с темами и вопросами.',
+    message: 'Перечисленные раунды, темы и вопросы будут скрыты. Увеличьте количество раундов, чтобы вернуть их.',
     keep: 'Оставить ' + roundLabel(view.draft.rounds.length),
-    remove: 'Удалить ' + roundLabel(ids.length),
+    remove: 'Скрыть ' + roundLabel(ids.length),
     rounds,
   }
 }
@@ -232,6 +233,8 @@ async function openSelection(kind: 'round' | 'topic') {
 }
 async function selectTopic(id: string) { if (await choose(id, 0)) selection.value = null }
 async function nextTopics() {
+  if (!await flushTopicNames()) return
+  if (!await compactTopics()) return
   if (!pooled.value && draft.value && round.value + 1 < draft.value.draft.rounds.length) await chooseRound(round.value + 1)
   else await go(2)
 }
@@ -462,7 +465,7 @@ async function patch(type: string, payload: object) {
     if (code === 'CONFIRMATION_REQUIRED' && !('confirm' in payload)) {
       const options = type === 'setRounds'
         ? roundReduction(draft.value, (payload as { count: number }).count)
-        : { title: 'Удалить тему?', message: 'Тема и её карточки будут удалены из пака.' }
+        : { title: 'Удалить вопрос?', message: 'Вопрос, ответ и их вложения будут удалены из темы.', remove: 'Удалить вопрос' }
       if (await askConfirmation(options)) {
         return await patch(type, { ...payload, confirm: true })
       }
@@ -530,7 +533,7 @@ async function saveRounds() {
 
 async function go(target: number) {
   if (!draft.value || (saving.value && step.value !== 1)) return
-  if (step.value === 1 && !await flushTopicNames()) return
+  if (step.value === 1 && (!await flushTopicNames() || !await compactTopics())) return
   if (step.value === 0 && target > 0 && !await saveRounds()) return
   if (step.value === 2 && !await saveQuestion()) return
   if (target >= 2 && !draft.value.themesReady) {
@@ -567,9 +570,11 @@ interface TopicEdit { topicId: string; roundId: string | null; slot: number; nam
 const topicEdits = ref(new Map<number, TopicEdit>())
 let topicTimer: number | undefined
 const enteredThemesReady = computed(() => {
-  const names = topicSlots.value.map((item, slot) =>
-    (topicEdits.value.get(slot)?.name ?? item?.name ?? '').trim().toLowerCase())
-  return names.length >= minimumTopics.value && names.every(Boolean) && new Set(names).size === names.length
+  const names = topicSlots.value.flatMap((item, slot) => {
+    const name = (topicEdits.value.get(slot)?.name ?? item?.name ?? '').trim().toLowerCase()
+    return item?.hidden || !name ? [] : [name]
+  })
+  return names.length >= minimumTopics.value && new Set(names).size === names.length
 })
 
 function updateTopic(event: Event, slot: number, item?: Topic) {
@@ -602,9 +607,64 @@ async function addTopic() {
   trackTopicSave(patch('upsertTopic', { topicId: newId(), roundId, slot: topicSlots.value.length, name: '' }))
 }
 
-async function removeTopic(item: Topic) {
+function compactTopics() {
+  const hasGaps = topicSlots.value.some((item, i) => !item?.name.trim()
+    && topicSlots.value.slice(i + 1).some(t => t?.name.trim()))
+  const empty = topics.value.some(t => !t.name.trim() && !t.questions.length)
+  if (!hasGaps && !empty) return Promise.resolve(true)
+  return patch('compactTopics', { roundId: pooled.value ? null : draft.value?.draft.rounds[round.value] })
+}
+async function topicAction(item: Topic, slot: number) {
   if (!await flushTopicNames() || saving.value) return
-  trackTopicSave(patch('removeTopic', { topicId: item.id }))
+  if (item.name.trim()) {
+    await patch('upsertTopic', { topicId:item.id, roundId:item.roundId, slot, name:'' })
+  } else if (topics.value.length > minimumTopics.value) {
+    await patch('removeTopic', { topicId: item.id, confirm: true })
+  }
+}
+async function toggleTopic(item: Topic) {
+  if (await flushTopicNames() && !saving.value) await patch('hideTopic', { topicId:item.id, hidden:!item.hidden })
+}
+const questionQuota = computed(() => {
+  if (!draft.value || !topic.value) return []
+  return pooled.value ? draft.value.poolQuota : draft.value.roundQuotas[draft.value.draft.rounds.indexOf(topic.value.roundId ?? '')] ?? []
+})
+const canRemoveQuestion = computed(() => {
+  const card = current.value?.question
+  return !!card && slots.value.filter(q => q.difficulty === card.difficulty).length
+    > (questionQuota.value[difficulties.indexOf(card.difficulty)] ?? 0)
+})
+async function addQuestion(difficulty: Difficulty) {
+  if (!topic.value || !await saveQuestion()) return
+  const slot = slots.value.filter(s => s.difficulty === difficulty).length
+  const id = newId()
+  if (await patch('upsertQuestion', { topicId:topic.value.id, questionId:id, difficulty, slot })) {
+    await choose(topic.value.id, slots.value.findIndex(s => s.question?.id === id))
+  }
+}
+async function removeQuestion() {
+  const card = current.value?.question
+  if (!card || !topic.value || !await saveQuestion()) return
+  const index = slotIndex.value
+  if (await patch('removeQuestion', { questionId: card.id })) {
+    await choose(topic.value.id, Math.min(index, slots.value.length - 1))
+  }
+}
+const roundCards = computed(() => (draft.value?.draft.rounds ?? []).map(id => {
+  const items = availableTopics.value.filter(t => t.roundId === id)
+  const names = items.filter(t => !t.hidden && t.name.trim()).map(t => t.name.trim())
+  const total = Math.max(4, items.length)
+  return { id, names, total, named: names.length }
+}))
+const roundQuestionProgress = computed(() => roundCards.value.map(card => {
+  const items = roundTopics(card.id).filter(t => t.name.trim())
+  const ratios = items.map(topicProgress)
+  return { ...card, ready: ratios.filter(n => n === 1).length, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
+}))
+function topicProgress(item: Topic) {
+  if (item.hidden) return 0
+  const cards = slotsFor(item)
+  return cards.length ? cards.filter(s => complete(s.question)).length / cards.length : 0
 }
 
 function photoPath(id: string) {
@@ -830,23 +890,26 @@ async function close() {
         </button>
       </div></div>
       <label v-if="customRounds">Число раундов<input v-model.number="roundCount" type="number" required min="1" max="20"></label>
-      <WarmupEditor :model="draft.draft.warmup" :busy="saving" :save="value => patch('setWarmup', value)"/>
       <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
     </form>
     <div v-else-if="step === 1" class="edit">
       <p class="muted">{{ pooled ? 'Введите ' + minimumTopics + ' уникальных названий. Каждый раунд получит по 4 темы без повторов.' : 'Введите по четыре темы для каждого раунда.' }}</p>
       <div class="topic-layout topic-editor-layout">
         <nav v-if="!pooled" class="rounds" aria-label="Раунды">
-          <button v-for="(id, i) in draft.draft.rounds" :key="id" :class="{ current: i === round }" @click="chooseRound(i)">Раунд {{ i + 1 }} <small>{{ Math.min(4, roundTopics(id).filter(t => t.name.trim()).length) }}/4</small></button>
+          <button v-for="(card, i) in roundCards" :key="card.id" :class="{ current: i === round }" @click="chooseRound(i)">
+            Раунд {{ i + 1 }} <small>{{ card.named }}/{{ card.total }}</small>
+            <span class="topic-progress" :class="{ empty: !card.named, full: card.named === card.total }" aria-hidden="true"><i :style="{ width: card.named / card.total * 100 + '%' }"/></span>
+          </button>
         </nav>
         <section class="builder-panel topic-panel" :key="round + draft.draft.topicMode">
-          <div class="section-heading"><h2>{{ pooled ? 'Общий пул · ' + topics.filter(t => t.name.trim()).length + ' из ' + minimumTopics : 'Раунд ' + (round + 1) }}</h2><button v-if="pooled" @click="pasteOpen = true">Вставить список…</button></div>
+          <div class="section-heading"><h2>{{ pooled ? 'Общий пул · ' + topics.filter(t => !t.hidden && t.name.trim()).length + ' из ' + topicSlots.length : 'Раунд ' + (round + 1) }}</h2><button v-if="pooled" @click="pasteOpen = true">Вставить список…</button></div>
           <div class="topic-grid" :class="{ pool: pooled }">
             <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot">
               <label :for="'topic-field-' + slot">Тема {{ slot + 1 }}</label>
-              <div class="topic-input">
+              <div class="topic-input topic-controls" :class="{ 'topic-hidden':item?.hidden }">
+                <button v-if="item && (topicEdits.get(slot)?.name ?? item.name).trim()" type="button" class="topic-eye" :title="item.hidden ? 'Показать тему' : 'Скрыть тему'" :aria-label="item.hidden ? 'Показать тему' : 'Скрыть тему'" @click="toggleTopic(item)"><UiIcon :name="item.hidden ? 'eyeOff' : 'eye'"/></button>
                 <input :id="'topic-field-' + slot" :value="topicEdits.get(slot)?.name ?? item?.name ?? ''" maxlength="120" @input="updateTopic($event, slot, item)">
-                <button v-if="item" type="button" :aria-label="'Удалить тему ' + (slot + 1)" title="Удалить тему" @click="removeTopic(item)">×</button>
+                <button v-if="item && (item.name || topics.length > minimumTopics)" type="button" :class="{ 'remove-entry': !item.name }" :aria-label="item.name ? 'Очистить название' : 'Удалить тему'" :title="item.name ? 'Очистить название' : 'Удалить тему'" @click="topicAction(item, slot)">×</button>
               </div>
             </div>
           </div>
@@ -861,14 +924,17 @@ async function close() {
       <template v-if="selection">
         <p v-if="!pooled" class="muted selection-caption">{{ selection === 'round' ? 'Откройте раунд для выбора темы.' : 'Раунд ' + (round + 1) }}</p>
         <div v-if="selection === 'round'" class="selection-grid">
-          <button v-for="(id, index) in draft.draft.rounds" :key="id" :class="{ current: index === currentRound }" @click="round = index; selection = 'topic'">
+          <button v-for="(card, index) in roundQuestionProgress" :key="card.id" :class="{ current: index === currentRound }" @click="round = index; selection = 'topic'">
             <strong>Раунд {{ index + 1 }}</strong>
-            <small>{{ roundTopics(id).map(item => item.name.trim()).filter(Boolean).join(' · ') || 'Тем пока нет' }}</small>
+            <small>{{ card.names.join(' · ') || 'Тем пока нет' }}</small>
+            <small>Готовые темы · {{ card.ready }}/{{ card.total }}</small>
+            <span class="topic-progress" :class="{ empty: !card.ratio, full: card.ratio === 1 }" aria-hidden="true"><i :style="{ width: card.ratio * 100 + '%' }"/></span>
           </button>
         </div>
         <div v-else class="selection-grid">
-          <button v-for="item in topics.filter(item => item.name.trim())" :key="item.id" :class="{ current: item.id === topicId }" @click="selectTopic(item.id)">
-            <strong>{{ item.name }}</strong><small>{{ slotsFor(item).filter(slot => complete(slot.question)).length }} из {{ slotsFor(item).length }} вопросов готовы</small>
+          <button v-for="item in topics.filter(item => item.name.trim())" :key="item.id" :class="{ current: item.id === topicId, 'inactive-topic': item.hidden }" :aria-disabled="item.hidden || undefined" :title="item.hidden ? 'Тема скрыта и не участвует в игре' : item.name" @click="!item.hidden && selectTopic(item.id)">
+            <strong><UiIcon v-if="item.hidden" name="eyeOff"/> {{ item.name }}</strong><small>{{ slotsFor(item).filter(slot => complete(slot.question)).length }} из {{ slotsFor(item).length }} вопросов готовы</small>
+            <span class="topic-progress" :class="{ empty: !topicProgress(item), full: topicProgress(item) === 1 }" aria-hidden="true"><i :style="{ width: topicProgress(item) * 100 + '%' }"/></span>
           </button>
         </div>
         <div class="editor-actions">
@@ -892,11 +958,13 @@ async function close() {
                   <button v-if="slot.difficulty === difficulty" :disabled="saving" :class="{ current: slotIndex === i, done: complete(slot.question) }"
                     @click="choose(topicId, i)"><span v-if="complete(slot.question)" aria-hidden="true">✓</span>{{ i + 1 }}</button>
                 </template>
+                <button type="button" :disabled="saving || (topic?.questions.length ?? 0) >= 100" :aria-label="'Добавить вопрос · ' + difficultyLabel[difficulty]" class="add-question" title="Добавить ещё вопрос" @click="addQuestion(difficulty)">+</button>
               </div>
             </div>
           </aside>
           <section class="builder-panel question-editor">
-            <label>Вопрос<textarea v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea></label>
+            <div class="question-label"><label for="editor-prompt">Вопрос</label><button v-if="canRemoveQuestion" class="remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion">×</button></div>
+            <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
             <AttachmentTile label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
               :mime="current.question?.promptMime" @open="openMedia('prompt')" />
             <label>Ответ<textarea v-model="answer" maxlength="4000" @input="scheduleSave"></textarea></label>
@@ -949,23 +1017,21 @@ async function close() {
       </template>
       <template v-else>
         <div class="review-columns">
-          <section class="builder-panel"><h2>{{ draft.ready ? 'Все карточки готовы' : 'Требуют внимания · ' + (issues.length + (draft.warmupReady === false ? 1 : 0)) }}</h2>
-            <p v-if="draft.warmupReady === false">Разминка · заполните название темы и по три вопроса каждой сложности. <button @click="go(0)">К разминке</button></p>
+          <section class="builder-panel"><h2>{{ draft.ready ? 'Все карточки готовы' : 'Требуют внимания · ' + issues.length }}</h2>
             <ul v-if="issues.length" class="issue-list">
               <li v-for="issue in issues" :key="issue.id + ':' + issue.index"><div><strong>{{ issue.name }} · № {{ issue.index + 1 }}</strong><small>{{ difficultyLabel[issue.slot.difficulty] }} · {{ issue.slot.question?.prompt ? 'Добавьте ответ' : 'Добавьте вопрос' }}</small></div><button @click="reviewQuestion(issue.id, issue.index)">Открыть</button></li>
             </ul>
           </section>
           <section class="builder-panel pack-summary">
             <h2>Состав пака</h2>
-            <p v-if="draft.draft.warmup?.enabled">Разминка · 9 вопросов по 100 очков <button @click="step = 0">Настроить</button></p>
             <div class="pack-summary-progress">
               <strong>{{ draft.draft.title }}</strong>
               <small>Готово вопросов: {{ draft.progress.ready }} из {{ draft.progress.required }}</small>
             </div>
             <p>{{ roundLabel(draft.draft.rounds.length) }} · {{ topicLabel(activeTopics.length) }} · {{ questionLabel(draft.progress.required) }}</p>
             <span v-if="draft.themesReady" class="summary-status good"><UiIcon name="check"/>Названия тем заполнены</span>
-            <span class="summary-status" :class="issues.length || draft.warmupReady === false ? 'needs-attention' : 'good'">
-              <UiIcon :name="issues.length || draft.warmupReady === false ? 'alert' : 'check'"/>{{ issues.length ? 'Осталось заполнить: ' + issues.length : draft.warmupReady === false ? 'Заполните разминку' : 'Все вопросы заполнены' }}
+            <span class="summary-status" :class="issues.length ? 'needs-attention' : 'good'">
+              <UiIcon :name="issues.length ? 'alert' : 'check'"/>{{ issues.length ? 'Осталось заполнить: ' + issues.length : 'Все вопросы заполнены' }}
             </span>
             <span class="summary-status" aria-live="polite" :class="{ good: ['empty', 'available'].includes(attachmentStatus), 'needs-attention': attachmentStatus === 'missing' }">
               <UiIcon :name="attachmentStatus === 'missing' ? 'alert' : attachmentStatus === 'checking' ? 'clock' : 'paperclip'"/>{{ attachmentLabel }}

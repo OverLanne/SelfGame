@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionPreparation from "./QuestionPreparation.vue"
 import WarmupDecks from "./WarmupDecks.vue"
 import ConnectionDot from './ConnectionDot.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -212,7 +213,7 @@ function applyCorrection() {
 
 const adjusting = ref(false)
 const journalDelta = (delta: number) => delta > 0 ? '+' + delta : delta < 0 ? '−' + Math.abs(delta) : '—'
-const roundCountLabel = computed(() => props.game.round === 0 ? 'Раунд 0 · Разминка' : 'Раунд ' + props.game.round + ' из ' + props.game.rounds)
+const roundCountLabel = computed(() => props.game.round === 0 ? 'Разминка' : 'Раунд ' + props.game.round + ' из ' + props.game.rounds)
 const roundSizeLabel = computed(() => {
   const rows = props.game.rows ?? []
   const topics = props.game.roundTopics ?? (rows.length || 4)
@@ -325,7 +326,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
   </div>
   <section v-else class="round-game" :class="[roundWrap, { 'player-board': playerBoard, 'player-final': playerView && game.phase === 'final', 'host-final-review': hostFinalReview, 'round-summary-screen': game.phase === 'roundSummary', 'finished-screen': game.phase === 'finished' }]">
     <div class="round-title" :class="{ 'player-round-meta': playerBoard }">
-      <div v-if="!playerView"><small>{{ game.round === 0 && game.rows?.length ? roundCountLabel : snapshot.packName }}<template v-if="game.phase === 'roundSummary'"> · {{ roundCountLabel }}</template></small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? (game.round === 0 ? 'Итоги разминки' : 'Промежуточный итог') : game.round === 0 && game.rows?.[0] ? game.rows[0].name : roundCountLabel }}</h1></div>
+      <div v-if="!playerView"><small>{{ snapshot.packName }}<template v-if="game.phase === 'roundSummary'"> · {{ roundCountLabel }}</template></small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? (game.round === 0 ? 'Итоги разминки' : 'Промежуточный итог') : roundCountLabel }}</h1></div>
       <div v-else class="player-score"><strong>{{ own?.name }}</strong><small>{{ scoreLabel(points(own?.id || '')) }}</small></div>
       <span v-if="!connected" class="status">Соединение восстанавливается…</span>
       <span v-else-if="display && displayStatus" class="display-status">{{ displayStatus }}<small v-if="game.phase === 'building' && !game.paused"> · {{ buildingProgress }}</small></span>
@@ -386,9 +387,8 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
       <FinalRound v-else-if="game.finalRound" :final="game.finalRound" :snapshot="snapshot" :connected="connected" :remaining="remaining"
         @command="(type, payload) => emit('command', type, payload)" />
       <DisplayStage v-else-if="display && (game.event || game.question || game.phase === 'preparing')" :game="game" :snapshot="snapshot" :remaining="remaining" :show-signals="showSignalCards"/>
-      <section v-else-if="game.phase === 'preparing'" class="panel question-preparing" role="status">
-        <h2>Приготовьтесь к вопросу</h2>
-        <div aria-hidden="true"><i :style="{ transform: 'scaleX(' + (1 - (remaining ?? 1500) / 1500) + ')' }"></i></div>
+      <section v-else-if="game.phase === 'preparing'" class="panel question-preparing">
+        <QuestionPreparation :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
       </section>
       <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ building: game.phase === 'building' }">
         <WarmupDecks v-if="game.round === 0" :player="playerView" :game="game" :connected="connected" :turn="game.phase === 'field' && !playerView ? 'Выбирает ' + (game.chooser ? playerName(game.chooser) : snapshot.hostName) : playerBoardTitle" @choose="column => emit('command','board.choose',{row:0,column})"/>
@@ -402,7 +402,6 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             :aria-label="row.name + ', ' + cell.points" @click="emit('command', 'board.choose', { row: i, column: j })">{{ cell.used ? '—' : cell.points }}</button>
         </div>
         </template>
-        <div v-if="host && game.phase === 'waiting'" class="host-actions"><button class="primary" :disabled="!connected || game.paused" @click="emit('command','phase.advance')">Разрешить выбор</button></div>
       </div>
       <article v-else-if="game.event" class="live-question special-event" :class="{ 'host-event': host }">
         <div class="game-panel-head"><h2>Особое событие</h2><small>{{ game.played ?? 0 }} / 20 сыграно</small></div>

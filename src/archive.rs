@@ -11,7 +11,7 @@ use axum::{
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{Read, Seek, Write},
     path::Path,
@@ -200,33 +200,91 @@ pub fn download_headers(size: u64, filename: &str) -> [(header::HeaderName, Stri
 }
 
 pub fn encode(
-    pack: Draft,
+    mut pack: Draft,
     folder: &Path,
     check: &dyn Fn() -> Result<(), ApiError>,
 ) -> Result<File, ApiError> {
-    let mut ids: Vec<_> = pack.photo_ids().into_iter().collect();
+    let mut ids: Vec<_> = pack.photo_ids().into_iter().map(str::to_owned).collect();
     ids.sort_unstable();
     let mut photos = Vec::new();
+    let mut replacements = HashMap::new();
+    let mut written = HashSet::new();
     let mut bytes = 0;
     let mut writer = ZipWriter::new(tempfile::tempfile_in(folder).map_err(|_| storage())?);
+    // A shared stop point must stay on the original timeline.
+    let timed_ids: HashSet<_> = pack
+        .topics
+        .iter()
+        .chain(&pack.warmup.topics)
+        .flat_map(|t| &t.questions)
+        .filter(|q| q.cutoff_ms.is_some())
+        .filter_map(|q| q.prompt_photo.as_deref())
+        .collect();
+    let optimization_until = std::time::Instant::now() + std::time::Duration::from_secs(25);
     for id in ids {
+        check()?;
+        let mut original = assets::open(folder, &id)?;
+        let mime = assets::media_type(folder, &id)?;
+        let size = original.metadata().map_err(|_| storage())?.len();
+        let mut compact = (!timed_ids.contains(id.as_str())
+            && std::time::Instant::now() < optimization_until)
+            .then(|| crate::media_compaction::smaller_file(&folder.join(&id), mime, size, check))
+            .flatten();
+        let optimized = compact.as_mut().and_then(|file| {
+            let media =
+                assets::copy_and_hash(&mut *file, std::io::sink(), assets::MEDIA_LIMIT, check)
+                    .ok()?;
+            file.rewind().ok()?;
+            Some(media)
+        });
+        if optimized.is_none() {
+            compact = None;
+        }
+        let photo = optimized.unwrap_or_else(|| Media {
+            id: id.clone(),
+            mime: mime.to_owned(),
+            bytes: size as usize,
+        });
+        if photo.id != id {
+            replacements.insert(id, (photo.id.clone(), photo.mime.clone()));
+        }
+        if !written.insert(photo.id.clone()) {
+            continue;
+        }
+        let source = compact.as_mut().unwrap_or(&mut original);
+        let method = if photo.mime == "audio/wav" && photo.bytes >= 32 * 1024 {
+            CompressionMethod::Deflated
+        } else {
+            CompressionMethod::Stored
+        };
         writer
             .start_file(
-                format!("media/{id}"),
-                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+                format!("media/{}", photo.id),
+                SimpleFileOptions::default().compression_method(method),
             )
             .map_err(|_| storage())?;
-        let photo = assets::copy_and_hash(
-            assets::open(folder, id)?,
-            &mut writer,
-            UNPACKED_LIMIT - bytes,
-            check,
-        )?;
-        if photo.id != id {
+        let verified = assets::copy_and_hash(source, &mut writer, UNPACKED_LIMIT - bytes, check)?;
+        if verified != photo {
             return Err(invalid());
         }
         bytes += photo.bytes;
         photos.push(photo);
+    }
+    for card in pack
+        .topics
+        .iter_mut()
+        .chain(&mut pack.warmup.topics)
+        .flat_map(|t| &mut t.questions)
+    {
+        for (id, mime) in [
+            (&mut card.prompt_photo, &mut card.prompt_mime),
+            (&mut card.answer_photo, &mut card.answer_mime),
+        ] {
+            if let Some((new_id, new_mime)) = id.as_ref().and_then(|id| replacements.get(id)) {
+                *id = Some(new_id.clone());
+                *mime = Some(new_mime.clone());
+            }
+        }
     }
     check()?;
     let body = serde_json::to_vec(&Manifest {
@@ -390,7 +448,12 @@ fn read(
         || pack.title.chars().count() > 120
         || !pack.warmup.valid(&pack.topics, &pack.rounds)
         || pack.topics.len() > 200
-        || !pack.rounds.iter().all(|id| ids.insert(*id))
+        || pack.rounds.len() + pack.hidden_rounds.len() > 20
+        || !pack
+            .rounds
+            .iter()
+            .chain(&pack.hidden_rounds)
+            .all(|id| ids.insert(*id))
     {
         return Err(invalid());
     }
@@ -406,16 +469,22 @@ fn read(
         if !ids.insert(topic.id)
             || topic.name.chars().count() > 120
             || topic.questions.len() > 100
-            || topic
-                .pool_slot
-                .is_some_and(|slot| slot >= 200 || !pool_slots.insert(slot))
+            || topic.pool_slot.is_some_and(|slot| {
+                slot >= 200
+                    || (!topic
+                        .round_id
+                        .is_some_and(|id| pack.hidden_rounds.contains(&id))
+                        && !pool_slots.insert(slot))
+            })
             || topic.round_slot.is_some_and(|slot| {
                 slot >= 200
                     || topic
                         .round_id
                         .is_some_and(|id| !round_slots.insert((id, slot)))
             })
-            || topic.round_id.is_some_and(|id| !pack.rounds.contains(&id))
+            || topic
+                .round_id
+                .is_some_and(|id| !pack.rounds.contains(&id) && !pack.hidden_rounds.contains(&id))
         {
             return Err(invalid());
         }
@@ -481,10 +550,10 @@ mod tests {
     #[test]
     fn zip_stores_shared_media_once_and_restores_playback_metadata() {
         let folder = tempfile::tempdir().unwrap();
-        // One second of silence in an unsigned 8-bit PCM WAV at 8 kHz.
-        let header = b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0";
+        // Five seconds of silence in an unsigned 8-bit PCM WAV at 8 kHz.
+        let header = b"RIFF\x64\x9c\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x9c\0\0";
         let mut audio = header.to_vec();
-        audio.resize(header.len() + 8000, 128);
+        audio.resize(header.len() + 40_000, 128);
         let mut staging = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
         let check = || Ok(());
         let asset = assets::copy_and_hash(
@@ -498,6 +567,7 @@ mod tests {
 
         let mut draft = Draft::new("Медиа".into());
         draft.topics.push(Topic {
+            hidden: false,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),
@@ -521,7 +591,8 @@ mod tests {
             let mut archive = ZipArchive::new(&mut file).unwrap();
             assert_eq!(archive.len(), 2);
             let attachment = archive.by_name(&format!("media/{}", asset.id)).unwrap();
-            assert_eq!(attachment.compression(), CompressionMethod::Stored);
+            assert_eq!(attachment.compression(), CompressionMethod::Deflated);
+            assert!(attachment.compressed_size() < audio.len() as u64 / 10);
         }
         let imported = tempfile::tempdir().unwrap();
         let result =

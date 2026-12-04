@@ -6,6 +6,7 @@ mod final_round;
 mod game;
 mod live_store;
 mod lobby;
+mod media_compaction;
 mod pack;
 
 use axum::{

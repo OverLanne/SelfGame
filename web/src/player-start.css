@@ -335,3 +335,17 @@
 @media (prefers-reduced-motion: reduce) {
   .player-start-surface > .ambient-shapes::before,.seat-activity::after { animation: none; }
 }
+
+.panel.invitation-ticket {grid-template-columns:minmax(0,1fr);width:min(100%,400px);padding:0;background:radial-gradient(at 95% 0%,#292d49,#19191e 70%);border-radius:15px}
+.invitation-ticket .ticket-top span > svg {display:block;width:22px;height:22px}
+.invitation-ticket .ticket-top h1 {margin:0;overflow-wrap:anywhere}
+.invitation-ticket .ticket-top > small {margin-bottom:10px}
+.invitation-ticket .player-join-form {align-self:stretch}
+.invitation-ticket .player-join-form .seat-link {min-height:30px;justify-content:center;margin-top:5px}
+@media(min-width:701px){
+  .panel.invitation-ticket {width:min(830px,100%);grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto}
+  .invitation-ticket .ticket-top,.invitation-ticket form {padding:26px}
+  .invitation-ticket form {border-top:0;border-left:1px dashed #55566a}
+  .invitation-ticket form::before,.invitation-ticket form::after {left:-7px;right:auto}
+  .invitation-ticket form::after {top:auto;bottom:-7px}
+}

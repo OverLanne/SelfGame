@@ -14,6 +14,7 @@ export interface Player {
   id: string
   name: string
   connected: boolean
+  reconnecting?: boolean
   seat: number
 }
 
@@ -107,7 +108,10 @@ export async function api<T>(path: string, body?: unknown, method = 'POST', opti
   }
 }
 
+export interface WarmupSettings { enabled: boolean; topic: string | null; counts: number[] }
+export interface WarmupTopic { id: string; name: string; counts: number[] }
 export interface GameView {
+  warmupTopics?: WarmupTopic[] | null
   phase: 'lobby' | 'round' | 'themes' | 'building' | 'waiting' | 'field' | 'auction' | 'cat' | 'preparing' | 'reading' | 'buzz' | 'answer' | 'review' | 'roundComplete' | 'roundSummary' | 'final' | 'finished'
   phaseId: string
   remainingMs: number | null
@@ -117,7 +121,7 @@ export interface GameView {
   finalRound: FinalView | null
   finalScores: Record<string, number> | null
   journalCount: number | null
-  settings: { read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; penalty: boolean; autoplay: boolean; first: string | null }
+  settings: { prepare?: number; warmup?: WarmupSettings; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; penalty: boolean; autoplay: boolean; first: string | null }
   participants?: string[]
   catRecipient?: string | null
   displaySelection?: { topic: string; points: number; recipient: string | null } | null
@@ -133,7 +137,7 @@ export interface GameView {
   roundTopics?: number
   warmup?: boolean
   roundQuestions?: number
-  rows: { name: string; cells: { used: boolean; points: number }[] }[] | null
+  rows: { name: string; cells: { used: boolean; points: number; difficulty?: string }[] }[] | null
   question: { topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null

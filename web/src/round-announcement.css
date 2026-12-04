@@ -25,10 +25,6 @@
 }
 
 .question-preparing{display:grid;align-content:center;justify-items:center;gap:16px;min-height:220px;text-align:center}
-.question-preparing h2{margin:0}
-.question-preparing>div{width:min(180px,75%);height:4px;background:#343542;border-radius:4px;overflow:hidden}
-.question-preparing i{display:block;height:100%;background:#7988ff;transform-origin:left;transition:transform .1s linear}
-@media(prefers-reduced-motion:reduce){.question-preparing>div{display:none}}
 
 @media(prefers-reduced-motion:no-preference){.round-scene-surface .hostRoundActions{animation:none}}
 

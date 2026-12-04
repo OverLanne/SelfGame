@@ -1,5 +1,5 @@
 use crate::final_round::FinalRound;
-use crate::pack::{Difficulty, Draft, Question, TopicMode, field_quota};
+use crate::pack::{Difficulty, Draft, FINAL_RESERVE, Question, TopicMode, field_quota};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -33,18 +33,49 @@ pub struct Board {
     #[serde(default)]
     warmup: bool,
     rounds: Vec<Vec<Row>>,
+    #[serde(skip)]
+    warmup_candidates: Vec<WarmupCandidate>,
     #[serde(with = "crate::live_store::question_bank")]
     reserve: Vec<(String, Vec<Question>)>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WarmupSettings {
+    enabled: bool,
+    topic: Option<Uuid>,
+    counts: [usize; 3],
+}
+
+struct WarmupCandidate {
+    id: Uuid,
+    name: String,
+    cards: [Vec<Question>; 3],
+}
+
+impl WarmupCandidate {
+    fn counts(&self) -> [usize; 3] {
+        self.cards.each_ref().map(Vec::len)
+    }
+
+    fn matches(&self, settings: &WarmupSettings) -> bool {
+        settings.topic.is_none_or(|id| id == self.id)
+            && self
+                .counts()
+                .into_iter()
+                .zip(settings.counts)
+                .all(|(have, need)| have >= need)
+    }
 }
 
 impl Board {
     pub fn from_pack(pack: Draft) -> Self {
         let round_count = pack.rounds.len();
-        let mut topics = pack.topics;
+        let mut topics: Vec<_> = pack.active_topics().cloned().collect();
         topics.sort_by_cached_key(|_| Uuid::new_v4());
         let mut rounds = Vec::with_capacity(round_count);
         let mut reserve = Vec::new();
-        for (index, round) in pack.rounds.into_iter().enumerate() {
+        for (index, round) in pack.rounds.iter().copied().enumerate() {
             let mut rows = Vec::new();
             for _ in 0..4 {
                 let position = topics
@@ -112,47 +143,96 @@ impl Board {
                     )
                 }),
         );
-        let warmup = pack.warmup.enabled;
-        if warmup {
-            let mut topic = pack
-                .warmup
-                .topics
-                .into_iter()
-                .filter(|t| pack.warmup.selected.is_none_or(|id| id == t.id))
-                .min_by_key(|_| Uuid::new_v4())
-                .expect("validated warmup topic");
-            topic
-                .questions
-                .retain(|q| !q.prompt.trim().is_empty() && !q.answer.trim().is_empty());
-            topic.questions.sort_by_cached_key(|_| Uuid::new_v4());
-            let mut cells = Vec::with_capacity(9);
-            for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
-                cells.extend(
-                    topic
-                        .questions
-                        .iter()
-                        .filter(|q| q.difficulty == difficulty)
-                        .take(3)
-                        .map(|q| Cell {
-                            question: q.clone(),
-                            used: false,
-                            event: None,
-                        }),
-                );
-            }
-            rounds.insert(
-                0,
-                vec![Row {
-                    name: topic.name,
-                    cells,
-                }],
-            );
-        }
-        Self {
+        let mut board = Self {
             rounds,
             reserve,
-            warmup,
+            warmup: false,
+            warmup_candidates: Vec::new(),
+        };
+        board.load_warmup_candidates(&pack);
+        board
+    }
+
+    fn load_warmup_candidates(&mut self, pack: &Draft) {
+        let protected: HashSet<_> = self
+            .rounds
+            .iter()
+            .flatten()
+            .flat_map(|row| row.cells.iter().map(|cell| cell.question.id))
+            .chain(
+                self.reserve
+                    .iter()
+                    .flat_map(|(_, bank)| bank.iter().take(FINAL_RESERVE).map(|q| q.id)),
+            )
+            .collect();
+        self.warmup_candidates = pack
+            .active_topics()
+            .chain(pack.warmup.topics.iter().filter(|t| !t.hidden))
+            .filter(|t| !t.name.trim().is_empty())
+            .filter_map(|t| {
+                let mut cards: [Vec<Question>; 3] = Default::default();
+                for q in &t.questions {
+                    if !protected.contains(&q.id)
+                        && !q.prompt.trim().is_empty()
+                        && !q.answer.trim().is_empty()
+                    {
+                        cards[q.difficulty.index()].push(q.clone());
+                    }
+                }
+                cards
+                    .iter()
+                    .any(|group| !group.is_empty())
+                    .then(|| WarmupCandidate {
+                        id: t.id,
+                        name: t.name.clone(),
+                        cards,
+                    })
+            })
+            .collect();
+    }
+
+    fn valid_warmup(&self, settings: &WarmupSettings) -> bool {
+        !settings.enabled
+            || (settings.counts.iter().any(|&n| n > 0)
+                && self
+                    .warmup_candidates
+                    .iter()
+                    .any(|candidate| candidate.matches(settings)))
+    }
+
+    fn start_warmup(&mut self, settings: &WarmupSettings) {
+        if !settings.enabled || self.warmup {
+            return;
         }
+        let Some(candidate) = self
+            .warmup_candidates
+            .iter_mut()
+            .filter(|candidate| candidate.matches(settings))
+            .min_by_key(|_| Uuid::new_v4())
+        else {
+            return;
+        };
+        let mut cells = Vec::new();
+        for (cards, count) in candidate.cards.iter_mut().zip(settings.counts) {
+            cards.sort_by_cached_key(|_| Uuid::new_v4());
+            cells.extend(cards.iter().take(count).cloned().map(|question| Cell {
+                question,
+                used: false,
+                event: None,
+            }));
+        }
+        let used: HashSet<_> = cells.iter().map(|cell| cell.question.id).collect();
+        for (_, bank) in &mut self.reserve {
+            bank.retain(|q| !used.contains(&q.id));
+        }
+        self.rounds.insert(
+            0,
+            vec![Row {
+                name: candidate.name.clone(),
+                cells,
+            }],
+        );
+        self.warmup = true;
     }
 }
 
@@ -186,6 +266,10 @@ enum Event {
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(default = "default_prepare")]
+    prepare: u64,
+    #[serde(default)]
+    warmup: WarmupSettings,
     read: u64,
     buzz: u64,
     answer: u64,
@@ -199,13 +283,19 @@ pub struct Settings {
     first: Option<String>,
 }
 
+fn default_prepare() -> u64 {
+    2
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            prepare: default_prepare(),
+            warmup: WarmupSettings::default(),
             read: 8,
             buzz: 10,
             answer: 10,
-            unlimited_answer: false,
+            unlimited_answer: true,
             cats: 0,
             auctions: 0,
             penalty: true,
@@ -311,6 +401,8 @@ pub struct Game {
     phase_id: Uuid,
     #[serde(skip)]
     deadline: Option<Instant>,
+    #[serde(default)]
+    buzz_left_ms: Option<u64>,
     round: usize,
     selection: (usize, usize),
     chooser: Option<String>,
@@ -348,6 +440,7 @@ impl Game {
             phase: Phase::Lobby,
             phase_id: Uuid::new_v4(),
             deadline: None,
+            buzz_left_ms: None,
             round: 0,
             selection: (0, 0),
             chooser: None,
@@ -395,7 +488,7 @@ impl Game {
     }
 
     fn prepare_question(&mut self, now: Instant) {
-        self.set_phase(Phase::Preparing, Some(1500), now);
+        self.set_phase(Phase::Preparing, Some(self.settings.prepare * 1000), now);
     }
 
     fn begin_reading(&mut self, now: Instant) {
@@ -460,7 +553,7 @@ impl Game {
             self.board.rounds[self.round].iter().map(|row| json!({
                 "name": row.name,
                 "cells": row.cells.iter().enumerate().map(|(index,cell)|
-                    json!({"used":cell.used,"points":self.value(index)})).collect::<Vec<_>>()
+                    json!({"used":cell.used,"points":self.value(index),"difficulty":cell.question.difficulty})).collect::<Vec<_>>()
             })).collect::<Vec<_>>()
         });
         let question = visible.then(|| {
@@ -510,14 +603,15 @@ impl Game {
         };
         json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
-            "settings":self.settings,"displaySelection":display_selection,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
+            "settings":self.settings,"buzzLeftMs":self.buzz_left_ms,"displaySelection":display_selection,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
             "participants":self.participants, "catRecipient":host.then(|| self.cat_recipient()).flatten(),
             "readingRecipient":host.then(|| self.reading_recipient()).flatten(),
             "scoreLimit": SCORE_LIMIT,
             "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host, player.is_some())),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
-            "round":self.round_number(),"warmup":self.board.warmup,"rounds":self.board.rounds.len()-usize::from(self.board.warmup),"rows":rows,"question":question,
+            "warmupTopics":(host && self.phase == Phase::Lobby).then(|| self.board.warmup_candidates.iter().map(|t|json!({"id":t.id,"name":t.name,"counts":t.counts()})).collect::<Vec<_>>()),
+            "round":self.round_number(),"warmup":self.board.warmup || (self.phase == Phase::Lobby && self.settings.warmup.enabled),"rounds":self.board.rounds.len()-usize::from(self.board.warmup),"rows":rows,"question":question,
             "roundTopics": self.board.rounds[self.round].len(),
             "roundQuestions": self.board.rounds[self.round].iter().map(|row| row.cells.len()).sum::<usize>(),
             "played":self.board.rounds[self.round].iter().flat_map(|row| &row.cells).filter(|cell| cell.used).count(),
@@ -559,7 +653,7 @@ impl Game {
             Phase::Round => self.set_phase(Phase::Themes, None, now),
             Phase::Preparing => self.begin_reading(now),
             Phase::Themes => self.set_phase(Phase::Building, Some(2800), now),
-            Phase::Building => self.set_phase(Phase::Waiting, Some(1500), now),
+            Phase::Building => self.set_phase(Phase::Field, None, now),
             Phase::Waiting => self.set_phase(Phase::Field, None, now),
             Phase::Auction => {
                 self.exclusive = self.top_bid.as_ref().map(|(id, _)| id.clone());
@@ -836,6 +930,7 @@ impl Game {
                 );
             }
             Action::Start {} if host && self.phase == Phase::Lobby => {
+                self.board.start_warmup(&self.settings.warmup);
                 self.participants = online.to_vec();
                 self.chooser = self
                     .settings
@@ -868,9 +963,11 @@ impl Game {
                 self.start_review = open;
             }
             Action::Settings(settings) if host && self.phase == Phase::Lobby => {
-                if [settings.read, settings.buzz, settings.answer]
-                    .into_iter()
-                    .any(|seconds| !(1..=120).contains(&seconds))
+                if !(1..=15).contains(&settings.prepare)
+                    || !self.board.valid_warmup(&settings.warmup)
+                    || [settings.read, settings.buzz, settings.answer]
+                        .into_iter()
+                        .any(|seconds| !(1..=120).contains(&seconds))
                     || settings.cats.saturating_add(settings.auctions)
                         > (self.board.rounds.len() - usize::from(self.board.warmup)) * 20
                     || settings
@@ -963,6 +1060,7 @@ impl Game {
                 cell.used = true;
                 let event = cell.event;
                 self.selection = (row, column);
+                self.buzz_left_ms = None;
                 self.speaker = None;
                 self.exclusive = None;
                 self.cat_nominee = None;
@@ -1010,6 +1108,13 @@ impl Game {
                     })
                     .cloned()
                     .collect::<Vec<_>>();
+                let left = self.deadline.map_or(0, |end| {
+                    end.saturating_duration_since(now).as_millis() as u64
+                });
+                if left == 0 {
+                    return Err("COMMAND_UNAVAILABLE");
+                }
+                self.buzz_left_ms = Some(left);
                 let closed = eligible.len() <= 1;
                 self.race = Some(Race {
                     id: self.phase_id,
@@ -1066,12 +1171,17 @@ impl Game {
                     || self.public_answer
                     || self.exclusive.is_some()
                     || self.attempted.len() == self.participants.len()
+                    || self.buzz_left_ms == Some(0)
                 {
                     self.set_phase(Phase::Review, None, now);
                 } else {
                     self.race = None;
                     self.speaker = None;
-                    self.set_phase(Phase::Buzz, Some(self.settings.buzz * 1000), now);
+                    let remaining = self
+                        .buzz_left_ms
+                        .take()
+                        .unwrap_or(self.settings.buzz * 1000);
+                    self.set_phase(Phase::Buzz, Some(remaining), now);
                 }
             }
             _ => return Err("COMMAND_UNAVAILABLE"),
@@ -1209,6 +1319,13 @@ impl Game {
             .flat_map(|topic| &topic.questions)
             .map(|question| (question.id, question))
             .collect::<HashMap<_, _>>();
+        if self.phase == Phase::Lobby {
+            if self.board.warmup {
+                self.board.rounds.remove(0);
+                self.board.warmup = false;
+            }
+            self.board.load_warmup_candidates(pack);
+        }
         if self.board.rounds.get(self.round).is_none() {
             return Err("live game references a missing round");
         }
@@ -1229,6 +1346,9 @@ impl Game {
         }
         if let Some(race) = &mut self.race {
             race.closed = true;
+        }
+        if self.phase == Phase::Waiting {
+            self.set_phase(Phase::Field, None, now);
         }
         self.deadline = match self.phase {
             Phase::Round | Phase::Themes => None,
@@ -1290,6 +1410,7 @@ mod tests {
         let mut draft = Draft::new("Пак".into());
         draft.rounds.truncate(1);
         let topic = |round_id| Topic {
+            hidden: false,
             id: Uuid::new_v4(),
             name: "Тема".into(),
             round_id,
@@ -1316,6 +1437,11 @@ mod tests {
         };
         let now = Instant::now();
         let mut game = Game::new(Board::from_pack(draft.clone()));
+        game.settings.warmup = WarmupSettings {
+            enabled: true,
+            topic: Some(selected),
+            counts: [3, 3, 3],
+        };
         command(&mut game, Action::Start {}, None, &[], &[], now).unwrap();
         assert_eq!(game.round_number(), 0);
         let cells = &game.board.rounds[0][0].cells;
@@ -1348,11 +1474,56 @@ mod tests {
     }
 
     #[test]
+    fn incorrect_answer_resumes_only_the_remaining_buzz_time() {
+        let now = Instant::now();
+        let seats = ["one".to_owned(), "two".to_owned()];
+        let mut game = Game::new(Board {
+            warmup: false,
+            warmup_candidates: Vec::new(),
+            rounds: vec![vec![Row {
+                name: "Тема".into(),
+                cells: vec![Cell {
+                    question: question(),
+                    used: false,
+                    event: None,
+                }],
+            }]],
+            reserve: Vec::new(),
+        });
+        game.participants = seats.to_vec();
+        game.set_phase(Phase::Buzz, Some(10_000), now);
+        let buzz = now + Duration::from_secs(4);
+        command(
+            &mut game,
+            Action::Buzz {},
+            Some("one"),
+            &seats,
+            &seats,
+            buzz,
+        )
+        .unwrap();
+        assert_eq!(game.buzz_left_ms, Some(6000));
+        assert!(game.deadline.is_none());
+        let judge = buzz + Duration::from_secs(30);
+        command(
+            &mut game,
+            Action::Judge { correct: false },
+            None,
+            &seats,
+            &seats,
+            judge,
+        )
+        .unwrap();
+        assert_eq!(game.deadline, Some(judge + Duration::from_secs(6)));
+    }
+
+    #[test]
     fn accepted_auction_bids_restart_the_clock() {
         let now = Instant::now();
         let seats = ["one".to_owned(), "two".to_owned()];
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
                 name: "Тема".into(),
                 cells: vec![Cell {
@@ -1411,6 +1582,7 @@ mod tests {
         let now = Instant::now();
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1441,6 +1613,7 @@ mod tests {
         let now = Instant::now();
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1474,6 +1647,7 @@ mod tests {
             for exclusive in [false, true] {
                 let mut game = Game::new(Board {
                     warmup: false,
+                    warmup_candidates: Vec::new(),
                     rounds: vec![Vec::new()],
                     reserve: Vec::new(),
                 });
@@ -1523,6 +1697,7 @@ mod tests {
         let now = Instant::now();
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1568,6 +1743,7 @@ mod tests {
         let seats = ["first".into(), "second".into()];
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
             reserve: (0..3)
                 .map(|n| (format!("Тема {n}"), vec![question(), question()]))
@@ -1724,6 +1900,7 @@ mod tests {
         let seats = ["one".to_owned(), "two".to_owned()];
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
                 name: "Тема".into(),
                 cells: vec![Cell {
@@ -1752,13 +1929,13 @@ mod tests {
             (false, Some("two")),
             (false, None),
         ];
-        assert!(!game.tick(now + Duration::from_millis(1499)));
+        assert!(!game.tick(now + Duration::from_millis(1999)));
         for (host, player) in roles {
             let view = game.view(host, player, now);
             assert_eq!(view["phase"], "preparing");
             assert!(view["question"].is_null());
         }
-        let reveal = now + Duration::from_millis(1500);
+        let reveal = now + Duration::from_secs(2);
         assert!(game.tick(reveal));
         for (host, player) in roles {
             let view = game.view(host, player, reveal);
@@ -1783,6 +1960,7 @@ mod tests {
         let seats = ["chooser".into(), "alternative".into(), "recipient".into()];
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
                 name: "Тема".into(),
                 cells: vec![Cell {
@@ -1864,6 +2042,7 @@ mod tests {
     fn scores_remain_precise_after_an_extreme_accepted_wager() {
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
             reserve: Vec::new(),
         });
@@ -1881,6 +2060,7 @@ mod tests {
         let now = Instant::now();
         let mut game = Game::new(Board {
             warmup: false,
+            warmup_candidates: Vec::new(),
             rounds: vec![Vec::new(), Vec::new()],
             reserve: Vec::new(),
         });
