@@ -385,7 +385,7 @@ button:not(:disabled):hover{border-color:#60628b}
 @media(max-width:440px){.host-question .question-layout-live.is-judging{display:flex;flex-direction:column;gap:9px}.question-rail .decision-rail{margin:0}.host-question .question-layout-live.is-reading{grid-template-columns:minmax(0,1fr) minmax(0,110px)}}
 @media(prefers-reduced-motion:reduce){.host-question .question-layout-live,.reading-rail-enter-active,.reading-rail-leave-active{transition:none}}
 .decision-rail{align-content:start;gap:7px;padding:12px 13px;background:#1a1c27}
-.decision-player{display:grid;gap:1px;margin-bottom:5px}
+.decision-player{display:grid;align-content:start;gap:4px}
 .decision-player>small{font-size:12px}
 .decision-player>strong{font-size:clamp(18px,3vw,24px);line-height:1.12;overflow-wrap:anywhere}
 .decision-player>span{font-size:13px;color:#bfc1d2}
@@ -502,6 +502,7 @@ button:not(:disabled):hover{border-color:#60628b}
 
 /* Final scene and standings */
 .final-steps span{padding:6px 9px}.final-steps .done{color:#c7c9d9}
+.roster-identity{display:inline-flex;align-items:center;min-width:0;max-width:100%}.roster-identity>span:last-child{min-width:0;overflow-wrap:anywhere}
 .final-roster-name{display:grid;min-width:0;line-height:1.25}
 .final-roster-name small{font-size:11px;line-height:1.2;color:#bfc0cd}
 .final-scene .final-stage-card{min-height:185px;padding:25px 19px;display:grid;align-content:center;justify-items:center;gap:8px;background:radial-gradient(ellipse at 50% 115%,#262b47,#191b25 75%);border-color:#34374b}
@@ -751,24 +752,3 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 
 .topic-editor-layout .rounds button {display:grid;grid-template-columns:1fr auto;gap:5px 10px}
 .topic-editor-layout .rounds .topic-progress {grid-column:1/-1;margin:0}
-
-.host-question .question-stack:has(> .host-risk-divider) > .question-stage:has(+ .host-risk-divider) {
-  border-bottom:0;
-  border-radius:9px 9px 0 0;
-}
-.host-question .host-risk-divider {
-  position:relative;
-  border:1px solid #333956;
-  border-top:1px dashed #717790;
-  border-radius:0 0 9px 9px;
-}
-.host-risk-divider::before,.host-risk-divider::after {
-  content:"";
-  position:absolute;
-  top:-5px;
-  width:5px;
-  height:9px;
-  background:#15151a;
-}
-.host-risk-divider::before {left:-1px;border-radius:0 5px 5px 0}
-.host-risk-divider::after {right:-1px;border-radius:5px 0 0 5px}

@@ -201,6 +201,9 @@ test('Десять мобильных игроков синхронизирую�
   await page.locator('.game-row button:enabled').first().click()
   await page.getByRole('button', { name: 'Открыть приём сигналов' }).click()
   await Promise.all(phones.map(p => p.locator('.player-signal-button:enabled').waitFor()))
+  const dockAtBottom = await phone.locator('.player-question-dock').evaluate(dock =>
+    Math.abs(dock.getBoundingClientRect().bottom - window.innerHeight) <= 1)
+  assert.ok(dockAtBottom, 'Панель ответа должна находиться у нижнего края экрана')
   network.delay = 90
   // All browser contexts share this machine's wall clock. Schedule clicks
   // ahead so the order of Playwright calls does not select the winner.
@@ -304,10 +307,23 @@ for (const early of [true, false]) {
         await phone.getByLabel('Ваш ответ').fill('Ответ')
         await button(phone, 'Отправить').click()
       }
-      await button(host, 'Показать первый ответ').click()
-      await host.locator('button.accept-answer').click()
-      await button(host, 'Показать следующий ответ').click()
-      await host.locator('button.accept-answer').click()
+      const firstAnswer = button(host, 'Показать первый ответ')
+      await firstAnswer.waitFor()
+      const playerCard = host.locator('.final-result-player')
+      assert.equal(await playerCard.count(), 0)
+      await firstAnswer.click()
+      await playerCard.waitFor()
+      assert.equal(await playerCard.locator('button').count(), 2)
+      await playerCard.locator('button.accept-answer').click()
+      await playerCard.getByText('Верно', { exact: true }).waitFor()
+      const nextAnswer = button(host, 'Показать следующий ответ')
+      const questionBox = await host.locator('.final-review-card').boundingBox()
+      const playerBox = await playerCard.boundingBox()
+      assert.ok(playerBox.height > questionBox.height)
+      assert.ok((await nextAnswer.boundingBox()).y > questionBox.y + questionBox.height)
+      await nextAnswer.click()
+      await playerCard.locator('button.reject-answer').click()
+      await playerCard.getByText('Неверно', { exact: true }).waitFor()
       await absent.context().setOffline(true)
       await button(host, 'Подвести итоги').click()
     }

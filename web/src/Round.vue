@@ -66,7 +66,7 @@ const displayStatus = computed(() => {
     case 'waiting': return 'Ожидаем разрешения ведущего'
     case 'cat': return 'Выбор получателя'
     case 'auction': return 'Торги открыты'
-    case 'preparing': return game.riskFree ? 'Вопрос без риска' : game.displaySelection?.recipient ? 'Вопрос передан' : 'Подготовка к чтению'
+    case 'preparing': return game.riskFree ? '' : game.displaySelection?.recipient ? 'Вопрос передан' : 'Подготовка к чтению'
     case 'field': return 'Выбирает ' + (game.chooser ? playerName(game.chooser) : props.snapshot.hostName)
     case 'reading': return 'Чтение вопроса'
     case 'buzz': return 'Приём сигналов открыт'
@@ -368,7 +368,10 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 <span v-else-if="game.finalRound?.betReady.includes(player.id) && game.finalRound.stage === 'bets' || game.finalRound?.answerReady.includes(player.id) && game.finalRound.stage === 'answers'" class="ready-check" aria-label="Готово">✓</span>
                 <span v-else-if="finalStage" class="player-avatar">{{ player.name.slice(0,1).toUpperCase() }}</span>
                 <span v-else-if="!host && !player.connected" class="offline" aria-label="Нет соединения" title="Нет соединения">○</span>
-                <span :class="{ 'final-roster-name': finalStage }"><ConnectionDot v-if="host" :connected="player.connected"/>{{ player.name }}<small v-if="finalStage && finalStatus(player.id)">{{ finalStatus(player.id) }}</small></span>
+                <span :class="{ 'final-roster-name': finalStage }">
+                  <span class="roster-identity"><ConnectionDot v-if="host" :connected="player.connected"/><span>{{ player.name }}</span></span>
+                  <small v-if="finalStage && finalStatus(player.id)">{{ finalStatus(player.id) }}</small>
+                </span>
                 <span v-if="playerBoard && !player.connected" class="offline" aria-label="Нет соединения" title="Нет соединения">○</span>
               </span>
               <b>{{ points(player.id) }}</b>
@@ -390,7 +393,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         @command="(type, payload) => emit('command', type, payload)" />
       <DisplayStage v-else-if="display && (game.event || game.question || game.phase === 'preparing')" :game="game" :snapshot="snapshot" :remaining="remaining" :show-signals="showSignalCards"/>
       <section v-else-if="game.phase === 'preparing'" class="panel question-preparing">
-        <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree" :personal-title="snapshot.playerId === game.riskFree.recipient ? 'Ваш личный вопрос' : 'Личный вопрос · ' + playerName(game.riskFree.recipient)"/>
+        <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree" intro :title="snapshot.playerId === game.riskFree.recipient ? 'Ваш личный вопрос' : 'Личный вопрос · ' + playerName(game.riskFree.recipient)"/>
         <QuestionPreparation v-else :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
       </section>
       <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ building: game.phase === 'building' }">
@@ -462,6 +465,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         </div>
         <div class="question-layout-live" :class="{ 'has-rail': readingTimer || judging, 'is-reading': readingTimer, 'is-judging': judging }">
           <div class="question-stack">
+            <RiskFreeTicket v-if="host && game.riskFree" :event="game.riskFree" :title="'Личный вопрос · ' + playerName(game.riskFree.recipient)"/>
             <section class="question-stage" :class="{ 'media-prompt': host && !!hostPromptMedia }">
               <div class="question-meta">
                 <template v-if="host && game.question.topic"><span>{{ game.question.topic }}</span><span aria-hidden="true">/</span></template>
@@ -490,7 +494,6 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
               <div><strong>{{ playerName(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><small v-if="host">{{ game.verdict.correct ? 'Выбирает следующий вопрос' : game.phase === 'buzz' ? 'Приём сигналов открыт для остальных' : 'Попытка завершена' }}</small></div>
               <div><strong>{{ game.verdict.delta > 0 ? '+' : game.verdict.delta < 0 ? '−' : '' }}{{ Math.abs(game.verdict.delta) }}</strong><small v-if="host">Счёт {{ points(game.verdict.player) }}</small></div>
             </div>
-            <RiskFreeTicket v-if="host && game.riskFree" class="host-risk-divider" :event="game.riskFree"/>
             <section v-if="host" class="host-answer" :class="{ 'with-media': answerVisible && hostAnswerMedia }">
               <div class="answer-toolbar">
                 <button class="icon-button answer-eye" :title="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-pressed="answerVisible" @click="answerVisible = !answerVisible"><UiIcon :name="answerVisible ? 'eye' : 'eyeOff'"/></button>

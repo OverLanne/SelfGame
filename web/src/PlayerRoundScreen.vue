@@ -83,31 +83,35 @@ function buzz() {
     </div>
     <PlayerSpecialEvent v-else-if="game.event" :game="game" :event="game.event" :snapshot="snapshot" :remaining="remaining" :connected="connected" @command="(type, payload) => emit('command', type, payload)"/>
     <template v-else-if="game.question">
-      <PlayerRoster class="player-question-roster" :count="String(roster.length)" label="Игроки и очки">
-        <ol class="players">
-          <li v-for="player in roster" :key="player.id" :class="{ selected: answering && game.speaker === player.id && !myAnswer }">
-            <strong>{{ player.name }}</strong><small v-if="answering && game.speaker === player.id && !myAnswer && !judge" class="talk-label">отвечает</small><small class="player-question-score">{{ game.scores[player.id] ?? 0 }}</small>
-          </li>
-        </ol>
-      </PlayerRoster>
-      <article class="player-question-card">
-        <small class="player-kicker">{{ game.question.topic }} <span v-if="game.question.topic" aria-hidden="true">/</span> {{ scoreLabel(game.question.points) }}</small>
-        <h1>{{ game.publicAnswer && game.question.answer ? game.question.answer : game.question.prompt }}</h1>
-        <figure v-if="game.publicAnswer ? game.question.answerPhoto : game.question.promptPhoto" class="player-question-media"
-          :class="{ 'player-question-photo': !game.publicAnswer && !audio && !video }">
-          <MediaView v-if="game.publicAnswer && game.question.answerPhoto" :key="'answer:' + game.question.answerPhoto"
-            :src="mediaPath(snapshot, game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" player-playback />
-          <MediaView v-else-if="game.question.promptPhoto" :key="'prompt:' + game.question.promptPhoto"
-            :src="mediaPath(snapshot, game.question.promptPhoto)" :mime="mediaMime" label="Медиа вопроса"
-            :paused="!reading && !!(video || audio)" :position="position" :cutoff-ms="game.question.cutoffMs" player-playback
-            @duration="duration = $event" @position="position = $event" />
-          <figcaption v-if="!game.publicAnswer && (audio || video)"><strong>{{ audio ? 'Аудио' : 'Видео' }}{{ isClip ? 'фрагмент' : ' вопроса' }}</strong><span>У ведущего</span></figcaption>
-        </figure>
-        <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree"/>
-        <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">
-          <strong>{{ name(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><strong>{{ game.verdict.delta > 0 ? '+' : '' }}{{ game.verdict.delta }}</strong>
+      <div class="player-question-scroll">
+        <PlayerRoster class="player-question-roster" :count="String(roster.length)" label="Игроки и очки">
+          <ol class="players">
+            <li v-for="player in roster" :key="player.id" :class="{ selected: answering && game.speaker === player.id && !myAnswer }">
+              <strong>{{ player.name }}</strong><small v-if="answering && game.speaker === player.id && !myAnswer && !judge" class="talk-label">отвечает</small><small class="player-question-score">{{ game.scores[player.id] ?? 0 }}</small>
+            </li>
+          </ol>
+        </PlayerRoster>
+        <div class="player-question-body">
+          <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree" :title="game.riskFree.recipient === snapshot.playerId ? 'Ваш личный вопрос' : 'Личный вопрос · ' + name(game.riskFree.recipient)"/>
+          <article class="player-question-card">
+            <small class="player-kicker">{{ game.question.topic }} <span v-if="game.question.topic" aria-hidden="true">/</span> {{ scoreLabel(game.question.points) }}</small>
+            <h1>{{ game.publicAnswer && game.question.answer ? game.question.answer : game.question.prompt }}</h1>
+            <figure v-if="game.publicAnswer ? game.question.answerPhoto : game.question.promptPhoto" class="player-question-media"
+              :class="{ 'player-question-photo': !game.publicAnswer && !audio && !video }">
+              <MediaView v-if="game.publicAnswer && game.question.answerPhoto" :key="'answer:' + game.question.answerPhoto"
+                :src="mediaPath(snapshot, game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" player-playback />
+              <MediaView v-else-if="game.question.promptPhoto" :key="'prompt:' + game.question.promptPhoto"
+                :src="mediaPath(snapshot, game.question.promptPhoto)" :mime="mediaMime" label="Медиа вопроса"
+                :paused="!reading && !!(video || audio)" :position="position" :cutoff-ms="game.question.cutoffMs" player-playback
+                @duration="duration = $event" @position="position = $event" />
+              <figcaption v-if="!game.publicAnswer && (audio || video)"><strong>{{ audio ? 'Аудио' : 'Видео' }}{{ isClip ? 'фрагмент' : ' вопроса' }}</strong><span>У ведущего</span></figcaption>
+            </figure>
+            <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">
+              <strong>{{ name(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><strong>{{ game.verdict.delta > 0 ? '+' : '' }}{{ game.verdict.delta }}</strong>
+            </div>
+          </article>
         </div>
-      </article>
+      </div>
       <section v-if="reading || receiving || answering" class="player-question-dock" :class="{ 'signal-open': active }">
         <div class="player-signal-ring" :class="{ expired: judge || timer === 0 }" :style="{ '--remaining': progress + '%' }">
           <button type="button" class="player-signal-button" aria-keyshortcuts="Space" :disabled="!active" @click="buzz">

@@ -55,7 +55,7 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
 </script>
 
 <template>
-  <article class="live-question final-scene" :class="{ 'final-review': final.stage === 'reveal' }">
+  <article class="live-question final-scene" :class="{ 'final-review': final.stage === 'reveal', 'host-review': host && final.stage === 'reveal' && final.revealed }">
     <div class="game-panel-head">
       <h2>{{ final.stage === 'themes' ? 'Исключение тем' : final.stage === 'bets' ? 'Закрытые ставки' : final.stage === 'answers' ? 'Последний вопрос' : 'Проверка ответов' }}</h2>
       <small>{{ final.stage === 'themes' ? 'Осталось тем · ' + final.themes.length : final.themes[0] }}</small>
@@ -130,7 +130,9 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
       <section class="final-stage-card final-review-card">
         <template v-if="final.revealed">
           <small>Ответ {{ final.revealed.ordinal ?? Math.max(1, final.participants.indexOf(final.revealed.player) + 1) }} из {{ final.participants.length }} · {{ name(final.revealed.player) }}</small>
-          <h3>{{ final.revealed.answer ?? 'Пропуск' }}</h3>
+          <h3 v-if="host">{{ final.prompt }}</h3>
+          <p v-if="host">Ответ игрока · <b>{{ final.revealed.answer ?? 'Пропуск' }}</b></p>
+          <h3 v-else>{{ final.revealed.answer ?? 'Пропуск' }}</h3>
           <p v-if="final.solution">Ответ из пака <b>{{ final.solution }}</b></p>
         </template>
         <template v-else>
@@ -144,18 +146,25 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
         </div>
       </section>
       <div v-if="host || final.revealed" class="final-result-actions">
-        <div v-if="final.revealed" class="final-result-player">
-          <strong>{{ name(final.revealed.player) }}</strong><span>Ставка <b>{{ final.revealed.bet }}</b></span>
+        <div v-if="final.revealed" class="final-result-player" :class="{ 'decision-rail': host }">
+          <div v-if="host" class="decision-player">
+            <small>Ответ игрока</small><strong>{{ name(final.revealed.player) }}</strong>
+            <span>Ставка · {{ final.revealed.bet }}</span>
+          </div>
+          <template v-else>
+            <strong>{{ name(final.revealed.player) }}</strong><span>Ставка <b>{{ final.revealed.bet }}</b></span>
+          </template>
+          <div v-if="host && final.revealed.delta === null" class="decision-actions">
+            <button class="accept-answer" :disabled="!connected || final.revealed.answer === null" @click="emit('command','final.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ final.revealed.bet }}</b></button>
+            <button class="reject-answer" :disabled="!connected" @click="emit('command','final.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>−{{ final.revealed.bet }}</b></button>
+          </div>
           <div v-if="verdict" class="final-verdict" :class="verdict.correct ? 'accept-answer' : 'reject-answer'" role="status">
             <UiIcon :name="verdict.correct ? 'check' : 'close'"/><span>{{ verdict.correct ? 'Верно' : 'Неверно' }}</span><b>{{ verdict.label }}</b>
           </div>
+          <small v-if="host && verdict" class="final-player-balance">Счёт после ответа · {{ snapshot.game?.scores[final.revealed.player] ?? 0 }}</small>
         </div>
-        <div v-if="host" class="final-review-buttons">
-          <template v-if="final.revealed && final.revealed.delta === null">
-            <button class="accept-answer" :disabled="!connected || final.revealed.answer === null" @click="emit('command','final.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ final.revealed.bet }}</b></button>
-            <button class="reject-answer" :disabled="!connected" @click="emit('command','final.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>−{{ final.revealed.bet }}</b></button>
-          </template>
-          <button v-else class="primary" :disabled="!connected" @click="emit('command','final.next')">
+        <div v-if="host && (!final.revealed || verdict)" class="final-review-buttons">
+          <button class="primary" :disabled="!connected" @click="emit('command','final.next')">
             {{ final.canFinish ? 'Подвести итоги' : final.revealed ? 'Показать следующий ответ' : 'Показать первый ответ' }}
           </button>
         </div>
@@ -163,3 +172,31 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
     </template>
   </article>
 </template>
+
+<style scoped>
+.host-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 24%);
+  gap: 10px;
+}
+.host-review > .game-panel-head { grid-column: 1 / -1; }
+.host-review .final-review-card { margin: 0; }
+.host-review .final-result-actions { display: contents; }
+.host-review .final-result-player {
+  grid-column: 2;
+  grid-row: 2;
+  display: grid;
+  align-content: stretch;
+  align-items: start;
+  grid-template-rows: 1fr auto;
+}
+.host-review .final-result-player:has(.final-verdict) {
+  grid-row: 2 / span 2;
+  margin-bottom: 14px;
+  grid-template-rows: 1fr auto auto;
+}
+.host-review .final-verdict { margin: 0; justify-content: start; }
+.host-review .final-verdict b { margin-left: auto; }
+.final-player-balance { font-variant-numeric: tabular-nums; }
+.host-review .final-review-buttons { grid-column: 1; grid-row: 3; padding-top: 6px; }
+</style>

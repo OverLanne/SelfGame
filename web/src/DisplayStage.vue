@@ -55,10 +55,11 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
     </div>
     <template v-if="!cat && !auction">
       <div v-if="game.phase === 'answer' && !game.publicAnswer && !showSignals" class="display-answerer"><small>Отвечает</small><strong>{{ name(game.speaker) }}</strong></div>
+      <RiskFreeTicket v-if="game.riskFree && q" :event="game.riskFree" :title="'Личный вопрос · ' + name(game.riskFree.recipient)"/>
       <div class="phase-stage">
-        <RiskFreeTicket v-if="game.phase === 'preparing' && game.riskFree" :event="game.riskFree" :personal-title="'Личный вопрос · ' + name(game.riskFree.recipient)"/>
+        <RiskFreeTicket v-if="game.phase === 'preparing' && game.riskFree" :event="game.riskFree" intro :title="'Личный вопрос · ' + name(game.riskFree.recipient)"/>
         <QuestionPreparation v-else-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
-        <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3><RiskFreeTicket v-if="game.riskFree" :event="game.riskFree"/></template>
+        <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3></template>
       </div>
       <div v-if="game.publicAnswer" class="phase-foot"><strong>Вопрос</strong><span>{{ q?.prompt }}</span></div>
       <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем решения ведущего</span></div>
