@@ -1145,8 +1145,8 @@ async function close() {
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
     <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia" class="remove-media" :disabled="saving" @click="removePhoto(mediaSide)">Удалить</button><button @click="mediaSide = null">Отмена</button><button class="primary" :disabled="saving || invalidCutoff" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
-  <UiDialog v-if="active && rules" title="Настройки темы" :block-dismiss="saving" @close="rules = undefined">
-    <p>{{ rules.name }}</p>
+  <UiDialog v-if="active && rules" title="Настройки темы" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
+    <h3 class="rules-topic-name"><small>Тема</small>{{ rules.name }}</h3>
     <div class="topic-rule-cards">
       <label><input type="checkbox" v-model="rules.hidden"><b>Скрыть тему</b><small>Пропустить тему при проведении игры</small></label>
       <label><input type="checkbox" v-model="rules.singleAnswer"><b>Первый отвечающий</b><small>{{ singleAnswerHint }}</small></label>

@@ -755,13 +755,24 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 
 .topic-input.topic-controls input:not([type="checkbox"]) { padding-right:70px }
 .topic-controls .topic-gear { position:absolute; right:33px; width:29px; height:29px; display:grid; place-items:center; padding:3px }
-.topic-rule-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
-.topic-rule-cards label { display:grid; grid-template-columns:1fr auto; gap:5px; padding:12px; border:1px solid #3b3c49; border-radius:9px; background:#202029; cursor:pointer }
+.topic-rules-dialog .dialog-content { display:grid; gap:16px; padding-block:18px }
+.rules-topic-name {
+  display:grid; gap:3px; margin:0; padding:2px 0 2px 12px;
+  border-inline-start:3px solid #848eff; font-size:20px; line-height:1.25;
+  letter-spacing:-.025em; overflow-wrap:anywhere
+}
+.rules-topic-name small { font-size:12px; font-weight:500; letter-spacing:normal }
+.topic-rule-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.topic-rule-cards label {
+  display:grid; grid-template-columns:minmax(0,1fr) 18px; grid-template-areas:"title check" "hint hint";
+  align-content:start; align-items:center; gap:7px 10px; margin:0; padding:14px;
+  border:1px solid #3b3c49; border-radius:9px; background:#202029; cursor:pointer
+}
 .topic-rule-cards label:last-child { grid-column:1/-1 }
-.topic-rule-cards input { grid-column:2; grid-row:1; width:18px; accent-color:#8992fc }
-.topic-rule-cards b { grid-column:1; grid-row:1 }
-.topic-rule-cards small { grid-column:1/-1; color:#bec0cc }
-.quiz-count { display:flex; align-items:center; justify-content:space-between; margin-top:14px }
+.topic-rule-cards input { grid-area:check; width:18px; height:18px; margin:0; padding:0; accent-color:#8992fc }
+.topic-rule-cards b { grid-area:title; line-height:1.4 }
+.topic-rule-cards small { grid-area:hint; line-height:1.45; color:#bec0cc }
+.topic-rules-dialog .quiz-count { display:flex; gap:12px; align-items:center; justify-content:space-between; margin:0 }
 .quiz-count input { width:80px }
 .quiz-editor { display:grid; gap:8px }
 .quiz-editor h3 { margin:0 }
