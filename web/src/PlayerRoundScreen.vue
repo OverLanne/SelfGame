@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuizOptions from './QuizOptions.vue'
 import RiskFreeTicket from "./RiskFreeTicket.vue"
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { mediaPath, type GameView, type Snapshot } from './api'
@@ -96,6 +97,7 @@ function buzz() {
           <article class="player-question-card">
             <small class="player-kicker">{{ game.question.topic }} <span v-if="game.question.topic" aria-hidden="true">/</span> {{ scoreLabel(game.question.points) }}</small>
             <h1>{{ game.publicAnswer && game.question.answer ? game.question.answer : game.question.prompt }}</h1>
+              <QuizOptions v-if="!game.publicAnswer" :options="game.question.options"/>
             <figure v-if="game.publicAnswer ? game.question.answerPhoto : game.question.promptPhoto" class="player-question-media"
               :class="{ 'player-question-photo': !game.publicAnswer && !audio && !video }">
               <MediaView v-if="game.publicAnswer && game.question.answerPhoto" :key="'answer:' + game.question.answerPhoto"

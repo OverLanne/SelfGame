@@ -66,6 +66,8 @@ impl Warmup {
                 .is_none_or(|id| self.topics.iter().any(|t| t.id == id))
             && self.topics.iter().all(|t| {
                 ids.insert(t.id)
+                    && t.quiz_count != 1
+                    && t.quiz_count <= 100
                     && t.name.chars().count() <= 120
                     && t.round_id.is_none()
                     && t.round_slot.is_none()
@@ -73,6 +75,7 @@ impl Warmup {
                     && t.questions.len() <= 100
                     && t.questions.iter().all(|q| {
                         ids.insert(q.id)
+                            && q.quiz.as_ref().is_none_or(QuizAnswers::valid)
                             && q.prompt.chars().count() <= 4000
                             && q.answer.chars().count() <= 4000
                     })
@@ -110,6 +113,10 @@ pub struct Topic {
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
+    pub single_answer: bool,
+    #[serde(default)]
+    pub quiz_count: usize,
+    #[serde(default)]
     pub round_slot: Option<usize>,
     #[serde(default)]
     pub pool_slot: Option<usize>,
@@ -126,6 +133,8 @@ pub struct Question {
     pub slot: Option<usize>,
     pub prompt: String,
     pub answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiz: Option<QuizAnswers>,
     #[serde(default)]
     pub prompt_photo: Option<String>,
     #[serde(default)]
@@ -136,6 +145,44 @@ pub struct Question {
     pub answer_mime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutoff_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct QuizAnswers {
+    pub options: Vec<String>,
+    pub correct: Option<usize>,
+}
+
+impl QuizAnswers {
+    pub fn valid(&self) -> bool {
+        self.options.len() <= 100
+            && self.options.iter().all(|s| s.chars().count() <= 4000)
+            && self.correct.is_none_or(|i| i < self.options.len())
+    }
+
+    pub fn solution(&self) -> Option<&str> {
+        self.options.get(self.correct?).map(|s| s.trim())
+    }
+}
+
+impl Question {
+    pub fn ready_for(&self, count: usize) -> bool {
+        !self.prompt.trim().is_empty()
+            && !self.answer.trim().is_empty()
+            && (count == 0
+                || self.quiz.as_ref().is_some_and(|quiz| {
+                    quiz.options.len() == count
+                        && quiz.solution() == Some(self.answer.trim())
+                        && quiz.options.iter().all(|s| !s.trim().is_empty())
+                        && quiz
+                            .options
+                            .iter()
+                            .map(|s| s.trim().to_lowercase())
+                            .collect::<std::collections::HashSet<_>>()
+                            .len()
+                            == count
+                }))
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -287,7 +334,7 @@ impl Progress {
             }
             let mut complete = [0; 3];
             for question in &topic.questions {
-                if !question.prompt.trim().is_empty() && !question.answer.trim().is_empty() {
+                if question.ready_for(topic.quiz_count) {
                     complete[question.difficulty.index()] += 1;
                 }
             }

@@ -752,3 +752,22 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 
 .topic-editor-layout .rounds button {display:grid;grid-template-columns:1fr auto;gap:5px 10px}
 .topic-editor-layout .rounds .topic-progress {grid-column:1/-1;margin:0}
+
+.topic-input.topic-controls input:not([type="checkbox"]) { padding-right:70px }
+.topic-controls .topic-gear { position:absolute; right:33px; width:29px; height:29px; display:grid; place-items:center; padding:3px }
+.topic-rule-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.topic-rule-cards label { display:grid; grid-template-columns:1fr auto; gap:5px; padding:12px; border:1px solid #3b3c49; border-radius:9px; background:#202029; cursor:pointer }
+.topic-rule-cards label:last-child { grid-column:1/-1 }
+.topic-rule-cards input { grid-column:2; grid-row:1; width:18px; accent-color:#8992fc }
+.topic-rule-cards b { grid-column:1; grid-row:1 }
+.topic-rule-cards small { grid-column:1/-1; color:#bec0cc }
+.quiz-count { display:flex; align-items:center; justify-content:space-between; margin-top:14px }
+.quiz-count input { width:80px }
+.quiz-editor { display:grid; gap:8px }
+.quiz-editor h3 { margin:0 }
+.quiz-editor > button { justify-self:start }
+.quiz-option { display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; align-items:center; gap:8px; background:#20212a; padding:6px 9px; border:1px solid #383944; border-radius:8px }
+.quiz-option.picked { border-color:#579378 }
+.quiz-option input[type=radio] { width:17px; height:17px; margin:0; accent-color:#82c9a6 }
+.quiz-option input[type=text] { width:100%; min-width:0 }
+@media(max-width:480px){ .topic-rule-cards { grid-template-columns:1fr } }

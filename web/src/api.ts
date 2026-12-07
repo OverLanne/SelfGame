@@ -140,7 +140,7 @@ export interface GameView {
   warmup?: boolean
   roundQuestions?: number
   rows: { name: string; cells: { used: boolean; points: number; difficulty?: string }[] }[] | null
-  question: { topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
+  question: { options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>
@@ -152,6 +152,7 @@ export interface GameView {
 }
 
 export interface FinalView {
+  options?: string[] | null
   cutoffMs?: number | null
   stage: 'themes' | 'bets' | 'answers' | 'reveal'
   themes: string[]

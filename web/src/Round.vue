@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuizOptions from './QuizOptions.vue'
 import RiskFreeTicket from "./RiskFreeTicket.vue"
 import QuestionPreparation from "./QuestionPreparation.vue"
 import WarmupDecks from "./WarmupDecks.vue"
@@ -135,7 +136,7 @@ function timecode(ms: number) {
   return Math.floor(second / 60) + ':' + String(second % 60).padStart(2, '0') + (fraction ? ',' + fraction : '')
 }
 const confirmAction = ref<'publish' | 'skip' | 'finish' | null>(null)
-const answerVisible = ref(true)
+const answerVisible = ref(!props.game.question?.options?.length)
 const transferOpen = ref(false)
 const turnRecipient = ref('')
 const participants = computed(() => props.snapshot.players.filter(player => props.game.participants?.includes(player.id) ?? true))
@@ -149,7 +150,7 @@ function transferTurn() {
 const catRecipient = ref('')
 watch(() => props.game.phaseId, () => {
   catRecipient.value = ''
-  answerVisible.value = true
+  answerVisible.value = !props.game.question?.options?.length
   confirmAction.value = null
   transferOpen.value = false
 })
@@ -472,6 +473,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 <span>{{ !host && game.question.topic ? game.question.topic + ' / ' : '' }}{{ game.question.points }} очков</span>
               </div>
               <h3>{{ !host && game.publicAnswer && game.question.answer || game.question.prompt }}</h3>
+              <QuizOptions v-if="host || !game.publicAnswer" :options="game.question.options"/>
               <MediaView v-if="!host && game.question.promptPhoto && !game.publicAnswer && !playableQuestion"
                 :src="mediaPath(snapshot,game.question.promptPhoto)" :mime="game.question.promptMime" label="Медиа вопроса" />
               <p v-else-if="playableQuestion && reading && !host">Запись воспроизводится у ведущего.</p>

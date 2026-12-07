@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuizOptions from './QuizOptions.vue'
 import RiskFreeTicket from "./RiskFreeTicket.vue"
 import QuestionPreparation from "./QuestionPreparation.vue"
 import { computed } from 'vue'
@@ -39,7 +40,7 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
     </div>
     <template v-if="cat">
       <div class="event-ticket"><div class="ticket-stub"><strong>{{ meta?.points }}</strong><small>очков</small></div>
-        <div><small>{{ meta?.topic }}</small><h3>{{ q?.prompt || (recipient ? 'Вопрос передан' : 'Кому достанется вопрос?') }}</h3></div></div>
+        <div><small>{{ meta?.topic }}</small><h3>{{ q?.prompt || (recipient ? 'Вопрос передан' : 'Кому достанется вопрос?') }}</h3><QuizOptions :options="q?.options"/></div></div>
       <div class="cat-route"><div class="person-box"><small>От кого</small><b>{{ game.chooser ? name(game.chooser) : snapshot.hostName }}</b></div>
         <span aria-hidden="true">→</span><div class="person-box" :class="{ pending: !recipient }"><small>Кому</small><b>{{ recipient ? name(recipient) : 'Ещё не выбран' }}</b></div></div>
     </template>
@@ -59,7 +60,7 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
       <div class="phase-stage">
         <RiskFreeTicket v-if="game.phase === 'preparing' && game.riskFree" :event="game.riskFree" intro :title="'Личный вопрос · ' + name(game.riskFree.recipient)"/>
         <QuestionPreparation v-else-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
-        <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3></template>
+        <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3><QuizOptions v-if="!game.publicAnswer" :options="q?.options"/></template>
       </div>
       <div v-if="game.publicAnswer" class="phase-foot"><strong>Вопрос</strong><span>{{ q?.prompt }}</span></div>
       <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем решения ведущего</span></div>

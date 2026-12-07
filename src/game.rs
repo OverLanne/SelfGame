@@ -24,6 +24,8 @@ struct Cell {
 }
 #[derive(Deserialize, Serialize)]
 struct Row {
+    #[serde(default)]
+    single_answer: bool,
     name: String,
     cells: Vec<Cell>,
 }
@@ -48,6 +50,7 @@ struct WarmupSettings {
 }
 
 struct WarmupCandidate {
+    single_answer: bool,
     id: Uuid,
     name: String,
     cards: [Vec<Question>; 3],
@@ -69,7 +72,19 @@ impl WarmupCandidate {
 }
 
 impl Board {
-    pub fn from_pack(pack: Draft) -> Self {
+    fn prepare_questions(pack: &mut Draft) {
+        for topic in pack.topics.iter_mut().chain(&mut pack.warmup.topics) {
+            topic.questions.retain(|q| q.ready_for(topic.quiz_count));
+            if topic.quiz_count == 0 {
+                for question in &mut topic.questions {
+                    question.quiz = None;
+                }
+            }
+        }
+    }
+
+    pub fn from_pack(mut pack: Draft) -> Self {
+        Self::prepare_questions(&mut pack);
         let round_count = pack.rounds.len();
         let mut topics: Vec<_> = pack.active_topics().cloned().collect();
         topics.sort_by_cached_key(|_| Uuid::new_v4());
@@ -85,9 +100,6 @@ impl Board {
                     })
                     .expect("validated topic quota");
                 let mut topic = topics.remove(position);
-                topic
-                    .questions
-                    .retain(|q| !q.prompt.trim().is_empty() && !q.answer.trim().is_empty());
                 topic.questions.sort_by_cached_key(|_| Uuid::new_v4());
                 let mut cells = Vec::new();
                 for (difficulty, count) in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard]
@@ -116,6 +128,7 @@ impl Board {
                         .collect(),
                 ));
                 rows.push(Row {
+                    single_answer: topic.single_answer,
                     name: topic.name,
                     cells,
                 });
@@ -134,11 +147,7 @@ impl Board {
                         topic
                             .questions
                             .into_iter()
-                            .filter(|q| {
-                                q.difficulty == Difficulty::Hard
-                                    && !q.prompt.trim().is_empty()
-                                    && !q.answer.trim().is_empty()
-                            })
+                            .filter(|q| q.difficulty == Difficulty::Hard)
                             .collect(),
                     )
                 }),
@@ -172,10 +181,7 @@ impl Board {
             .filter_map(|t| {
                 let mut cards: [Vec<Question>; 3] = Default::default();
                 for q in &t.questions {
-                    if !protected.contains(&q.id)
-                        && !q.prompt.trim().is_empty()
-                        && !q.answer.trim().is_empty()
-                    {
+                    if !protected.contains(&q.id) {
                         cards[q.difficulty.index()].push(q.clone());
                     }
                 }
@@ -183,6 +189,7 @@ impl Board {
                     .iter()
                     .any(|group| !group.is_empty())
                     .then(|| WarmupCandidate {
+                        single_answer: t.single_answer,
                         id: t.id,
                         name: t.name.clone(),
                         cards,
@@ -228,6 +235,7 @@ impl Board {
         self.rounds.insert(
             0,
             vec![Row {
+                single_answer: candidate.single_answer,
                 name: candidate.name.clone(),
                 cells,
             }],
@@ -589,6 +597,7 @@ impl Game {
         let question = visible.then(|| {
             json!({
                 "prompt": self.current().question.prompt,
+                "options": self.current().question.quiz.as_ref().map(|quiz| &quiz.options),
                 "topic":self.board.rounds[self.round][self.selection.0].name,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "points": self.question_price(),
@@ -1229,6 +1238,7 @@ impl Game {
                     self.chooser = Some(speaker);
                 }
                 if correct
+                    || self.board.rounds[self.round][self.selection.0].single_answer
                     || self.public_answer
                     || self.exclusive.is_some()
                     || self.attempted.len() == self.participants.len()
@@ -1376,6 +1386,8 @@ impl Game {
         remaining: Option<Duration>,
         now: Instant,
     ) -> Result<(), &'static str> {
+        let mut pack = pack.clone();
+        Board::prepare_questions(&mut pack);
         let catalog = pack
             .topics
             .iter()
@@ -1388,7 +1400,7 @@ impl Game {
                 self.board.rounds.remove(0);
                 self.board.warmup = false;
             }
-            self.board.load_warmup_candidates(pack);
+            self.board.load_warmup_candidates(&pack);
         }
         if self.board.rounds.get(self.round).is_none() {
             return Err("live game references a missing round");
@@ -1433,6 +1445,7 @@ mod tests {
 
     fn question() -> Question {
         Question {
+            quiz: None,
             id: Uuid::new_v4(),
             difficulty: Difficulty::Hard,
             slot: None,
@@ -1444,6 +1457,25 @@ mod tests {
             answer_mime: None,
             cutoff_ms: None,
         }
+    }
+
+    #[test]
+    fn quiz_requires_all_distinct_options_and_one_matching_solution() {
+        let mut q = question();
+        assert!(q.ready_for(0));
+        assert!(!q.ready_for(2));
+        q.quiz = Some(crate::pack::QuizAnswers {
+            options: vec!["Ответ".into(), "Другой".into()],
+            correct: Some(0),
+        });
+        assert!(q.ready_for(2));
+        assert!(!q.ready_for(3));
+        q.quiz.as_mut().unwrap().correct = None;
+        assert!(!q.ready_for(2));
+        let quiz = q.quiz.as_mut().unwrap();
+        quiz.correct = Some(0);
+        quiz.options[1] = " ответ ".into();
+        assert!(!q.ready_for(2));
     }
 
     fn command(
@@ -1474,7 +1506,9 @@ mod tests {
         let mut draft = Draft::new("Пак".into());
         draft.rounds.truncate(1);
         let topic = |round_id| Topic {
+            quiz_count: 0,
             hidden: false,
+            single_answer: false,
             id: Uuid::new_v4(),
             name: "Тема".into(),
             round_id,
@@ -1552,6 +1586,7 @@ mod tests {
             warmup: false,
             warmup_candidates: vec![],
             rounds: vec![vec![Row {
+                single_answer: false,
                 name: "Тема".into(),
                 cells,
             }]],
@@ -1662,47 +1697,74 @@ mod tests {
     }
 
     #[test]
-    fn incorrect_answer_resumes_only_the_remaining_buzz_time() {
+    fn single_answer_topics_close_after_the_first_verdict() {
         let now = Instant::now();
         let seats = ["one".to_owned(), "two".to_owned()];
-        let mut game = Game::new(Board {
-            warmup: false,
-            warmup_candidates: Vec::new(),
-            rounds: vec![vec![Row {
-                name: "Тема".into(),
-                cells: vec![Cell {
-                    question: question(),
-                    used: false,
-                    event: None,
-                }],
-            }]],
-            reserve: Vec::new(),
-        });
-        game.participants = seats.to_vec();
-        game.set_phase(Phase::Buzz, Some(10_000), now);
-        let buzz = now + Duration::from_secs(4);
-        command(
-            &mut game,
-            Action::Buzz {},
-            Some("one"),
-            &seats,
-            &seats,
-            buzz,
-        )
-        .unwrap();
-        assert_eq!(game.buzz_left_ms, Some(6000));
-        assert!(game.deadline.is_none());
-        let judge = buzz + Duration::from_secs(30);
-        command(
-            &mut game,
-            Action::Judge { correct: false },
-            None,
-            &seats,
-            &seats,
-            judge,
-        )
-        .unwrap();
-        assert_eq!(game.deadline, Some(judge + Duration::from_secs(6)));
+        for (single_answer, correct) in [(false, false), (true, false), (true, true)] {
+            let mut game = Game::new(Board {
+                warmup: false,
+                warmup_candidates: Vec::new(),
+                rounds: vec![vec![Row {
+                    single_answer,
+                    name: "Тема".into(),
+                    cells: vec![Cell {
+                        question: question(),
+                        used: false,
+                        event: None,
+                    }],
+                }]],
+                reserve: Vec::new(),
+            });
+            game.participants = seats.to_vec();
+            game.set_phase(Phase::Buzz, Some(10_000), now);
+            let buzz = now + Duration::from_secs(4);
+            command(
+                &mut game,
+                Action::Buzz {},
+                Some("one"),
+                &seats,
+                &seats,
+                buzz,
+            )
+            .unwrap();
+            assert_eq!(game.buzz_left_ms, Some(6000));
+            assert!(game.deadline.is_none());
+            let judge = buzz + Duration::from_secs(30);
+            command(
+                &mut game,
+                Action::Judge { correct },
+                None,
+                &seats,
+                &seats,
+                judge,
+            )
+            .unwrap();
+            if single_answer {
+                assert!(game.phase == Phase::Review);
+                assert!(
+                    command(
+                        &mut game,
+                        Action::Buzz {},
+                        Some("two"),
+                        &seats,
+                        &seats,
+                        judge
+                    )
+                    .is_err()
+                );
+            } else {
+                assert_eq!(game.deadline, Some(judge + Duration::from_secs(6)));
+                command(
+                    &mut game,
+                    Action::Buzz {},
+                    Some("two"),
+                    &seats,
+                    &seats,
+                    judge,
+                )
+                .unwrap();
+            }
+        }
     }
 
     #[test]
@@ -1713,6 +1775,7 @@ mod tests {
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
+                single_answer: false,
                 name: "Тема".into(),
                 cells: vec![Cell {
                     question: question(),
@@ -2090,6 +2153,7 @@ mod tests {
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
+                single_answer: false,
                 name: "Тема".into(),
                 cells: vec![Cell {
                     question: question(),
@@ -2150,6 +2214,7 @@ mod tests {
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
+                single_answer: false,
                 name: "Тема".into(),
                 cells: vec![Cell {
                     question: question(),

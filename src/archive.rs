@@ -466,7 +466,9 @@ fn read(
             (35 + index * 29 / count) as u8,
             Some((&topic.name, index + 1, count)),
         )?;
-        if !ids.insert(topic.id)
+        if topic.quiz_count == 1
+            || topic.quiz_count > 100
+            || !ids.insert(topic.id)
             || topic.name.chars().count() > 120
             || topic.questions.len() > 100
             || topic.pool_slot.is_some_and(|slot| {
@@ -491,6 +493,7 @@ fn read(
         let mut positions = HashSet::new();
         for question in &topic.questions {
             if !ids.insert(question.id)
+                || question.quiz.as_ref().is_some_and(|quiz| !quiz.valid())
                 || question.prompt.chars().count() > 4000
                 || question.answer.chars().count() > 4000
                 || question.slot.is_some_and(|slot| {
@@ -567,13 +570,16 @@ mod tests {
 
         let mut draft = Draft::new("Медиа".into());
         draft.topics.push(Topic {
+            quiz_count: 0,
             hidden: false,
+            single_answer: false,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),
             pool_slot: None,
             name: "Музыка".into(),
             questions: vec![Question {
+                quiz: None,
                 id: Uuid::new_v4(),
                 difficulty: Difficulty::Easy,
                 slot: Some(0),

@@ -199,6 +199,7 @@ fn reference(id: Uuid) -> Question {
         slot: None,
         prompt: String::new(),
         answer: String::new(),
+        quiz: None,
         prompt_photo: None,
         answer_photo: None,
         prompt_mime: None,

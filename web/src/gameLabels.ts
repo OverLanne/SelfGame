@@ -13,3 +13,7 @@ export function clockLabel(ms: number) {
   const seconds = Math.ceil(Math.max(0, ms) / 1000)
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
 }
+
+export function optionLabel(index: number): string {
+  return index < 26 ? String.fromCharCode(65 + index) : String(index + 1)
+}

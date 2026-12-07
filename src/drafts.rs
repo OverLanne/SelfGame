@@ -311,6 +311,7 @@ struct Update {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TopicEdit {
+    single_answer: Option<bool>,
     topic_id: Uuid,
     slot: Option<usize>,
     round_id: Option<Uuid>,
@@ -325,6 +326,12 @@ struct TopicEdit {
     content = "payload"
 )]
 enum Edit {
+    SetTopicRules {
+        topic_id: Uuid,
+        hidden: bool,
+        single_answer: bool,
+        quiz_count: usize,
+    },
     HideTopic {
         topic_id: Uuid,
         hidden: bool,
@@ -360,6 +367,7 @@ enum Edit {
         slot: Option<usize>,
         prompt: Option<String>,
         answer: Option<String>,
+        quiz: Option<crate::pack::QuizAnswers>,
     },
     SetPhoto {
         question_id: Uuid,
@@ -437,8 +445,27 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             draft.rounds.extend(draft.hidden_rounds.drain(..restore));
             draft.rounds.resize_with(count, Uuid::new_v4);
         }
+        Edit::SetTopicRules {
+            topic_id,
+            hidden,
+            single_answer,
+            quiz_count,
+        } => {
+            if quiz_count == 1 || quiz_count > 100 {
+                return Err(invalid());
+            }
+            let topic = draft
+                .topics
+                .iter_mut()
+                .find(|t| t.id == topic_id)
+                .ok_or_else(missing)?;
+            topic.hidden = hidden;
+            topic.single_answer = single_answer;
+            topic.quiz_count = quiz_count;
+        }
         Edit::SetTopicMode { mode } => draft.topic_mode = mode,
         Edit::UpsertTopic(TopicEdit {
+            single_answer,
             topic_id,
             slot,
             round_id,
@@ -475,6 +502,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 } else if !pooled && topic.round_id != round_id {
                     topic.round_slot = None;
                 }
+                if let Some(single_answer) = single_answer {
+                    topic.single_answer = single_answer;
+                }
                 topic.name = name;
                 if round_id.is_some() || draft.topic_mode == TopicMode::PerRound {
                     topic.round_id = round_id;
@@ -484,7 +514,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     return Err(invalid());
                 }
                 draft.topics.push(Topic {
+                    quiz_count: 0,
                     hidden: false,
+                    single_answer: single_answer.unwrap_or(false),
                     id: topic_id,
                     round_id,
                     round_slot: if pooled { None } else { slot },
@@ -567,6 +599,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             slot,
             prompt,
             answer,
+            quiz,
         } => {
             if draft.topics.iter().any(|topic| {
                 topic.id != topic_id && topic.questions.iter().any(|q| q.id == question_id)
@@ -594,6 +627,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                         return Err(invalid());
                     }
                     topic.questions.push(Question {
+                        quiz: None,
                         id: question_id,
                         difficulty,
                         slot,
@@ -616,6 +650,13 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             }
             if let Some(answer) = answer {
                 question.answer = trim_limit(answer, 4000)?;
+            }
+            if let Some(quiz) = quiz {
+                if !quiz.valid() {
+                    return Err(invalid());
+                }
+                question.answer = quiz.solution().unwrap_or_default().to_owned();
+                question.quiz = Some(quiz);
             }
             draft.cursor = Some(question_id);
         }
@@ -992,13 +1033,16 @@ mod tests {
         let mut draft = Draft::new("Пак".into());
         let question_id = Uuid::new_v4();
         draft.topics.push(Topic {
+            quiz_count: 0,
             hidden: false,
+            single_answer: false,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),
             pool_slot: None,
             name: "Тема".into(),
             questions: vec![crate::pack::Question {
+                quiz: None,
                 id: question_id,
                 difficulty: Difficulty::Easy,
                 slot: Some(0),

@@ -305,6 +305,7 @@ impl FinalRound {
             "betReady":self.bets.keys().collect::<Vec<_>>(), "answerReady":self.answers.keys().collect::<Vec<_>>(),
             "bets":(host && self.stage == Stage::Bets).then_some(&self.bets),
             "answers":(host && self.stage == Stage::Answers).then_some(&self.answers),
+            "options":prompt.and_then(|_| card?.quiz.as_ref().map(|quiz| &quiz.options)),
             "prompt":prompt,"solution":solution,"revealed":revealed,
             "promptPhoto":prompt.and_then(|_| card.filter(|q| host || player || q.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.prompt_photo.as_deref())),
             "cutoffMs":prompt.and_then(|_| card.and_then(|q| q.cutoff_ms)),

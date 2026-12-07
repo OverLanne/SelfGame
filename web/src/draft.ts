@@ -9,10 +9,13 @@ export interface Question {
   promptMime?: string
   answerMime?: string
   cutoffMs?: number
+  quiz?: { options: string[]; correct: number | null }
   prompt: string
   answer: string
 }
 export interface Topic {
+  quizCount?: number
+  singleAnswer?: boolean
   hidden?: boolean
   id: string
   roundId: string | null

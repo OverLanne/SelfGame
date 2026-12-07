@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuizOptions from './QuizOptions.vue'
 import ConnectionDot from './ConnectionDot.vue'
 import { computed, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
@@ -74,6 +75,7 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
       <section class="final-stage-card">
         <small>{{ final.stage === 'bets' ? 'Тема финала' : 'Сложный вопрос' }}</small>
         <h3>{{ final.stage === 'bets' ? final.themes[0] : final.prompt }}</h3>
+        <QuizOptions :options="final.options"/>
         <p>{{ final.stage === 'bets' ? 'Ставка не превышает счёт игрока. При нулевом или отрицательном счёте ставка равна 0.' : 'Ответы принимаются индивидуально.' }}</p>
         <div v-if="final.promptPhoto"
           :class="{ 'host-media': host, reduced: mediaReduced }">
