@@ -1231,7 +1231,7 @@ async function copyInvite() {
         <h1>{{ snapshot.packName }}</h1>
         <div class="start-facts">
           <span>Раундов · {{ snapshot.game.rounds }}{{ snapshot.game.warmup ? ' + разминка' : '' }}</span><span class="start-players" :title="startPlayersLabel">{{ startPlayersLabel }}</span>
-          <span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span><span v-if="snapshot.game.settings.riskFree">Без риска · {{ snapshot.game.settings.riskFree }}</span>
+          <span>Финал · {{ snapshot.game.settings.finalEnabled === false ? 'Выкл.' : 'Вкл.' }}</span><span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span><span v-if="snapshot.game.settings.riskFree">Без риска · {{ snapshot.game.settings.riskFree }}</span>
         </div>
         <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</p>
         <p v-if="!startPlayers.length" class="start-no-players">{{ snapshot.game.settings.riskFree ? 'Для вопроса без риска подключите игрока или отключите событие в настройках лобби.' : 'Игра начнётся без игроков. Вопросы выбирает ведущий.' }}</p>

@@ -41,6 +41,22 @@ pub struct Board {
     reserve: Vec<(String, Vec<Question>)>,
 }
 
+type FinalQuestionKey<'a> = (String, Option<(&'a str, u64, Option<u64>)>);
+
+fn final_question_key(question: &Question) -> FinalQuestionKey<'_> {
+    let prompt = question
+        .prompt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let media = question.prompt_photo.as_deref().map(|id| {
+        let clip = question.clip(false);
+        (id, clip.start_ms, clip.end_ms)
+    });
+    (prompt, media)
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WarmupSettings {
@@ -72,6 +88,35 @@ impl WarmupCandidate {
 }
 
 impl Board {
+    fn final_bank(&self) -> Vec<(&str, Vec<&Question>)> {
+        let mut used_ids = HashSet::new();
+        let mut used_keys = HashSet::new();
+        for cell in self
+            .rounds
+            .iter()
+            .flatten()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.used)
+        {
+            used_ids.insert(cell.question.id);
+            used_keys.insert(final_question_key(&cell.question));
+        }
+        self.reserve
+            .iter()
+            .filter(|(_, cards)| cards.len() >= FINAL_RESERVE)
+            .filter_map(|(name, cards)| {
+                let fresh: Vec<_> = cards
+                    .iter()
+                    .filter(|question| {
+                        !used_ids.contains(&question.id)
+                            && !used_keys.contains(&final_question_key(question))
+                    })
+                    .collect();
+                (!fresh.is_empty()).then_some((name.as_str(), fresh))
+            })
+            .collect()
+    }
+
     fn prepare_questions(pack: &mut Draft) {
         for topic in pack.topics.iter_mut().chain(&mut pack.warmup.topics) {
             topic.questions.retain(|q| q.ready_for(topic.quiz_count));
@@ -279,6 +324,8 @@ pub struct Settings {
     prepare: u64,
     #[serde(default)]
     warmup: WarmupSettings,
+    #[serde(default = "default_final_enabled")]
+    final_enabled: bool,
     read: u64,
     buzz: u64,
     answer: u64,
@@ -298,11 +345,16 @@ fn default_prepare() -> u64 {
     2
 }
 
+fn default_final_enabled() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             prepare: default_prepare(),
             warmup: WarmupSettings::default(),
+            final_enabled: default_final_enabled(),
             read: 8,
             buzz: 10,
             answer: 10,
@@ -651,6 +703,8 @@ impl Game {
             "scoreLimit": SCORE_LIMIT,
             "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host, player.is_some())),
+            "finalAvailable":(host && self.phase == Phase::RoundSummary && self.round + 1 == self.board.rounds.len())
+                .then(|| self.settings.final_enabled && !self.participants.is_empty() && !self.board.final_bank().is_empty()),
             "riskFreeOpened":(self.phase == Phase::Finished && self.settings.risk_free > 0).then(|| self.opened_risk_questions()),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "warmupTopics":(host && self.phase == Phase::Lobby).then(|| self.board.warmup_candidates.iter().map(|t|json!({"id":t.id,"name":t.name,"counts":t.counts()})).collect::<Vec<_>>()),
@@ -731,11 +785,22 @@ impl Game {
             Phase::RoundComplete => self.set_phase(Phase::RoundSummary, None, now),
             Phase::RoundSummary => {
                 if self.round + 1 == self.board.rounds.len() {
-                    if let Some(final_round) = FinalRound::new(
-                        std::mem::take(&mut self.board.reserve),
-                        self.participants.clone(),
-                        &self.scores,
-                    ) {
+                    let final_round =
+                        if self.settings.final_enabled && !self.participants.is_empty() {
+                            let bank = self
+                                .board
+                                .final_bank()
+                                .into_iter()
+                                .map(|(name, cards)| {
+                                    (name.to_owned(), cards.into_iter().cloned().collect())
+                                })
+                                .collect();
+                            FinalRound::new(bank, self.participants.clone(), &self.scores)
+                        } else {
+                            None
+                        };
+                    self.board.reserve.clear();
+                    if let Some(final_round) = final_round {
                         self.set_phase(Phase::Final, Some(FINAL_WAIT_MS), now);
                         self.phase_id = final_round.id();
                         self.final_round = Some(final_round);
@@ -1460,6 +1525,79 @@ mod tests {
             prompt_clip: None,
             answer_clip: None,
             cutoff_ms: None,
+        }
+    }
+
+    #[test]
+    fn final_setting_skips_final_or_chooses_a_fresh_question_in_a_played_topic() {
+        let mut old_settings = serde_json::to_value(Settings::default()).unwrap();
+        old_settings.as_object_mut().unwrap().remove("finalEnabled");
+        let settings: Settings = serde_json::from_value(old_settings).unwrap();
+        assert!(settings.final_enabled);
+
+        let now = Instant::now();
+        for (enabled, has_fresh_question) in [(false, true), (true, false), (true, true)] {
+            let played = question();
+            let repeated = Question {
+                prompt: "  вОПРОС  ".into(),
+                ..question()
+            };
+            let last_card = Question {
+                prompt: if has_fresh_question {
+                    "Новый вопрос".into()
+                } else {
+                    played.prompt.clone()
+                },
+                ..question()
+            };
+            let mut game = Game::new(Board {
+                warmup: true,
+                warmup_candidates: vec![],
+                rounds: vec![
+                    vec![Row {
+                        single_answer: false,
+                        name: "Разминка".into(),
+                        cells: vec![Cell {
+                            question: played,
+                            used: true,
+                            event: None,
+                        }],
+                    }],
+                    vec![Row {
+                        single_answer: false,
+                        name: "Сыгранная тема".into(),
+                        cells: vec![Cell {
+                            question: Question {
+                                prompt: "Ещё один".into(),
+                                ..question()
+                            },
+                            used: true,
+                            event: None,
+                        }],
+                    }],
+                ],
+                reserve: vec![("Сыгранная тема".into(), vec![repeated, last_card])],
+            });
+            game.round = 1;
+            game.participants = vec!["player".into()];
+            game.settings.final_enabled = enabled;
+            game.set_phase(Phase::RoundSummary, None, now);
+            let final_expected = enabled && has_fresh_question;
+            assert_eq!(game.view(true, None, now)["finalAvailable"], final_expected);
+            assert!(game.advance(now));
+            if final_expected {
+                let final_round = game.final_round.as_mut().unwrap();
+                assert_eq!(
+                    final_round.view(true, false)["themes"],
+                    json!(["Сыгранная тема"])
+                );
+                final_round
+                    .bet(Some("player"), 0, &game.scores, SCORE_LIMIT)
+                    .unwrap();
+                assert_eq!(final_round.view(true, false)["prompt"], "Новый вопрос");
+            } else {
+                assert!(game.finished());
+            }
         }
     }
 

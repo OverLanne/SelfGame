@@ -294,6 +294,11 @@ function finalStatus(id: string) {
 }
 const finalSteps = ['themes', 'bets', 'answers', 'reveal'] as const
 const finalStepLabels = ['Темы', 'Ставки', 'Вопрос', 'Разбор']
+const summaryAction = computed(() => {
+  if (props.game.round === 0) return 'Начать раунд 1 →'
+  if (props.game.round < props.game.rounds) return 'Начать следующий раунд →'
+  return props.game.finalAvailable === false || props.game.settings.finalEnabled === false ? 'К итогам игры →' : 'К финалу →'
+})
 const finalIndex = computed(() => finalStage.value ? finalSteps.indexOf(finalStage.value) : -1)
 const points = (id: string) => props.game.scores[id] ?? 0
 const maximumBid = computed(() => props.game.event?.bidLimit ?? 0)
@@ -362,7 +367,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
     </div>
     <Results v-if="!(display && game.paused) && game.phase === 'finished'" :players="participants" :game="game" :host="host" />
     <RoundSummary v-else-if="!(display && game.paused) && game.phase === 'roundSummary'" :players="results" :game="game" :host="host">
-      <div v-if="host" class="host-actions"><button class="primary" :disabled="!connected || game.paused" @click="emit('command','phase.advance')">{{ game.round === 0 ? 'Начать раунд 1 →' : game.round === game.rounds ? 'К финалу →' : 'Начать следующий раунд →' }}</button></div>
+      <div v-if="host" class="host-actions"><button class="primary" :disabled="!connected || game.paused" @click="emit('command','phase.advance')">{{ summaryAction }}</button></div>
     </RoundSummary>
     <div v-else class="columns round-columns" :class="{ 'display-signal-layout': display && game.phase === 'answer' && !!game.signalOrder?.length && !game.publicAnswer, 'player-round': playerView, 'question-active': playerView && game.question }">
       <div class="round-side-panel">

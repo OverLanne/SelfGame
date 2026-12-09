@@ -6,7 +6,7 @@ import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ game: GameView; players: Player[]; packStatus?: string }>()
 const emit = defineEmits<{ save: [settings: GameView['settings']]; close: [] }>()
-const form = ref({ ...props.game.settings })
+const form = ref({ ...props.game.settings, finalEnabled: props.game.settings.finalEnabled ?? true })
 const section = ref<'timers' | 'rules' | 'events' | 'pack' | 'warmup'>()
 const eventFields = [
   { key: 'cats', title: 'Кот в мешке', hint: 'Выбирающий передаёт вопрос другому игроку. Только получатель может ответить.' },
@@ -38,7 +38,7 @@ const heading = ref<HTMLElement>()
 const groups = computed(() => [
   { key: 'timers', icon: 'clock', title: 'Время на вопрос', detail: [form.value.read + ' с', form.value.buzz + ' с', form.value.unlimitedAnswer ? 'Ответ без лимита' : form.value.answer + ' с'].join(' · ') },
   { key: 'rules', icon: 'list', title: 'Ход и правила', detail: (props.players.find(p => p.id === form.value.first)?.name ?? 'Жеребьёвка') + ' · Штраф ' + (form.value.penalty ? 'вкл.' : 'выкл.') },
-  { key: 'warmup', icon: 'rounds', title: 'Разминка', detail: form.value.warmup?.enabled ? 'Включена' : 'Выключена' },
+  { key: 'warmup', icon: 'rounds', title: 'Разминка и финал', detail: 'Разминка ' + (form.value.warmup?.enabled ? 'вкл.' : 'выкл.') + ' · Финал ' + (form.value.finalEnabled ? 'вкл.' : 'выкл.') },
   { key: 'events', icon: 'grid', title: 'Особые события', detail: 'Коты · ' + form.value.cats + '　Аукционы · ' + form.value.auctions + (form.value.riskFree ? '　Без риска · ' + form.value.riskFree : '') },
   { key: 'pack', icon: 'paperclip', title: 'Проверка пака', detail: props.packStatus || 'Фото, видео и аудио' },
 ] as const)
@@ -85,8 +85,13 @@ function setLimit(unlimited: boolean) {
         <label class="toggle-row">Штраф за неверный ответ<input v-model="form.penalty" type="checkbox" role="switch" @change="!form.penalty && (form.riskFree = 0)"></label>
         <label class="toggle-row">Автостарт аудио и видео<input v-model="form.autoplay" type="checkbox" role="switch"></label>
       </template>
-      <LobbyWarmup v-else-if="section === 'warmup'" :model="warmup" :topics="candidates" :detailed="!!detailed"
-        @update="updateWarmup" @details="detailed = { ...warmup, counts: [...warmup.counts] }" />
+      <template v-else-if="section === 'warmup'">
+        <LobbyWarmup :model="warmup" :topics="candidates" :detailed="!!detailed"
+          @update="updateWarmup" @details="detailed = { ...warmup, counts: [...warmup.counts] }" />
+        <label v-if="!detailed" class="toggle-row final-setting">Провести финал
+          <input v-model="form.finalEnabled" type="checkbox" role="switch">
+        </label>
+      </template>
       <template v-else-if="section === 'events'">
         <div v-for="field in eventFields" :key="field.key" class="event-setting">
           <label :for="'count-' + field.key">{{ field.title }}</label>
@@ -117,6 +122,11 @@ function setLimit(unlimited: boolean) {
 .menu-item span{flex:1}.menu-item small,.menu-item strong{display:block}
 .menu-item>.ui-icon:first-child{color:#bac1ff}.menu-item>.ui-icon:last-child{transform:rotate(-90deg);width:14px}
 .menu-content>label,.mode-row{justify-content:space-between;flex-wrap:wrap;font-size:14px;min-height:38px;margin:0}
+.menu-content > .final-setting { border-top:1px solid var(--line); padding:10px 0 0; font-weight:700 }
+.menu-content > .final-setting input {width:38px!important;height:22px;margin:0}
+.menu-content > .final-setting input::after {width:15px;height:15px;top:2px;left:3px}
+.menu-content > .final-setting input:checked::after {left:18px}
+.menu-content > .final-setting input:checked {background:#5155a9;border-color:#767bc9}
 .menu-content input[type=number]{width:67px;margin:0}.menu-content select{width:auto;max-width:100%;margin:0}
 .menu-form .host-actions{border-top:1px solid var(--line);padding-top:12px}
 .event-setting {position:relative;display:flex;align-items:center;gap:5px;min-height:38px}

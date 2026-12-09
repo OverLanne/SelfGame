@@ -122,9 +122,10 @@ export interface GameView {
   startReview?: boolean
   publicAnswer: boolean
   finalRound: FinalView | null
+  finalAvailable?: boolean | null
   finalScores: Record<string, number> | null
   journalCount: number | null
-  settings: { prepare?: number; warmup?: WarmupSettings; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; riskFree: number; penalty: boolean; autoplay: boolean; first: string | null }
+  settings: { prepare?: number; warmup?: WarmupSettings; finalEnabled?: boolean; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; riskFree: number; penalty: boolean; autoplay: boolean; first: string | null }
   participants?: string[]
   catRecipient?: string | null
   displaySelection?: { topic: string; points: number; recipient: string | null } | null

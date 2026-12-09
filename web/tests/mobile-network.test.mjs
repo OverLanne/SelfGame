@@ -281,6 +281,7 @@ for (const early of [true, false]) {
       await button(host, 'Завершить игру').click()
       await button(host.getByRole('dialog'), 'Завершить игру').click()
     } else {
+      const playedPrompts = new Set()
       for (let i = 0; i < 20; i++) {
         await host.locator('.game-row button:enabled').first().click()
         await button(host, 'Пропустить вопрос').click()
@@ -288,6 +289,7 @@ for (const early of [true, false]) {
         await host.getByRole('button', {name:'Показать ответ', exact:true}).click()
         await button(host.getByRole('dialog'), 'Показать всем').click()
         await host.getByText('Ответ отображён', {exact:true}).waitFor()
+        playedPrompts.add((await state()).game.question.prompt)
         await button(host, 'К полю').click()
       }
       await button(host, 'Промежуточный итог').click()
@@ -303,6 +305,10 @@ for (const early of [true, false]) {
         await phone.getByLabel('Ваша ставка').fill('0')
         await button(phone, 'Подтвердить ставку').click()
       }
+      await phones[0].getByLabel('Ваш ответ').waitFor()
+      const finalPrompt = (await state()).game.finalRound.prompt
+      assert.ok(finalPrompt)
+      assert.ok(!playedPrompts.has(finalPrompt))
       for (const phone of phones) {
         await phone.getByLabel('Ваш ответ').fill('Ответ')
         await button(phone, 'Отправить').click()

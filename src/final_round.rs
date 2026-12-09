@@ -52,7 +52,7 @@ impl FinalRound {
     ) -> Option<Self> {
         themes.sort_by_cached_key(|_| Uuid::new_v4());
         let mut seen = HashSet::new();
-        themes.retain(|(name, cards)| cards.len() >= 2 && seen.insert(name.trim().to_lowercase()));
+        themes.retain(|(name, cards)| !cards.is_empty() && seen.insert(name.trim().to_lowercase()));
         themes.truncate((participants.len() + 1).min(5));
         if themes.is_empty() || participants.is_empty() {
             return None;
