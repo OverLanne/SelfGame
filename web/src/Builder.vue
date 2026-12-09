@@ -46,6 +46,7 @@ function changeOptions() {
   scheduleSave()
 }
 async function addOption() {
+  if (!canAddOption.value) return
   options.value.push('')
   changeOptions()
   await nextTick()
@@ -90,6 +91,7 @@ const topicSlots = computed(() => {
   return Array.from({ length: count }, (_, slot) => ordered.get(slot))
 })
 const topic = computed(() => activeTopics.value.find(item => item.id === topicId.value))
+const canAddOption = computed(() => options.value.length < (topic.value?.quizCount ?? 0))
 function slotsFor(item: Topic) {
   if (!draft.value) return []
   const index = draft.value.draft.rounds.indexOf(item.roundId ?? '')
@@ -1056,7 +1058,7 @@ async function close() {
         <div v-else-if="!pooled" class="question-path">
           <button type="button" @click="selection = 'round'">Раунд {{ round + 1 }}</button>
         </div>
-        <div v-if="selection === 'round'" class="selection-grid">
+        <div v-if="selection === 'round'" class="selection-grid round-selection">
           <button v-for="(card, index) in roundQuestionProgress" :key="card.id" :class="{ current: index === currentRound }" @click="round = index; selection = 'topic'">
             <strong>Раунд {{ index + 1 }}</strong>
             <small>{{ card.names.join(' · ') || 'Тем пока нет' }}</small>
@@ -1112,7 +1114,7 @@ async function close() {
               </div>
               <small v-if="options.length > topic.quizCount">Удалите лишние варианты до заданного количества.</small>
               <small v-if="new Set(options.filter(s => s.trim()).map(s => s.trim().toLowerCase())).size !== options.filter(s => s.trim()).length">Варианты должны отличаться.</small>
-              <button type="button" :disabled="options.length >= topic.quizCount" class="quiz-add" @click="addOption"><UiIcon name="plus"/> Добавить вариант</button>
+              <button v-if="canAddOption" type="button" class="quiz-add" @click="addOption"><UiIcon name="plus"/> Добавить вариант</button>
               <div class="quiz-solution-media">
                 <h3>Медиа правильного ответа</h3>
                 <AttachmentTile :busy="saving || removingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"

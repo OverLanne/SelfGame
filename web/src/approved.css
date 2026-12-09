@@ -87,6 +87,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .builder:has(.matrix-review) .builder-head h1{font-size:clamp(24px,4vw,30px)}
 .selection-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .selection-grid button{display:grid;align-content:start;text-align:left;min-height:79px;gap:5px;padding:16px 18px;background:#1b1b20}
+.round-selection button{grid-template-rows:auto 1fr auto auto;align-content:stretch}
 .selection-grid button.current{background:#232843;border-color:#5966aa}
 .selection-grid strong{font-size:15px;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
 .selection-grid small{font-size:12px;line-height:1.35}
@@ -786,12 +787,13 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 .quiz-list-editor .quiz-editor { gap:9px }
 .quiz-list-editor .quiz-editor h3 { font-size:15px }
 .question-editor > .builder-panel .attachment-line { margin:10px 0 0 }
+.quiz-list-editor :is(.quiz-option,.quiz-add) { min-height:48px }
 .quiz-list-editor .quiz-option { padding:5px 9px }
 .quiz-list-editor .quiz-option.picked { background:#1b2824; border-color:#416b57 }
 .quiz-list-editor .quiz-option span { font-size:12px; font-weight:700; color:#bac0d4 }
 .quiz-list-editor .quiz-option input[type=text] { padding:6px 2px; border-color:transparent; background:transparent }
 .quiz-list-editor .quiz-option button { display:grid; place-items:center; padding:6px; border-color:transparent; background:transparent; color:var(--secondary) }
-.quiz-list-editor .quiz-add { display:inline-flex; align-items:center; gap:6px; border-style:dashed; background:transparent; color:#c9cfff }
+.quiz-list-editor .quiz-add { display:flex; justify-self:stretch; align-items:center; gap:6px; padding:10px 12px; border-style:dashed; background:transparent; color:#c9cfff }
 .quiz-solution-media { margin-top:5px; padding-top:14px; border-top:1px solid var(--line) }
 .clip-range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:14px 0 0; padding:10px 14px 14px; border:1px solid var(--line); border-radius:9px }
 .clip-range legend { padding:0 5px; font-weight:650 }
