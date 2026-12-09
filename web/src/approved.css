@@ -413,6 +413,9 @@ button:not(:disabled):hover{border-color:#60628b}
 .media-resize .ui-icon{width:15px;height:15px}
 .host-media .clip-unlock{margin-left:auto;padding:4px 8px;font-size:12px;color:#e0e4ff;background:#262c4f;border-color:#4a568e}
 .signal-order{margin-top:11px;padding:10px 12px;border:1px solid #323441;border-radius:8px;background:#181920}
+.signal-order .section-heading{flex-wrap:wrap}
+.signal-order th{overflow-wrap:anywhere}
+.round-side-panel .signal-order{margin-top:0}
 .signal-order h3{margin:0;font-size:14px}
 .signal-order small{font-size:11px}
 .signal-order table{width:100%;margin:6px 0 4px;border-collapse:collapse;text-align:left;font-size:13px}
@@ -638,14 +641,9 @@ main.playing-surface:has(.display-round){padding:30px 4vw 36px}
 .published-answer::before{content:"";width:8px;height:8px;border-radius:50%;background:#81d59c}
 
 .round-side-panel{display:contents}
-.display-round .round-side-panel{display:block;min-width:0}
+.display-round .round-side-panel{display:grid;gap:12px;min-width:0}
 .display-round .round-columns.display-signal-layout{grid-template-columns:minmax(220px,28%) minmax(0,1fr)}
-.display-round .display-order h2{display:flex;justify-content:space-between;align-items:center;font-size:19px}
-.display-order ol{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:7px}
-.display-order li{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:8px;padding:9px;min-height:54px;background:#202028;border:1px solid #363744;border-radius:9px}
-.display-order li:first-child{background:#272c48;border-color:#5b659a}
-.display-order strong,.display-answerer strong{overflow-wrap:anywhere}
-.display-order .place{width:23px;height:23px;border:1px solid #494b60;border-radius:50%;display:grid;place-items:center;font-size:14px}
+.display-answerer strong{overflow-wrap:anywhere}
 .display-answerer{display:grid;align-content:center;justify-items:center;text-align:center;width:min(310px,100%);min-height:86px;margin:0 auto 14px;padding:10px;border:1px solid #414667;border-radius:12px;background:radial-gradient(ellipse at bottom,#2d324e,#191a24 85%)}
 .display-answerer small{color:#bdc3f5}.display-answerer strong{font-size:35px;line-height:1.1}
 .display-swap-leave-active{transition:transform .26s ease-in}
