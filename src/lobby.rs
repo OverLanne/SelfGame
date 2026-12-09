@@ -672,10 +672,43 @@ impl Lobby {
         }
     }
 
+    async fn checkpoint_timer(&self, previous: Arc<[u8]>, remaining: Duration) {
+        let storage = self.storage.clone();
+        let expected = previous.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let mut state: serde_json::Value = serde_json::from_slice(&expected)?;
+            state["game_time"] = serde_json::to_value(remaining)?;
+            let state: Arc<[u8]> = serde_json::to_vec(&state)?.into();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                storage.save_timer(&expected, &state)?.then_some(state),
+            )
+        })
+        .await;
+        match result {
+            Ok(Ok(Some(state))) => {
+                let mut room = self.inner.lock().await;
+                if Arc::ptr_eq(&previous, &room.saved_state) {
+                    room.saved_state = state;
+                    room.game_time = Some(remaining);
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => self.log.event(
+                "room.timer_checkpoint_failed",
+                serde_json::json!({"error": error.to_string()}),
+            ),
+            Err(error) => self.log.event(
+                "room.timer_checkpoint_failed",
+                serde_json::json!({"error": error.to_string()}),
+            ),
+        }
+    }
+
     pub async fn run_clock(self) {
         let mut clock = tokio::time::interval(Duration::from_millis(50));
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut stopping = self.stopping.subscribe();
+        let mut timer_write: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             tokio::select! {
                 _ = stopping.changed() => break,
@@ -688,19 +721,26 @@ impl Lobby {
             if advanced {
                 room.check_offline_recipient(now);
             }
-            let timer_checkpoint = now.duration_since(room.last_checkpoint)
-                >= TIMER_CHECKPOINT_INTERVAL
-                && room.game.as_ref().is_some_and(|game| {
-                    game.running_timer() && game.checkpoint_time(now) != room.game_time
-                });
-            if advanced || timer_checkpoint {
-                if advanced || notices_expired {
-                    room.revision += 1;
-                }
-                let _ = self.commit(room, None, advanced || notices_expired).await;
-            } else if notices_expired {
+            if advanced || notices_expired {
                 room.revision += 1;
-                self.changes.send_replace(room.revision);
+                let _ = self.commit(room, None, true).await;
+            } else if now.duration_since(room.last_checkpoint) >= TIMER_CHECKPOINT_INTERVAL
+                && timer_write.as_ref().is_none_or(|task| task.is_finished())
+                && let Some(remaining) = room
+                    .game
+                    .as_ref()
+                    .filter(|game| game.running_timer())
+                    .and_then(|game| game.checkpoint_time(now))
+                    .filter(|remaining| Some(*remaining) != room.game_time)
+            {
+                room.last_checkpoint = now;
+                let previous = room.saved_state.clone();
+                // Let gameplay continue while the periodic timer checkpoint reaches disk.
+                drop(room);
+                let lobby = self.clone();
+                timer_write = Some(tokio::spawn(async move {
+                    lobby.checkpoint_timer(previous, remaining).await;
+                }));
             }
         }
     }
@@ -1789,8 +1829,15 @@ fn check_pack_replacement(room: &Room) -> Result<(), ApiError> {
 
 fn pack_attachments(pack: &crate::pack::Draft) -> HashMap<String, PackAttachment> {
     let mut ids = HashMap::<String, PackAttachment>::new();
-    for topic in pack.topics.iter().chain(&pack.warmup.topics) {
+    for topic in pack
+        .active_topics()
+        .chain(pack.warmup.topics.iter().filter(|topic| !topic.hidden))
+        .filter(|topic| !topic.name.trim().is_empty())
+    {
         for (index, card) in topic.questions.iter().enumerate() {
+            if !card.ready_for(topic.quiz_count) {
+                continue;
+            }
             for (side, photo, mime) in [
                 ("вопрос", &card.prompt_photo, &card.prompt_mime),
                 ("ответ", &card.answer_photo, &card.answer_mime),

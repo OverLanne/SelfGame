@@ -51,17 +51,16 @@ const display = computed(() => props.snapshot.role === 'display')
 const offlineReadingRecipient = computed(() => props.game.paused && props.game.readingRecipient
   && props.snapshot.players.find(player => player.id === props.game.readingRecipient && !player.connected))
 const displayRace = computed(() => display.value && props.game.phase === 'answer'
-  && !props.game.paused && !props.game.publicAnswer && props.game.signalOrder?.length
+  && !props.game.publicAnswer && props.game.signalOrder?.length
   ? props.game.phaseId : null)
-const showSignalCards = ref(false)
+const signalCardsVisible = ref(false)
+const showSignalCards = computed(() => !props.game.paused && signalCardsVisible.value)
 watch(displayRace, (race, _, onCleanup) => {
-  showSignalCards.value = !!race
+  signalCardsVisible.value = !!race
   if (!race) return
-  const timeout = window.setTimeout(() => { showSignalCards.value = false }, 6000)
+  const timeout = window.setTimeout(() => { signalCardsVisible.value = false }, 6000)
   onCleanup(() => window.clearTimeout(timeout))
 }, { immediate: true })
-const displaySpeaker = computed(() => display.value && props.game.phase === 'answer'
-  && !props.game.publicAnswer && !showSignalCards.value)
 const speakerNotice = computed(() => {
   const game = props.game
   if (!display.value || game.paused || !game.question) return null
@@ -402,7 +401,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
       </section>
       <FinalRound v-else-if="game.finalRound" :final="game.finalRound" :snapshot="snapshot" :connected="connected" :remaining="remaining"
         @command="(type, payload) => emit('command', type, payload)" />
-      <DisplayStage v-else-if="display && (game.event || game.question || game.phase === 'preparing')" :game="game" :snapshot="snapshot" :remaining="remaining" :show-signals="showSignalCards"/>
+      <DisplayStage v-else-if="display && (game.event || game.question || game.phase === 'preparing')" :game="game" :snapshot="snapshot" :remaining="remaining"/>
       <section v-else-if="game.phase === 'preparing'" class="panel question-preparing">
         <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree" intro :title="snapshot.playerId === game.riskFree.recipient ? 'Ваш личный вопрос' : 'Личный вопрос · ' + playerName(game.riskFree.recipient)"/>
         <QuestionPreparation v-else :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
@@ -469,7 +468,6 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
           <h2>{{ !host && game.publicAnswer ? 'Ответ' : host && questionKind && reading ? questionTitle : 'Вопрос' }}</h2>
           <small v-if="host">{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small><small v-else-if="game.publicAnswer">Показан ведущим</small>
         </div>
-        <div v-if="displaySpeaker" class="display-answerer"><small>Отвечает</small><strong>{{ playerName(game.speaker) }}</strong></div>
         <div v-if="showSignalCards" class="game-panel-head"><b>Приём сигналов</b><small>Сигналы приняты</small></div>
         <div v-if="!playerView && !(display && (game.publicAnswer || game.phase === 'answer')) && !game.paused && (display || !reading) && (remaining !== null || timerExpired || display && !reviewing)" class="linear-timer">
           <div><small>{{ display ? displayStatus : timerLabel }}</small><strong v-if="clock">{{ clock }}</strong></div><div class="timer-track" :class="{ expired: timerExpired }" role="progressbar" :aria-label="timerLabel" :aria-valuenow="Math.round(buzzProgress)"><i :style="{width:buzzProgress+'%'}"></i></div>

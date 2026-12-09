@@ -9,7 +9,7 @@ import { clockLabel } from './gameLabels'
 import UiIcon from './UiIcon.vue'
 import MediaView from './MediaView.vue'
 
-const props = defineProps<{ game: GameView; snapshot: Snapshot; remaining: number | null; showSignals: boolean }>()
+const props = defineProps<{ game: GameView; snapshot: Snapshot; remaining: number | null }>()
 const name = (id?: string | null) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 const recipient = computed(() => props.game.displaySelection?.recipient)
 const cat = computed(() => props.game.phase === 'cat' || !!recipient.value && ['preparing','reading','answer'].includes(props.game.phase) && !props.game.publicAnswer)
@@ -20,7 +20,7 @@ const timerLabel = computed(() => ({
 } as Record<string,string>)[props.game.phase])
 const duration = computed(() => props.game.phase === 'reading' ? props.game.settings.read :
   props.game.phase === 'answer' ? props.game.settings.answer : props.game.settings.buzz)
-const timed = computed(() => !props.game.publicAnswer && !props.showSignals && timerLabel.value &&
+const timed = computed(() => !props.game.publicAnswer && timerLabel.value &&
   (props.remaining !== null || props.game.phase === 'answer' && !props.game.settings.unlimitedAnswer))
 const clock = computed(() => clockLabel(Math.ceil((props.remaining ?? 0) / 1000) * 1000))
 const progress = computed(() => Math.min(100,(props.remaining ?? 0) / (duration.value * 10)))
@@ -62,7 +62,7 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
         <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3><QuizOptions v-if="!game.publicAnswer" :options="q?.options"/></template>
       </div>
       <div v-if="game.publicAnswer" class="phase-foot"><strong>Вопрос</strong><span>{{ q?.prompt }}</span></div>
-      <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем решения ведущего</span></div>
+      <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем публикации ответа</span></div>
     </template>
     <MediaView v-if="media" :key="String(game.publicAnswer) + media" :start-ms="game.publicAnswer ? q?.answerClip?.startMs : q?.promptStartMs" :cutoff-ms="game.publicAnswer ? q?.answerClip?.endMs : q?.cutoffMs" :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="game.publicAnswer ? 'Медиа ответа' : 'Медиа вопроса'"/>
     <p v-else-if="game.phase === 'reading' && mime && !mime.startsWith('image/')">Запись воспроизводится у ведущего.</p>

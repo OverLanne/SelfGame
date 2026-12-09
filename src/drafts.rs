@@ -373,6 +373,8 @@ enum Edit {
         question_id: Uuid,
         answer: bool,
         photo_id: Option<String>,
+        prompt_clip: Option<crate::pack::MediaClip>,
+        answer_clip: Option<crate::pack::MediaClip>,
     },
     SetMediaClips {
         question_id: Uuid,
@@ -673,6 +675,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             question_id,
             answer,
             photo_id,
+            ..
         } => {
             let question = draft
                 .topics
@@ -864,15 +867,23 @@ async fn update(
                 return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
             }
             let media = match &input.edit {
-                Edit::SetPhoto { question_id, answer, photo_id } => Some((*question_id, *answer,
-                    photo_id.as_deref().map(|id| assets::media_type(&photos,id)).transpose()?)),
+                Edit::SetPhoto { question_id, answer, photo_id, prompt_clip, answer_clip } => Some((
+                    *question_id, *answer, photo_id.as_deref().map(|id| assets::media_type(&photos, id)).transpose()?,
+                    *prompt_clip, *answer_clip,
+                )),
                 _ => None,
             };
             edit(&mut draft, input.edit)?;
-            if let Some((id, answer, mime)) = media
-                && let Some(card) = draft.topics.iter_mut().flat_map(|topic| &mut topic.questions).find(|card| card.id == id)
-            {
-                if answer { card.answer_mime = mime.map(str::to_owned); } else { card.prompt_mime = mime.map(str::to_owned);
+            if let Some((question_id, answer, mime, prompt_clip, answer_clip)) = media {
+                let card = draft.topics.iter_mut().flat_map(|topic| &mut topic.questions)
+                    .find(|card| card.id == question_id).ok_or_else(missing)?;
+                if answer {
+                    card.answer_mime = mime.map(str::to_owned);
+                } else {
+                    card.prompt_mime = mime.map(str::to_owned);
+                }
+                if prompt_clip.is_some() || answer_clip.is_some() {
+                    edit(&mut draft, Edit::SetMediaClips { question_id, prompt_clip, answer_clip })?;
                 }
             }
             draft.revision += 1;
@@ -1119,6 +1130,8 @@ mod tests {
             question_id,
             answer: true,
             photo_id: Some(id.into()),
+            prompt_clip: None,
+            answer_clip: None,
         };
 
         assert!(edit(&mut draft, set_cutoff()).is_err());

@@ -60,6 +60,7 @@ function removeOption(i: number) {
 const dirty = ref(false)
 let timer: number | undefined
 let queue: Promise<boolean> = Promise.resolve(true)
+let draftEdits: Promise<void> = Promise.resolve()
 let topicSave: Promise<boolean> = Promise.resolve(true)
 const archiveTimeoutMs = 17 * 60 * 1000
 
@@ -136,6 +137,7 @@ interface Confirmation {
 }
 const confirmation = ref<Confirmation & { settle: (accepted: boolean) => void }>()
 function askConfirmation(options: Confirmation) {
+  if (!active) return Promise.resolve(false)
   confirmation.value?.settle(false)
   return new Promise<boolean>(settle => { confirmation.value = { ...options, settle } })
 }
@@ -342,7 +344,9 @@ const mediaKinds = [
   { label: 'Аудио', formats: 'Звуковая запись', accept: 'audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg' },
   { label: 'Видео', formats: 'Видеозапись', accept: 'video/mp4,video/webm,.mp4,.webm' },
 ]
+const pendingMedia = ref<{ id: string; mime: string; file?: File }>()
 const selectedMedia = computed(() => {
+  if (pendingMedia.value) return pendingMedia.value
   const q = current.value?.question
   const id = mediaSide.value === 'prompt' ? q?.promptPhoto : q?.answerPhoto
   const mime = mediaSide.value === 'prompt' ? q?.promptMime : q?.answerMime
@@ -353,7 +357,8 @@ const reusesPrompt = computed(() => !!selectedMedia.value && selectedMedia.value
 const sharedPrompt = computed(() => canReusePrompt.value && current.value?.question?.promptPhoto === current.value?.question?.answerPhoto)
 const clipSides = computed<Side[]>(() => {
   if (!mediaSide.value || !selectedMedia.value?.mime || selectedMedia.value.mime.startsWith('image/')) return []
-  return sharedPrompt.value ? ['prompt', 'answer'] : [mediaSide.value]
+  const shared = mediaSide.value === 'answer' ? reusesPrompt.value : !pendingMedia.value && sharedPrompt.value
+  return shared ? ['prompt', 'answer'] : [mediaSide.value]
 })
 function storedClip(side: Side): MediaClip {
   const q = current.value?.question
@@ -387,7 +392,7 @@ function invalidClip(side: Side) {
 }
 function resetRanges() {
   for (const side of ['prompt','answer'] as const) {
-    const clip = storedClip(side)
+    const clip = pendingMedia.value && mediaSide.value === side ? { startMs: 0, endMs: null } : storedClip(side)
     ranges.value[side] = { from: mediaTime(clip.startMs), to: clip.endMs === null ? '' : mediaTime(clip.endMs) }
   }
 }
@@ -404,23 +409,54 @@ function openPreview() {
   previewFullRecording.value = false
   previewOpen.value = true
 }
-async function reusePrompt() {
+function reusePrompt() {
   const q = current.value?.question
-  if (q?.promptPhoto && !saving.value && !reusesPrompt.value) {
-    await patch('setPhoto', { questionId: q.id, answer: true, photoId: q.promptPhoto })
-  }
+  if (!q?.promptPhoto || !q.promptMime || saving.value || reusesPrompt.value) return
+  clearPendingMedia()
+  if (q.promptPhoto !== q.answerPhoto) pendingMedia.value = { id: q.promptPhoto, mime: q.promptMime }
 }
 async function saveMedia() {
-  if (saving.value || clipSides.value.some(validateClip)) return
+  const side = mediaSide.value
+  if (!side || saving.value || clipSides.value.some(validateClip)) return
   const changes: { promptClip?: MediaClip; answerClip?: MediaClip } = {}
-  for (const side of clipSides.value) {
-    const clip = readClip(side), saved = storedClip(side)
-    if (clip.startMs !== saved.startMs || clip.endMs !== saved.endMs) changes[side === 'prompt' ? 'promptClip' : 'answerClip'] = clip
+  for (const clipSide of clipSides.value) {
+    const clip = readClip(clipSide), saved = storedClip(clipSide)
+    if (pendingMedia.value || clip.startMs !== saved.startMs || clip.endMs !== saved.endMs) {
+      changes[clipSide === 'prompt' ? 'promptClip' : 'answerClip'] = clip
+    }
   }
-  if (Object.keys(changes).length && !await patch('setMediaClips', {questionId: current.value?.question?.id, ...changes})) return
-  mediaSide.value = null
+  const pending = pendingMedia.value
+  if (pending) {
+    if (!await saveQuestion() || !current.value || !topic.value) return
+    saving.value = true
+    error.value = ''
+    try {
+      const photoId = pending.file ? await uploadMedia(pending.file) : pending.id
+      if (!current.value.question && !await patch('upsertQuestion', {
+        topicId: topic.value.id, questionId: newId(), difficulty: current.value.difficulty, slot: current.value.slot,
+      })) return
+      if (!await patch('setPhoto', { questionId: current.value.question?.id, answer: side === 'answer', photoId, ...changes })) return
+    } catch {
+      error.value = 'Не удалось загрузить вложение. Повторите попытку.'
+      return
+    } finally {
+      saving.value = false
+    }
+  } else if (Object.keys(changes).length && !await patch('setMediaClips', {questionId: current.value?.question?.id, ...changes})) {
+    return
+  }
+  closeMedia()
 }
-function openMedia(side: 'prompt' | 'answer') {
+function clearPendingMedia() {
+  if (pendingMedia.value?.file) URL.revokeObjectURL(pendingMedia.value.id)
+  pendingMedia.value = undefined
+}
+function closeMedia() {
+  mediaSide.value = null
+  clearPendingMedia()
+}
+onBeforeUnmount(clearPendingMedia)
+function openMedia(side: Side) {
   duration.value = undefined
   mediaPosition.value = 0
   resetRanges()
@@ -432,7 +468,6 @@ function pickMedia(accept: string) {
   mediaInput.value.accept = accept
   mediaInput.value.click()
 }
-function attachSelectedMedia(event: Event) { if (mediaSide.value) void attachPhoto(event, mediaSide.value) }
 
 async function loadLibrary(offset = libraryOffset.value) {
   libraryRequest?.abort()
@@ -497,30 +532,41 @@ async function open(id?: string, imported?: DraftView) {
   finally { saving.value = false }
 }
 
-async function patch(type: string, payload: object) {
-  if (!draft.value) return false
+function patch(type: string, payload: object) {
+  const target = path.value
+  // Read the revision when the edit starts so pending writes from this tab cannot overlap.
+  const operation = draftEdits.then(() => applyPatch(target, type, payload))
+  draftEdits = operation.then(() => {}, () => {})
+  return operation
+}
+
+async function applyPatch(target: string, type: string, payload: object) {
+  if (!draft.value || target !== path.value) return false
   saving.value = true
   error.value = ''
   try {
-    const target = path.value
     const operation = {
       operationId: newId(), baseRevision: draft.value.revision, type, payload,
     }
+    let updated
     try {
-      draft.value = await api<DraftView>(target, operation, 'PATCH')
+      updated = await api<DraftView>(target, operation, 'PATCH')
     } catch (failure) {
       if (failure instanceof ApiError && ![0, 504].includes(failure.status)) throw failure
-      draft.value = await api<DraftView>(target, operation, 'PATCH')
+      updated = await api<DraftView>(target, operation, 'PATCH')
     }
+    if (target !== path.value) return false
+    draft.value = updated
     return true
   } catch (failure) {
+    if (!draft.value || target !== path.value) return false
     const code = failure instanceof ApiError ? failure.code : ''
     if (code === 'CONFIRMATION_REQUIRED' && !('confirm' in payload)) {
       const options = type === 'setRounds'
         ? roundReduction(draft.value, (payload as { count: number }).count)
         : { title: 'Удалить вопрос?', message: 'Вопрос, ответ и их вложения будут удалены из темы.', remove: 'Удалить вопрос' }
       if (await askConfirmation(options)) {
-        return await patch(type, { ...payload, confirm: true })
+        return await applyPatch(target, type, { ...payload, confirm: true })
       }
     } else if (code === 'REVISION_CONFLICT') {
       compared.value = undefined
@@ -554,18 +600,19 @@ function loadFields() {
 function saveQuestion() {
   window.clearTimeout(timer)
   queue = queue.then(async () => {
-    if (!dirty.value || !current.value || !topic.value) return true
-    const savedPrompt = prompt.value
-    const savedAnswer = answer.value
-    const quiz = topic.value.quizCount ? { options: [...options.value], correct: correct.value } : undefined
-    const questionId = current.value.question?.id ?? newId()
-    if (!await patch('upsertQuestion', {
-      topicId: topic.value.id, questionId, difficulty: current.value.difficulty, slot: current.value.slot,
-      prompt: savedPrompt, answer: savedAnswer, quiz,
-    })) { if (!conflict.value) autosaveFailed.value = true; return false }
-    autosaveFailed.value = false
-    dirty.value = prompt.value !== savedPrompt || answer.value !== savedAnswer
-      || !!quiz && (quiz.correct !== correct.value || JSON.stringify(quiz.options) !== JSON.stringify(options.value))
+    while (dirty.value && current.value && topic.value) {
+      const savedPrompt = prompt.value
+      const savedAnswer = answer.value
+      const quiz = topic.value.quizCount ? { options: [...options.value], correct: correct.value } : undefined
+      const questionId = current.value.question?.id ?? newId()
+      if (!await patch('upsertQuestion', {
+        topicId: topic.value.id, questionId, difficulty: current.value.difficulty, slot: current.value.slot,
+        prompt: savedPrompt, answer: savedAnswer, quiz,
+      })) { if (!conflict.value) autosaveFailed.value = true; return false }
+      autosaveFailed.value = false
+      dirty.value = prompt.value !== savedPrompt || answer.value !== savedAnswer
+        || !!quiz && (quiz.correct !== correct.value || JSON.stringify(quiz.options) !== JSON.stringify(options.value))
+    }
     return true
   })
   return queue
@@ -612,7 +659,6 @@ async function choose(topicKey: string, index: number) {
   topicId.value = topicKey
   slotIndex.value = index
   loadFields()
-  if (current.value?.question) await patch('setCursor', { questionId: current.value.question.id })
   return true
 }
 
@@ -662,9 +708,12 @@ function flushTopicNames(): Promise<boolean> {
   window.clearTimeout(topicTimer)
   if (!topicEdits.value.size) return topicSave
   const operation = topicSave.then(async () => {
-    for (const [slot, edit] of [...topicEdits.value]) {
-      if ((topicSlots.value[slot]?.name ?? '') !== edit.name && !await patch('upsertTopic', edit)) return false
-      if (topicEdits.value.get(slot) === edit) topicEdits.value.delete(slot)
+    while (topicEdits.value.size) {
+      for (const [slot, edit] of [...topicEdits.value]) {
+        const savedName = draft.value?.draft.topics.find(topic => topic.id === edit.topicId)?.name ?? ''
+        if (savedName !== edit.name && !await patch('upsertTopic', edit)) return false
+        if (topicEdits.value.get(slot) === edit) topicEdits.value.delete(slot)
+      }
     }
     return true
   })
@@ -778,30 +827,34 @@ async function readMedia(file: File) {
   } finally { element.removeAttribute('src'); element.load(); URL.revokeObjectURL(source) }
 }
 
-async function attachPhoto(event: Event, side: 'prompt' | 'answer') {
+async function attachSelectedMedia(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file || !current.value || !topic.value || saving.value) return
-  if (!await saveQuestion()) return
-  if (!current.value.question) {
-    if (!await patch('upsertQuestion', { topicId: topic.value.id, questionId: newId(),
-      difficulty: current.value.difficulty, slot: current.value.slot })) return
-  }
-  const questionId = current.value.question?.id
-  if (!questionId) return
+  if (!file || !mediaSide.value || saving.value) return
   saving.value = true
   error.value = ''
   try {
     await readMedia(file)
-    const photo = await withRequestDeadline(async signal => {
-      const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file, signal })
-      if (!response.ok) throw new Error('Upload')
-      return response.json()
-    }, { timeoutMs: archiveTimeoutMs })
-    await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id })
-  } catch { error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.' }
-  finally { saving.value = false }
+    clearPendingMedia()
+    const mime = file.type || ({
+      wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
+    } as Record<string, string>)[file.name.split('.').at(-1)?.toLowerCase() ?? '']
+    pendingMedia.value = { file, mime, id: URL.createObjectURL(file) }
+  } catch {
+    error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function uploadMedia(file: File) {
+  return await withRequestDeadline(async signal => {
+    const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file, signal })
+    if (!response.ok) throw new Error('Upload')
+    const { id } = await response.json() as { id: string }
+    return id
+  }, { timeoutMs: archiveTimeoutMs })
 }
 
 const removingMedia = ref(false)
@@ -1163,14 +1216,14 @@ async function close() {
     <h3>Предпросмотр</h3><ol class="paste-preview"><li v-for="name in pastedTopics" :key="name">{{ name }}</li></ol>
     <template #actions><small class="paste-count">К вставке: {{ pastedTopics.length }}</small><button @click="pasteOpen = false">Отмена</button><button class="primary" :disabled="!pastedTopics.length || saving" @click="insertTopics">Вставить ({{ pastedTopics.length }})</button></template>
   </UiDialog>
-  <UiDialog v-if="active && mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" @close="mediaSide = null">
+  <UiDialog v-if="active && mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" :block-dismiss="saving" @close="closeMedia">
     <div v-if="mediaSide === 'answer' && canReusePrompt" class="media-origin">
       <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Та же запись, что в вопросе</strong><small>Один файл, отдельные интервалы для вопроса и ответа</small></button>
       <button :aria-pressed="!!selectedMedia && !reusesPrompt" :disabled="saving" @click="pickMedia(fileTypes)"><strong>Отдельный файл…</strong><small>Выбрать на устройстве</small></button>
     </div>
     <template v-if="selectedMedia">
-      <MediaView :key="selectedMedia.id" :src="photoPath(selectedMedia.id)" :mime="selectedMedia.mime" label="Вложение" @duration="duration = $event" @position="mediaPosition = $event" />
-      <div class="section-heading media-file"><small>{{ selectedMedia.mime || 'Изображение' }}</small><button @click="pickMedia(fileTypes)">Заменить…</button></div>
+      <MediaView :key="selectedMedia.id" :src="pendingMedia?.file ? pendingMedia.id : photoPath(selectedMedia.id)" :mime="selectedMedia.mime" label="Вложение" @duration="duration = $event" @position="mediaPosition = $event" />
+      <div class="section-heading media-file"><small>{{ selectedMedia.mime || 'Изображение' }}</small><button :disabled="saving" @click="pickMedia(fileTypes)">Заменить…</button></div>
       <fieldset v-for="side in clipSides" :key="side" class="clip-range">
         <legend>{{ sideLabel[side] }}</legend>
         <div v-for="field in (['from', 'to'] as const)" :key="field">
@@ -1182,9 +1235,9 @@ async function close() {
         </div>
       </fieldset>
     </template>
-    <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
+    <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" :disabled="saving" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
-    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia" class="remove-media inline-icon" :disabled="saving || removingMedia" @click="removePhoto(mediaSide)"><UiIcon name="trash"/> Удалить</button><button @click="mediaSide = null">Отмена</button><button class="primary" :disabled="saving" @click="saveMedia">Сохранить</button></template>
+    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="saving || removingMedia" @click="removePhoto(mediaSide)"><UiIcon name="trash"/> Удалить</button><button :disabled="saving" @click="closeMedia">Отмена</button><button class="primary" :disabled="saving || !selectedMedia" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
   <UiDialog v-if="active && rules" title="Настройки темы" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
     <h3 class="rules-topic-name"><small>Тема</small>{{ rules.name }}</h3>

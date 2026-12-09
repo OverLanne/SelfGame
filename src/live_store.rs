@@ -24,6 +24,7 @@ pub struct SavedRoom {
 
 pub struct LiveStore {
     connection: Mutex<Connection>,
+    timer_connection: Mutex<Connection>,
     path: PathBuf,
     _lock: File,
 }
@@ -86,14 +87,39 @@ impl LiveStore {
                 },
             )
             .transpose()?;
+        let timer_connection = Connection::open(&path)?;
+        timer_connection.busy_timeout(Duration::ZERO)?;
+        timer_connection.pragma_update(None, "synchronous", "FULL")?;
         Ok((
             Self {
                 connection: Mutex::new(connection),
+                timer_connection: Mutex::new(timer_connection),
                 path,
                 _lock: lock,
             },
             saved,
         ))
+    }
+
+    pub fn save_timer(&self, previous: &[u8], state: &[u8]) -> rusqlite::Result<bool> {
+        let db = self.timer_connection.lock().unwrap();
+        // A newer game command may have committed while this checkpoint was being prepared.
+        let result = db.execute(
+            "UPDATE room SET state=?1 WHERE id=1 AND state=?2",
+            params![state, previous],
+        );
+        match result {
+            Ok(rows) => Ok(rows == 1),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn save(
@@ -272,6 +298,25 @@ pub mod created_at {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timer_checkpoint_skips_busy_database_and_stale_state() -> Result<(), StoreError> {
+        let folder = tempfile::tempdir()?;
+        let (store, _) = LiveStore::open(folder.path())?;
+        store.save(b"phase-a".as_slice().into(), None, false, None, None, false)?;
+        let mut writer = Connection::open(&store.path)?;
+        let transaction =
+            writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        assert!(!store.save_timer(b"phase-a", b"timer-a")?);
+        transaction.rollback()?;
+        assert!(store.save_timer(b"phase-a", b"timer-a")?);
+        store.save(b"phase-b".as_slice().into(), None, false, None, None, false)?;
+        assert!(!store.save_timer(b"timer-a", b"stale-timer")?);
+        drop(store);
+        let (_, loaded) = LiveStore::open(folder.path())?;
+        assert_eq!(loaded.unwrap().state, b"phase-b");
+        Ok(())
+    }
 
     #[test]
     fn checkpoints_do_not_rewrite_the_migrated_pack() -> Result<(), StoreError> {
