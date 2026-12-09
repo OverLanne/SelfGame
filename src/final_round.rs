@@ -308,7 +308,9 @@ impl FinalRound {
             "options":prompt.and_then(|_| card?.quiz.as_ref().map(|quiz| &quiz.options)),
             "prompt":prompt,"solution":solution,"revealed":revealed,
             "promptPhoto":prompt.and_then(|_| card.filter(|q| host || player || q.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.prompt_photo.as_deref())),
-            "cutoffMs":prompt.and_then(|_| card.and_then(|q| q.cutoff_ms)),
+            "cutoffMs":prompt.and_then(|_| card.and_then(|q| q.clip(false).end_ms)),
+            "promptStartMs":prompt.and_then(|_| card.map(|q| q.clip(false).start_ms)),
+            "answerClip":solution.and_then(|_| card.map(|q| q.clip(true))),
             "promptMime":prompt.and_then(|_| card.and_then(|q| q.prompt_mime.as_deref())),"answerMime":solution.and_then(|_| card.and_then(|q| q.answer_mime.as_deref())),
             "answerPhoto":solution.and_then(|_| card.filter(|q| host || player || q.answer_mime.as_deref().is_none_or(crate::assets::is_picture)).and_then(|q| q.answer_photo.as_deref())),
             "canFinish":self.shown && self.decision.is_some() && self.index+1 == self.participants.len()

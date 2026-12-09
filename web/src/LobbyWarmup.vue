@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiToast from './UiToast.vue'
 import { computed, ref } from 'vue'
 import UiIcon from './UiIcon.vue'
 import type { WarmupSettings, WarmupTopic } from './api'
@@ -70,7 +71,7 @@ function change(i: number, delta: number) {
         </div>
         <div class="warmup-setting-row total"><b>Всего вопросов</b><strong>{{ total }}</strong></div>
       </template>
-      <div v-if="!total || !eligible.length" class="warmup-error" role="status"><UiIcon name="alert"/>{{ total ? 'Нет темы с таким набором вопросов.' : 'Добавьте хотя бы один вопрос.' }}</div>
+      <UiToast v-if="!total || !eligible.length" :message="total ? 'Нет темы с таким набором вопросов.' : 'Добавьте хотя бы один вопрос.'"/>
     </template>
   </div>
 </template>

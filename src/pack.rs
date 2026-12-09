@@ -124,6 +124,24 @@ pub struct Topic {
     pub questions: Vec<Question>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaClip {
+    #[serde(default)]
+    pub start_ms: u64,
+    pub end_ms: Option<u64>,
+}
+
+impl MediaClip {
+    pub fn valid(self) -> bool {
+        const LIMIT: u64 = 24 * 60 * 60 * 1000;
+        self.start_ms < LIMIT
+            && self
+                .end_ms
+                .is_none_or(|end| end > self.start_ms && end <= LIMIT)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Question {
@@ -145,6 +163,10 @@ pub struct Question {
     pub answer_mime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutoff_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_clip: Option<MediaClip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_clip: Option<MediaClip>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -166,6 +188,34 @@ impl QuizAnswers {
 }
 
 impl Question {
+    pub fn clip(&self, answer: bool) -> MediaClip {
+        if answer {
+            self.answer_clip.unwrap_or(MediaClip {
+                start_ms: if self.prompt_photo == self.answer_photo {
+                    self.cutoff_ms.unwrap_or(0)
+                } else {
+                    0
+                },
+                end_ms: None,
+            })
+        } else {
+            self.prompt_clip.unwrap_or(MediaClip {
+                start_ms: 0,
+                end_ms: self.cutoff_ms,
+            })
+        }
+    }
+
+    pub fn migrate_cutoff(&mut self) {
+        if self.cutoff_ms.is_some() {
+            self.prompt_clip = Some(self.clip(false));
+            if self.answer_photo.is_some() && self.answer_photo == self.prompt_photo {
+                self.answer_clip = Some(self.clip(true));
+            }
+            self.cutoff_ms = None;
+        }
+    }
+
     pub fn ready_for(&self, count: usize) -> bool {
         !self.prompt.trim().is_empty()
             && !self.answer.trim().is_empty()

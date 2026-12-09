@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Настройка финала в карточке раундов</title>
+<link rel="stylesheet" href="../../web/src/style.css"><link rel="stylesheet" href="../../web/src/approved.css">
+<style>
+.preview{max-width:1040px;margin:auto;padding:24px}.summary,.dialog-head,.dialog-foot,.setting,.availability{display:flex;align-items:center;justify-content:space-between;gap:16px}.summary,.setting,.availability{padding:14px 16px;border:1px solid var(--line);border-radius:9px;background:#19191f}.summary small,.setting small,.choice small{display:block;margin-top:3px;color:#b6b7c5}.summary button{white-space:nowrap}.dialog-head h2{margin:0}.dialog-foot{justify-content:flex-end;margin-top:18px}dialog{width:min(500px,calc(100% - 28px));background:#16161c;border:1px solid #42434f;border-radius:13px;color:#f0f0f5;padding:20px;box-shadow:0 20px 80px #0008}dialog::backdrop{background:#060609bb}.setting{margin:16px 0}.setting input{width:34px;height:20px;accent-color:#838fff}.rules{border:0;margin:0;padding:0}.rules legend{font-weight:650;margin-bottom:8px}.choice{display:flex;align-items:center;gap:12px;margin-top:4px;padding:8px 12px;border:1px solid transparent;border-radius:7px}.choice:has(input:checked){background:#22263a;border-color:#454d70}.choice input{width:16px;height:16px;accent-color:#8795ff;margin:0}.availability{display:block;margin-top:14px;background:#1c1e2b}.availability p{margin:4px 0 0;color:#c4c7db;font-size:13px}.dialog-head button{width:32px;height:32px;display:grid;place-items:center;padding:0}.setting input{appearance:none;border:1px solid #555763;border-radius:11px;padding:2px;background:#41424d;cursor:pointer}.setting input:checked{background:#5364c8}.setting input:before{content:'';display:block;width:14px;height:14px;border-radius:50%;background:#fff}.setting input:checked:before{transform:translateX(13px)}.steps button{pointer-events:none}.rules[hidden],.availability[hidden]{display:none}
+.dialog-foot{gap:8px}.dialog-foot small{margin-inline-end:auto}.dialog-foot button{margin:0;min-height:40px}.choice:has(input:disabled){color:#9899a7;cursor:default}
+</style></head><body>
+<header class="app-header"><strong class="brand"><img src="../../web/public/icon-packs.png" alt="">Своя игра</strong><div class="segmented"><button>Игра</button><button aria-pressed="true">Конструктор</button></div></header>
+<main class="preview"><section class="builder workspace"><button class="library-link">← К списку паков</button>
+<nav class="steps wizard-steps"><button class="current"><span class="step-number">1</span>Раунды</button><button><span class="step-number">2</span>Темы</button><button><span class="step-number">3</span>Вопросы</button><button><span class="step-number">4</span>Проверка и экспорт</button></nav>
+<div class="builder-head"><button class="icon-button" aria-label="Назад">←</button><h1>Настройте раунды</h1></div>
+<div class="edit"><label>Название пака<input value="Вечер викторин" readonly></label><div><label>Количество раундов</label><div class="round-options"><button class="current"><strong>3</strong><small>12 тем · 60 вопросов</small></button><button><strong>4</strong><small>16 тем · 80 вопросов</small></button><button><strong>5</strong><small>20 тем · 100 вопросов</small></button><button><strong>Своё</strong><small>От 1 до 20 раундов</small></button></div></div>
+<div class="summary"><div><strong>Финальный раунд</strong><small id="summary"></small></div><button id="open">Настроить…</button></div><button class="primary next-rounds">Перейти к темам →</button></div></section></main>
+<dialog id="modal" aria-labelledby="title"><div class="dialog-head"><h2 id="title">Настройка финала</h2><button id="close" aria-label="Закрыть">×</button></div>
+<label class="setting"><span><b>Финальный раунд</b><small>После последнего основного раунда</small></span><input id="enabled" type="checkbox" role="switch"></label>
+<fieldset class="rules"><legend>Как выбрать тему</legend>
+<label class="choice"><input type="radio" name="mode" value="auto"><span><b>Автоматически</b><small>До 10 тем — голосование, с 11 — выбывание.</small></span></label>
+<label class="choice"><input type="radio" name="mode" value="vote"><span>Голосование<small>Каждый голосует за тему, которую хочет сыграть.</small></span></label>
+<label class="choice"><input type="radio" name="mode" value="drop"><span>Выбывание<small id="drop-hint">Игроки по очереди исключают темы.</small></span></label></fieldset>
+<div class="availability" role="status"><b id="result"></b><p id="reason"></p></div>
+<div class="dialog-foot"><small>Готовых тем · <b id="topic-count"></b></small><button id="cancel">Отмена</button><button id="save" class="primary">Сохранить</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const requestedCount = Number(new URLSearchParams(location.search).get('themes') ?? 10);
+const count = Number.isSafeInteger(requestedCount) && requestedCount >= 0 ? requestedCount : 10;
+const eliminationAvailable = count >= 11;
+$('topic-count').textContent = count;
+document.querySelector('[value="drop"]').disabled = !eliminationAvailable;
+if (!eliminationAvailable) $('drop-hint').textContent = 'Доступно с 11 готовыми темами.';
+const names={auto:'Автоматически',vote:'Голосование',drop:'Выбывание'};
+let saved={enabled:true,mode:'auto'};
+function drawSummary(){ $('summary').textContent=saved.enabled?'Включён · '+names[saved.mode].toLowerCase():'Выключен · после раундов откроются итоги'; }
+function update(){ const on=$('enabled').checked,mode=document.querySelector(':checked[name=mode]').value,drop=mode==='drop'||mode==='auto'&&eliminationAvailable;
+ document.querySelector('.rules').hidden=!on;
+ $('result').textContent=!on?'Игра без финала':count===0?'Темы ещё не готовы':count===1?'Тема определена':drop?'Выбывание':'Голосование';
+ $('reason').textContent=!on?'После последнего раунда откроется таблица лидеров.':(count===0?'Подготовьте два резервных сложных вопроса хотя бы для одной темы.':count===1?'Единственная готовая тема сразу попадёт в финал.':drop?'При полном лобби из 11 тем каждый игрок исключит одну.':'В финал попадёт тема с наибольшим числом голосов.');
+}
+$('open').onclick=()=>{ $('enabled').checked=saved.enabled; document.querySelector('[value="'+saved.mode+'"]').checked=true;update();$('modal').showModal() };
+$('modal').onchange=update;
+$('cancel').onclick=$('close').onclick=()=>$('modal').close();
+$('save').onclick=()=>{saved={enabled:$('enabled').checked,mode:document.querySelector(':checked[name=mode]').value};drawSummary();$('modal').close()};
+drawSummary();
+</script></body></html>

@@ -1,13 +1,15 @@
 <script setup lang="ts">
+import UiToast from './UiToast.vue'
 import { optionLabel } from './gameLabels'
 import QuizOptions from './QuizOptions.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
+import HostQuestionMedia from './HostQuestionMedia.vue'
 import AttachmentTile from './AttachmentTile.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
 import { api, ApiError, withRequestDeadline } from './api'
-import { newId, type Difficulty, type DraftView, type Mode, type Question, type Topic } from './draft'
+import { newId, type MediaClip, type Difficulty, type DraftView, type Mode, type Question, type Topic } from './draft'
 
 const { active } = defineProps<{ active: boolean }>()
 const stages = ['Раунды', 'Темы', 'Вопросы', 'Проверка и экспорт']
@@ -116,7 +118,6 @@ const difficultyFocus = ref<HTMLElement>()
 const matrix = ref(false)
 const matrixRound = ref(0)
 const matrixOnlyIssues = ref(false)
-const returnToReview = ref(false)
 const recent = ref<string[]>([])
 try { recent.value = JSON.parse(localStorage.getItem('selfgame:recent-drafts') ?? '[]') as string[] } catch {}
 const visibleLibrary = computed(() => showLibrary.value ? library.value : recent.value.flatMap(id => library.value.filter(item => item.id === id)))
@@ -237,7 +238,7 @@ const builderTitle = computed(() => {
   if (selection.value === 'round') return 'Выберите раунд'
   return selection.value === 'topic' ? 'Выберите тему' : 'Карточка вопроса'
 })
-function resetNavigation() { matrix.value = false; matrixRound.value = 0; matrixOnlyIssues.value = false; selection.value = null; returnToReview.value = false }
+function resetNavigation() { matrix.value = false; matrixRound.value = 0; matrixOnlyIssues.value = false; selection.value = null }
 const questionRoot = computed(() => pooled.value ? 'topic' : 'round')
 function back() {
   if (step.value === 2) {
@@ -251,13 +252,11 @@ function back() {
 async function reviewQuestion(id: string, index: number) {
   if (!await choose(id, index)) return
   selection.value = null
-  returnToReview.value = true
   step.value = 2
 }
 async function openSelection(kind: 'round' | 'topic') {
   if (!await saveQuestion()) return
   round.value = currentRound.value
-  returnToReview.value = false
   selection.value = kind
 }
 async function selectTopic(id: string) { if (await choose(id, 0)) selection.value = null }
@@ -307,9 +306,13 @@ async function insertTopics() {
 
 const mediaSide = ref<'prompt' | 'answer' | null>(null)
 const previewOpen = ref(false)
-const previewSide = ref<'prompt' | 'answer'>('prompt')
+const previewPromptReduced = ref(false)
+const previewAnswerReduced = ref(false)
+const previewFullRecording = ref(false)
 const mediaPosition = ref(0)
-const cutoff = ref<number>()
+type Side = 'prompt' | 'answer'
+const ranges = ref({ prompt: { from: '', to: '' }, answer: { from: '', to: '' } })
+const sideLabel = { prompt: 'Фрагмент вопроса', answer: 'Фрагмент ответа' }
 const conflict = ref(false)
 const compared = ref<DraftView>()
 const autosaveFailed = ref(false)
@@ -317,13 +320,6 @@ const exportOpen = ref(false)
 const exportName = ref('')
 const promptMime = computed(() => current.value?.question?.promptMime)
 const canReusePrompt = computed(() => !!current.value?.question?.promptPhoto && !!promptMime.value && !promptMime.value.startsWith('image/'))
-const previewMedia = computed(() => {
-  const q = current.value?.question
-  if (previewSide.value === 'answer' && sharedPrompt.value) return null
-  const id = previewSide.value === 'prompt' ? q?.promptPhoto : q?.answerPhoto
-  const mime = previewSide.value === 'prompt' ? q?.promptMime : q?.answerMime
-  return id ? { id, mime } : null
-})
 const otherVersion = computed(() => compared.value?.draft.topics.find(item => item.id === topicId.value)?.questions.find(question => question.id === current.value?.question?.id))
 async function compareVersions() {
   try { compared.value = await api<DraftView>(path.value) }
@@ -352,54 +348,82 @@ const selectedMedia = computed(() => {
   const mime = mediaSide.value === 'prompt' ? q?.promptMime : q?.answerMime
   return id ? { id, mime } : null
 })
-watch(() => selectedMedia.value?.id, () => {
-  duration.value = undefined
-  mediaPosition.value = 0
-})
-const cutoffPercent = computed(() => {
-  const limit = duration.value ?? Math.max(cutoff.value ?? 0, 1)
-  return Math.max(0, Math.min(100, 100 * (cutoff.value ?? limit) / limit))
-})
-const invalidCutoff = computed(() => canEditCutoff.value && cutoff.value !== undefined &&
-  (cutoff.value < 0.001 || cutoff.value > (duration.value ?? 24 * 60 * 60)))
-function setCutoff(event: Event) {
-  const value = (event.target as HTMLInputElement).valueAsNumber
-  cutoff.value = Number.isFinite(value) ? value : undefined
-}
 const mediaHasSettings = computed(() => !!selectedMedia.value || (mediaSide.value === 'answer' && canReusePrompt.value))
 const reusesPrompt = computed(() => !!selectedMedia.value && selectedMedia.value.id === current.value?.question?.promptPhoto)
 const sharedPrompt = computed(() => canReusePrompt.value && current.value?.question?.promptPhoto === current.value?.question?.answerPhoto)
-const canEditCutoff = computed(() => mediaSide.value === 'answer' && sharedPrompt.value)
-const previewCutoff = computed(() => previewSide.value === 'prompt' && sharedPrompt.value ? current.value?.question?.cutoffMs : undefined)
+const clipSides = computed<Side[]>(() => {
+  if (!mediaSide.value || !selectedMedia.value?.mime || selectedMedia.value.mime.startsWith('image/')) return []
+  return sharedPrompt.value ? ['prompt', 'answer'] : [mediaSide.value]
+})
+function storedClip(side: Side): MediaClip {
+  const q = current.value?.question
+  return side === 'prompt' ? q?.promptClip ?? { startMs: 0, endMs: q?.cutoffMs ?? null }
+    : q?.answerClip ?? { startMs: sharedPrompt.value ? q?.cutoffMs ?? 0 : 0, endMs: null }
+}
+const previewCutoff = computed(() => previewFullRecording.value ? null : storedClip('prompt').endMs)
 function mediaTime(ms: number) {
   const seconds = Math.floor(ms / 1000)
-  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0')
+  const fraction = String(ms % 1000).padStart(3, '0').replace(/0+$/, '')
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + (fraction ? '.' + fraction : '')
 }
+function parseTime(text: string) {
+  const match = /^(?:(\d+):([0-5]?\d)|(\d+))(?:[.,](\d{1,3}))?$/.exec(text.trim())
+  if (!match) return NaN
+  return (Number(match[1] ?? 0) * 60 + Number(match[2] ?? match[3])) * 1000 + Number((match[4] ?? '').padEnd(3, '0'))
+}
+function readClip(side: Side): MediaClip {
+  const { from, to } = ranges.value[side]
+  return { startMs: from.trim() ? parseTime(from) : 0, endMs: to.trim() ? parseTime(to) : null }
+}
+function validateClip(side: Side) {
+  if (!invalidClip(side)) return false
+  error.value = sideLabel[side] + '. Введите время в формате м:сс. Начало должно быть раньше конца, обе границы — в пределах записи.'
+  return true
+}
+function invalidClip(side: Side) {
+  const {startMs, endMs} = readClip(side)
+  const limit = Math.min(86400000, Math.round((duration.value ?? 86400) * 1000))
+  return !Number.isFinite(startMs) || startMs >= limit || (endMs !== null && (!Number.isFinite(endMs) || endMs <= startMs || endMs > limit))
+}
+function resetRanges() {
+  for (const side of ['prompt','answer'] as const) {
+    const clip = storedClip(side)
+    ranges.value[side] = { from: mediaTime(clip.startMs), to: clip.endMs === null ? '' : mediaTime(clip.endMs) }
+  }
+}
+watch(() => selectedMedia.value?.id, () => { duration.value = undefined; mediaPosition.value = 0; resetRanges() })
 const mediaTitle = computed(() => {
   if (!selectedMedia.value && !(mediaSide.value === 'answer' && canReusePrompt.value)) return mediaSide.value === 'prompt' ? 'Медиа вопроса' : 'Медиа ответа'
   const mime = selectedMedia.value?.mime ?? promptMime.value
   const kind = mime?.startsWith('video/') ? 'Видео' : mime?.startsWith('audio/') ? 'Аудио' : 'Фото'
   return kind + (mediaSide.value === 'prompt' ? ' вопроса' : ' ответа')
 })
-function openPreview() { previewSide.value = 'prompt'; previewOpen.value = true }
+function openPreview() {
+  previewPromptReduced.value = false
+  previewAnswerReduced.value = false
+  previewFullRecording.value = false
+  previewOpen.value = true
+}
 async function reusePrompt() {
   const q = current.value?.question
   if (q?.promptPhoto && !saving.value && !reusesPrompt.value) {
-    if (await patch('setPhoto', { questionId: q.id, answer: true, photoId: q.promptPhoto })) cutoff.value = undefined
+    await patch('setPhoto', { questionId: q.id, answer: true, photoId: q.promptPhoto })
   }
 }
 async function saveMedia() {
-  if (invalidCutoff.value) return
-  if (canEditCutoff.value && current.value?.question) {
-    const ms = cutoff.value && Number.isFinite(cutoff.value) ? Math.round(cutoff.value * 1000) : null
-    if (ms !== (current.value.question.cutoffMs ?? null) && !await patch('setCutoff', { questionId: current.value.question.id, cutoffMs: ms })) return
+  if (saving.value || clipSides.value.some(validateClip)) return
+  const changes: { promptClip?: MediaClip; answerClip?: MediaClip } = {}
+  for (const side of clipSides.value) {
+    const clip = readClip(side), saved = storedClip(side)
+    if (clip.startMs !== saved.startMs || clip.endMs !== saved.endMs) changes[side === 'prompt' ? 'promptClip' : 'answerClip'] = clip
   }
+  if (Object.keys(changes).length && !await patch('setMediaClips', {questionId: current.value?.question?.id, ...changes})) return
   mediaSide.value = null
 }
 function openMedia(side: 'prompt' | 'answer') {
   duration.value = undefined
   mediaPosition.value = 0
-  cutoff.value = sharedPrompt.value && current.value?.question?.cutoffMs ? current.value.question.cutoffMs / 1000 : undefined
+  resetRanges()
   mediaSide.value = side
 }
 function pickMedia(accept: string) {
@@ -523,6 +547,7 @@ function loadFields() {
   options.value = quiz ? [...quiz.options] : answer.value ? [answer.value] : []
   correct.value = quiz ? quiz.correct : answer.value ? 0 : null
   dirty.value = false
+  autosaveFailed.value = false
   duration.value = undefined
 }
 
@@ -577,7 +602,6 @@ async function go(target: number) {
   }
   if (target === 2) {
     selection.value = questionRoot.value
-    returnToReview.value = false
   }
   error.value = ''
   step.value = target
@@ -704,12 +728,11 @@ const roundCards = computed(() => (draft.value?.draft.rounds ?? []).map(id => {
   return { id, names, total, named: names.length }
 }))
 const roundQuestionProgress = computed(() => roundCards.value.map(card => {
-  const items = roundTopics(card.id).filter(t => t.name.trim())
+  const items = roundTopics(card.id).filter(t => !t.hidden && t.name.trim())
   const ratios = items.map(topicProgress)
   return { ...card, ready: ratios.filter(n => n === 1).length, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
 }))
 function topicProgress(item: Topic) {
-  if (item.hidden) return 0
   const cards = slotsFor(item)
   return cards.length ? cards.filter(s => complete(s.question, item)).length / cards.length : 0
 }
@@ -776,18 +799,20 @@ async function attachPhoto(event: Event, side: 'prompt' | 'answer') {
       if (!response.ok) throw new Error('Upload')
       return response.json()
     }, { timeoutMs: archiveTimeoutMs })
-    if (await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id }) && side === 'prompt') {
-      cutoff.value = undefined
-    }
+    await patch('setPhoto', { questionId, answer: side === 'answer', photoId: photo.id })
   } catch { error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.' }
   finally { saving.value = false }
 }
 
+const removingMedia = ref(false)
 async function removePhoto(side: 'prompt' | 'answer') {
   const questionId = current.value?.question?.id
-  if (questionId && await patch('setPhoto', { questionId, answer: side === 'answer', photoId: null }) && side === 'prompt') {
-    cutoff.value = undefined
-  }
+  if (!questionId || saving.value || removingMedia.value) return
+  removingMedia.value = true
+  try {
+    if (!await saveQuestion() || current.value?.question?.id !== questionId) return
+    await patch('setPhoto', { questionId, answer: side === 'answer', photoId: null })
+  } finally { removingMedia.value = false }
 }
 
 interface SaveHandle { createWritable(): Promise<WritableStream<Uint8Array<ArrayBuffer>>> }
@@ -881,6 +906,12 @@ async function close() {
 </script>
 
 <template>
+  <UiToast v-if="active && error" :persistent="autosaveFailed && dirty"
+    :message="autosaveFailed && dirty ? error + ' Введённое осталось в форме.' : error" @close="error = ''">
+    <template v-if="autosaveFailed && dirty" #default>
+      <button @click="autosaveFailed = false; saveQuestion()">Повторить сохранение</button>
+    </template>
+  </UiToast>
   <section v-if="!draft" class="builder workspace" :class="{ 'matrix-pool-screen': step === 3 && matrix && pooled }">
     <h1>Конструктор паков</h1>
     <div class="routes">
@@ -893,14 +924,13 @@ async function close() {
       <li v-for="item in visibleLibrary" :key="item.id"><strong>{{ item.title || 'Без названия' }}</strong><small v-if="item.rounds">Раундов · {{ item.rounds }}</small><div v-if="item.progress" class="draft-mini"><small>{{ item.progress.ready }} из {{ item.progress.required }}</small><progress aria-label="Готовые вопросы" :value="item.progress.ready" :max="item.progress.required"></progress></div><button :disabled="saving" @click="open(item.id)">Открыть ↗</button></li>
     </ul>
     <p v-if="libraryLoading" class="muted" role="status">Загружаем список…</p>
-    <p v-else-if="libraryError" class="error" role="alert">Не удалось открыть список паков. <button @click="loadLibrary()">Обновить</button></p>
+    <UiToast v-else-if="active && libraryError" require-action message="Не удалось открыть список паков."><button @click="loadLibrary()">Обновить</button></UiToast>
     <p v-else-if="!visibleLibrary.length" class="muted">Черновиков пока нет.</p>
     <template v-if="showLibrary && (libraryOffset || libraryMore)">
       <button class="library-link" :disabled="libraryLoading || !libraryOffset" @click="changeLibraryPage(-1)">Назад</button>
       <button class="library-link" :disabled="libraryLoading || !libraryMore" @click="changeLibraryPage(1)">Далее</button>
     </template>
     <button class="library-link" @click="showSavedPacks">{{ showLibrary ? '← Недавние черновики' : 'Все сохранённые паки →' }}</button>
-    <p v-if="error" role="alert" class="error">{{ error }}</p>
   </section>
   <section v-else class="builder workspace" :class="{ 'matrix-pool-screen': step === 3 && matrix && pooled }">
     <button type="button" class="library-link" :disabled="saving && step !== 1" @click="close">← К списку паков</button>
@@ -924,7 +954,6 @@ async function close() {
       <button v-if="step === 3 && matrix" class="matrix-filter" :aria-pressed="matrixOnlyIssues" @click="matrixOnlyIssues = !matrixOnlyIssues">Только с пропусками</button>
       <button class="icon-button archive-button" type="button" :disabled="saving && step !== 1" title="Сохранить архив…" aria-label="Сохранить архив…" @click="saveArchive"><UiIcon name="download"/></button>
     </div>
-    <p v-if="error" role="alert" class="error">{{ error }}</p>
     <form v-if="step === 0" class="edit" @submit.prevent="go(1)">
       <label>Название пака<input v-model="title" required maxlength="120" placeholder="Вечер викторин"></label>
       <div><label>Количество раундов</label><div class="round-options" aria-label="Количество раундов">
@@ -957,7 +986,7 @@ async function close() {
                 <button v-if="item && (topicEdits.get(slot)?.name ?? item.name).trim()" type="button" class="topic-eye" :title="item.hidden ? 'Показать тему' : 'Скрыть тему'" :aria-label="item.hidden ? 'Показать тему' : 'Скрыть тему'" @click="toggleTopic(item)"><UiIcon :name="item.hidden ? 'eyeOff' : 'eye'"/></button>
                 <input :id="'topic-field-' + slot" :value="topicEdits.get(slot)?.name ?? item?.name ?? ''" maxlength="120" @input="updateTopic($event, slot, item)">
                 <button v-if="(topicEdits.get(slot)?.name ?? item?.name ?? '').trim()" type="button" class="topic-gear" :aria-label="'Настройки темы ' + (slot + 1)" title="Настройки темы" @click="openRules(slot)"><UiIcon name="settings"/></button>
-                <button v-if="item && (item.name || topics.length > minimumTopics)" type="button" :class="{ 'remove-entry': !item.name }" :aria-label="item.name ? 'Очистить название' : 'Удалить тему'" :title="item.name ? 'Очистить название' : 'Удалить тему'" @click="topicAction(item, slot)">×</button>
+                <button v-if="item && (item.name || topics.length > minimumTopics)" type="button" class="entry-cross" :class="{ 'remove-entry': !item.name }" :aria-label="item.name ? 'Очистить название' : 'Удалить тему'" :title="item.name ? 'Очистить название' : 'Удалить тему'" @click="topicAction(item, slot)"><UiIcon name="close"/></button>
               </div>
             </div>
           </div>
@@ -970,7 +999,10 @@ async function close() {
     </div>
     <div v-else-if="step === 2" class="edit">
       <template v-if="selection">
-        <p v-if="!pooled" class="muted selection-caption">{{ selection === 'round' ? 'Откройте раунд для выбора темы.' : 'Раунд ' + (round + 1) }}</p>
+        <p v-if="selection === 'round'" class="muted selection-caption">Откройте раунд для выбора темы.</p>
+        <div v-else-if="!pooled" class="question-path">
+          <button type="button" @click="selection = 'round'">Раунд {{ round + 1 }}</button>
+        </div>
         <div v-if="selection === 'round'" class="selection-grid">
           <button v-for="(card, index) in roundQuestionProgress" :key="card.id" :class="{ current: index === currentRound }" @click="round = index; selection = 'topic'">
             <strong>Раунд {{ index + 1 }}</strong>
@@ -1010,43 +1042,51 @@ async function close() {
               </div>
             </div>
           </aside>
-          <section class="builder-panel question-editor">
-            <div class="question-label"><label for="editor-prompt">Вопрос</label><button v-if="canRemoveQuestion" class="remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion">×</button></div>
-            <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
-            <AttachmentTile label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
-              :mime="current.question?.promptMime" @open="openMedia('prompt')" />
-            <section v-if="topic?.quizCount" class="quiz-editor">
+          <section class="question-editor" :class="{ 'quiz-list-editor': topic?.quizCount }">
+            <div class="builder-panel">
+              <div class="question-label"><label for="editor-prompt">Вопрос</label><button v-if="canRemoveQuestion" class="entry-cross remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion"><UiIcon name="close"/></button></div>
+              <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
+              <AttachmentTile :busy="saving || removingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
+                :mime="current.question?.promptMime" @remove="removePhoto('prompt')" @open="openMedia('prompt')" />
+            </div>
+            <section v-if="topic?.quizCount" class="builder-panel quiz-editor">
               <div class="section-heading"><h3>Варианты ответа</h3><small>{{ options.length }} из {{ topic.quizCount }}</small></div>
               <small>Отметьте один правильный ответ.</small>
               <div v-for="(_, i) in options" :key="i" class="quiz-option" :class="{ picked: correct === i }">
                 <input type="radio" name="quiz-correct" :aria-label="'Правильный вариант ' + (i + 1)" :checked="correct === i" @change="correct = i; changeOptions()">
-                <span>{{ optionLabel(i) }}</span><input ref="optionInputs" type="text" :aria-label="'Вариант ' + (i + 1)" maxlength="4000" v-model="options[i]" @input="changeOptions">
-                <button type="button" :aria-label="'Удалить вариант ' + (i + 1)" @click="removeOption(i)">×</button>
+                <span>{{ optionLabel(i) }}</span><input ref="optionInputs" type="text" :aria-label="'Вариант ' + (i + 1)" maxlength="4000" placeholder="Введите ответ" v-model="options[i]" @input="changeOptions">
+                <button type="button" :aria-label="'Удалить вариант ' + (i + 1)" @click="removeOption(i)"><UiIcon name="close"/></button>
               </div>
               <small v-if="options.length > topic.quizCount">Удалите лишние варианты до заданного количества.</small>
               <small v-if="new Set(options.filter(s => s.trim()).map(s => s.trim().toLowerCase())).size !== options.filter(s => s.trim()).length">Варианты должны отличаться.</small>
-              <button type="button" :disabled="options.length >= topic.quizCount" @click="addOption">+ Добавить вариант</button>
+              <button type="button" :disabled="options.length >= topic.quizCount" class="quiz-add" @click="addOption"><UiIcon name="plus"/> Добавить вариант</button>
+              <div class="quiz-solution-media">
+                <h3>Медиа правильного ответа</h3>
+                <AttachmentTile :busy="saving || removingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                  :mime="current.question?.answerMime" :caption="sharedPrompt ? 'Та же запись' : 'Отдельный файл'"
+                  :detail="sharedPrompt ? 'С ' + mediaTime(storedClip('answer').startMs) + (storedClip('answer').endMs == null ? ' до конца' : ' по ' + mediaTime(storedClip('answer').endMs!)) : undefined"
+                  @remove="removePhoto('answer')" @open="openMedia('answer')" />
+              </div>
             </section>
-            <label v-else>Ответ<textarea v-model="answer" maxlength="4000" @input="scheduleSave"></textarea></label>
-            <strong v-if="topic?.quizCount && !current.question?.answerPhoto">Медиа правильного ответа</strong>
-            <AttachmentTile :label="topic?.quizCount ? 'Медиа правильного ответа' : 'Медиа ответа'" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
-              :mime="current.question?.answerMime" @open="openMedia('answer')" />
+            <div v-else class="builder-panel">
+              <div class="question-label"><label for="editor-answer">Ответ</label></div>
+              <textarea id="editor-answer" v-model="answer" maxlength="4000" @input="scheduleSave"></textarea>
+              <AttachmentTile :busy="saving || removingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                :mime="current.question?.answerMime" @remove="removePhoto('answer')" @open="openMedia('answer')" />
+            </div>
           </section>
         </div>
         <div class="editor-actions">
           <button v-if="slotIndex + 1 < slots.length" class="back-to-matrix" @click="openSelection('topic')">← К списку тем</button>
           <small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : '✓ Сохранено' }}</small>
-          <button v-if="returnToReview" class="icon-button" aria-label="Предпросмотр карточки" title="Предпросмотр карточки" @click="openPreview"><UiIcon name="eye"/></button>
-          <button v-if="dirty && error" :disabled="saving" @click="saveQuestion()">Повторить сохранение</button>
+          <button v-if="dirty && autosaveFailed" :disabled="saving" @click="autosaveFailed = false; saveQuestion()">Повторить сохранение</button>
           <button :disabled="saving || slotIndex === 0" @click="choose(topicId, slotIndex - 1)">← Предыдущая</button>
+          <button type="button" class="inline-icon" @click="openPreview"><UiIcon name="eye"/> Превью</button>
           <button class="primary" :disabled="saving" @click="slotIndex + 1 < slots.length ? choose(topicId, slotIndex + 1) : openSelection('topic')">{{ slotIndex + 1 < slots.length ? 'Следующая →' : 'К списку тем →' }}</button>
         </div>
       </template>
     </div>
     <div v-else class="edit matrix-review">
-      <div>
-        <button @click="go(2)">← К выбору {{ pooled ? 'темы' : 'раунда' }}</button>
-      </div>
       <template v-if="matrix">
         <div class="topic-layout matrix-layout">
           <nav v-if="!pooled" class="rounds builder-panel" aria-label="Раунды матрицы">
@@ -1094,7 +1134,8 @@ async function close() {
             <span class="summary-status" :class="issues.length ? 'needs-attention' : 'good'">
               <UiIcon :name="issues.length ? 'alert' : 'check'"/>{{ issues.length ? 'Осталось заполнить: ' + issues.length : 'Все вопросы заполнены' }}
             </span>
-            <span class="summary-status" aria-live="polite" :class="{ good: ['empty', 'available'].includes(attachmentStatus), 'needs-attention': attachmentStatus === 'missing' }">
+            <UiToast v-if="active && attachmentStatus === 'missing'" :message="attachmentLabel"/>
+            <span v-else class="summary-status" aria-live="polite" :class="{ good: ['empty', 'available'].includes(attachmentStatus) }">
               <UiIcon :name="attachmentStatus === 'missing' ? 'alert' : attachmentStatus === 'checking' ? 'clock' : 'paperclip'"/>{{ attachmentLabel }}
             </span>
             <button @click="matrix = true"><UiIcon name="grid"/> Открыть полную матрицу</button>
@@ -1124,26 +1165,26 @@ async function close() {
   </UiDialog>
   <UiDialog v-if="active && mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" @close="mediaSide = null">
     <div v-if="mediaSide === 'answer' && canReusePrompt" class="media-origin">
-      <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Та же запись, что в вопросе</strong><small>На разборе продолжится с точки остановки</small></button>
+      <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Та же запись, что в вопросе</strong><small>Один файл, отдельные интервалы для вопроса и ответа</small></button>
       <button :aria-pressed="!!selectedMedia && !reusesPrompt" :disabled="saving" @click="pickMedia(fileTypes)"><strong>Отдельный файл…</strong><small>Выбрать на устройстве</small></button>
     </div>
     <template v-if="selectedMedia">
       <MediaView :key="selectedMedia.id" :src="photoPath(selectedMedia.id)" :mime="selectedMedia.mime" label="Вложение" @duration="duration = $event" @position="mediaPosition = $event" />
       <div class="section-heading media-file"><small>{{ selectedMedia.mime || 'Изображение' }}</small><button @click="pickMedia(fileTypes)">Заменить…</button></div>
-      <p v-if="mediaSide === 'prompt' && sharedPrompt && current?.question?.cutoffMs" class="muted">Остановка на {{ mediaTime(current.question.cutoffMs) }}. Настройка находится в медиа ответа.</p>
-      <section v-if="canEditCutoff" class="builder-panel cutoff-panel">
-        <div class="section-heading"><h3>Остановка при чтении вопроса</h3><button type="button" @click="cutoff = undefined">Убрать границу</button></div>
-        <div class="cutoff-values">
-          <small>Начало 0:00</small>
-          <input :disabled="!duration" :value="cutoff ?? duration ?? 0" :style="{ '--cutoff-progress': cutoffPercent + '%' }" type="range" min="0.001" :max="duration ?? Math.max(cutoff ?? 0, 1)" step="0.001" aria-label="Граница фрагмента" @input="setCutoff">
-          <label>Стоп <input :value="cutoff" type="number" min="0.001" :max="duration" step="0.001" @input="setCutoff"> с</label>
+      <fieldset v-for="side in clipSides" :key="side" class="clip-range">
+        <legend>{{ sideLabel[side] }}</legend>
+        <div v-for="field in (['from', 'to'] as const)" :key="field">
+          <label :for="`clip-${side}-${field}`">{{ field === 'from' ? 'С' : 'По' }}</label>
+          <div class="clip-time-input">
+            <input :id="`clip-${side}-${field}`" v-model="ranges[side][field]" :aria-invalid="invalidClip(side)" @blur="validateClip(side)" type="text" :placeholder="field === 'from' ? '0:00' : 'До конца'" :aria-label="sideLabel[side] + (field === 'from' ? ' с' : ' по')">
+            <button type="button" :disabled="!duration" @click="ranges[side][field] = mediaTime(Math.round(mediaPosition * 1000))">Из плеера</button>
+          </div>
         </div>
-        <button type="button" :disabled="mediaPosition <= 0" @click="cutoff = Number(mediaPosition.toFixed(3))">Стоп в позиции плеера</button>
-      </section>
+      </fieldset>
     </template>
     <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
-    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia" class="remove-media" :disabled="saving" @click="removePhoto(mediaSide)">Удалить</button><button @click="mediaSide = null">Отмена</button><button class="primary" :disabled="saving || invalidCutoff" @click="saveMedia">Сохранить</button></template>
+    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia" class="remove-media inline-icon" :disabled="saving || removingMedia" @click="removePhoto(mediaSide)"><UiIcon name="trash"/> Удалить</button><button @click="mediaSide = null">Отмена</button><button class="primary" :disabled="saving" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
   <UiDialog v-if="active && rules" title="Настройки темы" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
     <h3 class="rules-topic-name"><small>Тема</small>{{ rules.name }}</h3>
@@ -1153,15 +1194,28 @@ async function close() {
       <label><input type="checkbox" v-model="rules.quiz"><b>Викторина</b><small>В каждом вопросе один правильный вариант</small></label>
     </div>
     <label v-if="rules.quiz" class="quiz-count">Вариантов на вопрос <input type="number" v-model.number="rules.count" min="2" max="100"></label>
-    <p v-if="error" role="alert">{{ error }}</p>
     <template #actions><button :disabled="saving" @click="rules = undefined">Отмена</button><button class="primary" :disabled="saving || rules.quiz && (!Number.isInteger(rules.count) || rules.count < 2 || rules.count > 100)" @click="saveRules">Сохранить</button></template>
   </UiDialog>
-  <UiDialog v-if="active && previewOpen" title="Предпросмотр карточки" class="builder-preview-dialog" @close="previewOpen = false">
-    <div class="segmented preview-tabs"><button :aria-pressed="previewSide === 'prompt'" @click="previewSide = 'prompt'">Вопрос</button><button :aria-pressed="previewSide === 'answer'" @click="previewSide = 'answer'">Ответ</button></div>
-    <h3>{{ previewSide === 'prompt' ? prompt : answer }}</h3>
-    <QuizOptions v-if="topic?.quizCount && previewSide === 'prompt'" :options="options"/>
-    <MediaView v-if="previewMedia" :key="previewSide" :src="photoPath(previewMedia.id)" :mime="previewMedia.mime" :cutoff-ms="previewCutoff" label="Медиа карточки" />
-    <small v-if="previewMedia && previewCutoff" class="preview-timing">Фрагмент вопроса · 0:00 — {{ mediaTime(previewCutoff) }}</small>
+  <UiDialog v-if="active && previewOpen && current" title="Превью · экран ведущего" wide class="builder-preview-dialog" @close="previewOpen = false">
+    <div class="host-question">
+      <section class="question-stage" :class="{ 'media-prompt': current.question?.promptPhoto }">
+        <div class="question-meta"><span>{{ topic?.name }}</span><span aria-hidden="true">/</span><span>{{ { easy: 'Лёгкий вопрос', medium: 'Средний вопрос', hard: 'Сложный вопрос' }[current.difficulty] }}</span></div>
+        <h3>{{ prompt || 'Текст вопроса ещё не введён' }}</h3>
+              <QuizOptions v-if="topic?.quizCount" :options="options"/>
+      </section>
+      <HostQuestionMedia v-if="current.question?.promptPhoto" v-model:reduced="previewPromptReduced"
+        :src="photoPath(current.question.promptPhoto)" :mime="current.question.promptMime" side="вопрос" :context="topic?.name ?? ''" connected
+        caption="Медиа вопроса" :start-ms="previewFullRecording ? 0 : storedClip('prompt').startMs" :cutoff-ms="previewCutoff" :timecode="previewCutoff ? mediaTime(previewCutoff) : undefined"
+        :full-label="previewCutoff ? 'Отключить таймкод' : undefined" @full="previewFullRecording = true"/>
+      <section class="host-answer" :class="{ 'with-media': current.question?.answerPhoto }">
+        <div class="answer-toolbar">
+          <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answer || 'Ответ ещё не введён' }}</strong></div>
+          <button type="button" class="inline-icon" @click="previewOpen = false"><UiIcon name="back"/> Вернуться к редактированию</button>
+        </div>
+        <HostQuestionMedia v-if="current.question?.answerPhoto" v-model:reduced="previewAnswerReduced"
+          :src="photoPath(current.question.answerPhoto)" :mime="current.question.answerMime" :start-ms="storedClip('answer').startMs" :cutoff-ms="storedClip('answer').endMs" side="ответ" :context="topic?.name ?? ''" connected caption="Медиа ответа"/>
+      </section>
+    </div>
   </UiDialog>
   <UiDialog v-if="active && conflict" title="Конфликт правок" @close="conflict = false">
     <p>В другой вкладке изменён пак. Ваш вариант сохранён в форме.</p>
@@ -1170,9 +1224,6 @@ async function close() {
       <section class="builder-panel"><h3>На сервере</h3><p>{{ otherVersion?.prompt }}</p><p>{{ otherVersion?.answer }}</p></section>
     </div>
     <template #actions><button @click="conflict = false">Отмена</button><button v-if="!compared" class="primary" @click="compareVersions">Сравнить версии</button><button v-else class="primary" @click="useServerVersion">Открыть версию сервера</button></template>
-  </UiDialog>
-  <UiDialog v-if="active && autosaveFailed" title="Ошибка автосохранения" @close="autosaveFailed = false">
-    <p>Связь потеряна. Введённое осталось в форме.</p><template #actions><button class="primary" @click="autosaveFailed = false; saveQuestion()">Повторить</button></template>
   </UiDialog>
   <UiDialog v-if="active && exportOpen" :title="savePicker ? 'Сохранить архив' : 'Скачать архив'" @close="exportOpen = false">
     <label>Имя файла<input v-model.trim="exportName"></label>

@@ -211,14 +211,24 @@ pub fn encode(
     let mut written = HashSet::new();
     let mut bytes = 0;
     let mut writer = ZipWriter::new(tempfile::tempfile_in(folder).map_err(|_| storage())?);
-    // A shared stop point must stay on the original timeline.
+    // Timed excerpts refer to the timeline of the original file.
     let timed_ids: HashSet<_> = pack
         .topics
         .iter()
         .chain(&pack.warmup.topics)
         .flat_map(|t| &t.questions)
-        .filter(|q| q.cutoff_ms.is_some())
-        .filter_map(|q| q.prompt_photo.as_deref())
+        .flat_map(|q| {
+            [
+                (q.clip(false) != Default::default())
+                    .then_some(q.prompt_photo.as_deref())
+                    .flatten(),
+                (q.clip(true) != Default::default())
+                    .then_some(q.answer_photo.as_deref())
+                    .flatten(),
+            ]
+            .into_iter()
+            .flatten()
+        })
         .collect();
     let optimization_until = std::time::Instant::now() + std::time::Duration::from_secs(25);
     for id in ids {
@@ -402,7 +412,16 @@ pub fn decode_with_progress(
         .chain(&pack.warmup.topics)
         .flat_map(|topic| &topic.questions)
         .any(|card| {
-            card.cutoff_ms.is_some_and(|ms| {
+            [
+                (card.prompt_clip, &card.prompt_mime),
+                (card.answer_clip, &card.answer_mime),
+            ]
+            .into_iter()
+            .any(|(clip, mime)| {
+                clip.is_some_and(|value| {
+                    !value.valid() || mime.as_deref().is_none_or(assets::is_picture)
+                })
+            }) || card.cutoff_ms.is_some_and(|ms| {
                 ms == 0
                     || ms > 24 * 60 * 60 * 1000
                     || card.prompt_mime.as_deref().is_none_or(assets::is_picture)
@@ -589,9 +608,25 @@ mod tests {
                 answer_photo: Some(asset.id.clone()),
                 prompt_mime: Some(asset.mime.clone()),
                 answer_mime: Some(asset.mime.clone()),
+                prompt_clip: None,
+                answer_clip: None,
                 cutoff_ms: Some(800),
             }],
         });
+        let questions = &mut draft.topics[0].questions;
+        let mut overlapping = questions[0].clone();
+        overlapping.id = Uuid::new_v4();
+        overlapping.slot = Some(1);
+        overlapping.cutoff_ms = None;
+        overlapping.prompt_clip = Some(crate::pack::MediaClip {
+            start_ms: 200,
+            end_ms: Some(1400),
+        });
+        overlapping.answer_clip = Some(crate::pack::MediaClip {
+            start_ms: 900,
+            end_ms: Some(3800),
+        });
+        questions.push(overlapping);
         let mut file = encode(draft, folder.path(), &check).unwrap();
         {
             let mut archive = ZipArchive::new(&mut file).unwrap();
@@ -605,6 +640,16 @@ mod tests {
             decode_with_progress(file, imported.path(), false, &check, |_, _| Ok(())).unwrap();
         let card = &result.topics[0].questions[0];
         assert_eq!(card.cutoff_ms, Some(800));
+        assert_eq!(card.clip(true).start_ms, 800);
+        let other = &result.topics[0].questions[1];
+        assert_eq!(
+            (other.clip(false).start_ms, other.clip(false).end_ms),
+            (200, Some(1400))
+        );
+        assert_eq!(
+            (other.clip(true).start_ms, other.clip(true).end_ms),
+            (900, Some(3800))
+        );
         assert_eq!(card.prompt_photo, card.answer_photo);
         assert_eq!(card.prompt_mime.as_deref(), Some("audio/wav"));
         assert_eq!(

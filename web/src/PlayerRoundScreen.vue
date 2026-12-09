@@ -9,7 +9,7 @@ import PlayerRoster from './PlayerRoster.vue'
 import PlayerSpecialEvent from './PlayerSpecialEvent.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; remaining: number | null; error: string }>()
+const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; remaining: number | null }>()
 const emit = defineEmits<{ command: [type: string, payload?: object] }>()
 const own = computed(() => props.snapshot.players.find(player => player.id === props.snapshot.playerId))
 const participants = computed(() => props.snapshot.players.filter(player => props.game.participants?.includes(player.id) ?? true))
@@ -26,7 +26,7 @@ const mediaMime = computed(() => props.game.question?.promptMime)
 const audio = computed(() => mediaMime.value?.startsWith('audio/'))
 const video = computed(() => mediaMime.value?.startsWith('video/'))
 const playback = computed(() => reading.value && (audio.value || video.value))
-const isClip = computed(() => (audio.value || video.value) && !!props.game.question?.cutoffMs)
+const isClip = computed(() => (audio.value || video.value) && !!(props.game.question?.cutoffMs || props.game.question?.promptStartMs))
 const duration = ref(0)
 const position = ref(0)
 const sent = ref(false)
@@ -34,8 +34,8 @@ watch(() => props.game.phaseId, () => { sent.value = false })
 watch(() => props.connected, connected => { if (!connected) sent.value = false })
 watch(() => props.game.question?.promptPhoto, () => { duration.value = 0; position.value = 0 })
 const mediaTotal = computed(() => Math.min(duration.value * 1000 || Infinity, props.game.question?.cutoffMs || Infinity))
-const timer = computed(() => playback.value ? Number.isFinite(mediaTotal.value) ? Math.max(0, mediaTotal.value - position.value * 1000) : null : judge.value ? null : props.remaining)
-const total = computed(() => playback.value ? mediaTotal.value : 1000 * (reading.value ? props.game.settings.read : receiving.value ? props.game.settings.buzz : props.game.settings.answer))
+const timer = computed(() => playback.value ? Number.isFinite(mediaTotal.value) ? Math.max(0, mediaTotal.value - Math.max(position.value * 1000, props.game.question?.promptStartMs ?? 0)) : null : judge.value ? null : props.remaining)
+const total = computed(() => playback.value ? mediaTotal.value - (props.game.question?.promptStartMs ?? 0) : 1000 * (reading.value ? props.game.settings.read : receiving.value ? props.game.settings.buzz : props.game.settings.answer))
 const progress = computed(() => timer.value !== null && total.value > 0 ? Math.min(100, Math.max(0, timer.value / total.value * 100)) : 0)
 const active = computed(() => props.connected && !props.game.paused && receiving.value && props.game.canBuzz && (props.remaining ?? 0) > 0 && !sent.value)
 const timerTitle = computed(() => playback.value ? 'Воспроизведение' : reading.value ? 'Чтение вопроса'
@@ -101,10 +101,10 @@ function buzz() {
             <figure v-if="game.publicAnswer ? game.question.answerPhoto : game.question.promptPhoto" class="player-question-media"
               :class="{ 'player-question-photo': !game.publicAnswer && !audio && !video }">
               <MediaView v-if="game.publicAnswer && game.question.answerPhoto" :key="'answer:' + game.question.answerPhoto"
-                :src="mediaPath(snapshot, game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" player-playback />
+                :src="mediaPath(snapshot, game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" player-playback />
               <MediaView v-else-if="game.question.promptPhoto" :key="'prompt:' + game.question.promptPhoto"
                 :src="mediaPath(snapshot, game.question.promptPhoto)" :mime="mediaMime" label="Медиа вопроса"
-                :paused="!reading && !!(video || audio)" :position="position" :cutoff-ms="game.question.cutoffMs" player-playback
+                :paused="!reading && !!(video || audio)" :position="position" :start-ms="game.question.promptStartMs" :cutoff-ms="game.question.cutoffMs" player-playback
                 @duration="duration = $event" @position="position = $event" />
               <figcaption v-if="!game.publicAnswer && (audio || video)"><strong>{{ audio ? 'Аудио' : 'Видео' }}{{ isClip ? 'фрагмент' : ' вопроса' }}</strong><span>У ведущего</span></figcaption>
             </figure>
@@ -123,6 +123,5 @@ function buzz() {
         <div class="player-signal-summary"><small>{{ timerTitle }}</small><strong v-if="timer !== null && timer > 0" role="timer">{{ clockLabel(timer) }}</strong><p role="status">{{ hint }}</p></div>
       </section>
     </template>
-    <p v-if="error && !game.paused" class="error player-round-error" role="alert">{{ error }}</p>
   </section>
 </template>

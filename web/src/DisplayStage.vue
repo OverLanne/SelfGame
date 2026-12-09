@@ -66,7 +66,7 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
       <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем решения ведущего</span></div>
       <div v-else-if="showSignals" class="phase-foot"><strong>Первый сигнал</strong><span>{{ name(game.signalOrder?.[0]?.[0]) }}</span></div>
     </template>
-    <MediaView v-if="media" :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="game.publicAnswer ? 'Медиа ответа' : 'Медиа вопроса'"/>
+    <MediaView v-if="media" :key="String(game.publicAnswer) + media" :start-ms="game.publicAnswer ? q?.answerClip?.startMs : q?.promptStartMs" :cutoff-ms="game.publicAnswer ? q?.answerClip?.endMs : q?.cutoffMs" :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="game.publicAnswer ? 'Медиа ответа' : 'Медиа вопроса'"/>
     <p v-else-if="game.phase === 'reading' && mime && !mime.startsWith('image/')">Запись воспроизводится у ведущего.</p>
     <div v-if="game.verdict" class="verdict" :class="{good:game.verdict.correct}"><strong>{{ name(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><b>{{ game.verdict.delta > 0 ? '+' : '' }}{{ game.verdict.delta }}</b></div>
   </article>

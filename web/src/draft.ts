@@ -1,6 +1,9 @@
 export type Mode = 'perRound' | 'sharedPool'
 export type Difficulty = 'easy' | 'medium' | 'hard'
+export interface MediaClip { startMs: number; endMs: number | null }
 export interface Question {
+  promptClip?: MediaClip
+  answerClip?: MediaClip
   id: string
   slot: number | null
   difficulty: Difficulty

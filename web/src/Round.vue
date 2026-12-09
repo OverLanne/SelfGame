@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiToast from './UiToast.vue'
 import QuizOptions from './QuizOptions.vue'
 import RiskFreeTicket from "./RiskFreeTicket.vue"
 import QuestionPreparation from "./QuestionPreparation.vue"
@@ -18,7 +19,7 @@ import PlayerRoster from './PlayerRoster.vue'
 import PlayerRoundScreen from './PlayerRoundScreen.vue'
 import { quantity, scoreLabel } from './gameLabels'
 
-const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number; error: string }>()
+const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number }>()
 const emit = defineEmits<{ command: [type: string, payload?: object]; lobby: [] }>()
 const host = computed(() => props.snapshot.role === 'host')
 const canAdvanceAnnouncement = computed(() => host.value && props.connected && !props.game.paused
@@ -115,7 +116,7 @@ const sharedRecording = computed(() => {
   const q = props.game.question
   return !!q?.promptPhoto && q.answerPhoto === q.promptPhoto && playableQuestion.value
 })
-const configuredCutoff = computed(() => sharedRecording.value ? props.game.question?.cutoffMs : null)
+const configuredCutoff = computed(() => props.game.question?.cutoffMs)
 const showingPrompt = computed(() => reading.value || !!props.game.riskFree && judging.value)
 const promptCutoff = computed(() => showingPrompt.value && !fullPromptPlayback.value ? configuredCutoff.value : null)
 const hostPromptMedia = computed(() => {
@@ -295,7 +296,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
 
 <template>
   <PlayerRoundScreen v-if="playerView && (game.paused || game.event || game.question)" :game="game"
-    :snapshot="snapshot" :connected="connected" :remaining="remaining" :error="error" @command="(type, payload) => emit('command', type, payload)"/>
+    :snapshot="snapshot" :connected="connected" :remaining="remaining" @command="(type, payload) => emit('command', type, payload)"/>
   <section v-else-if="game.paused && playerView" class="panel pause-stage">
     <span class="pause-symbol"><UiIcon name="pause"/></span><h1>Игра на паузе</h1><p>Ведущий приостановил игру.</p>
   </section>
@@ -321,7 +322,6 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
     </section>
     </Transition></div>
     <div v-if="host" class="hostRoundActions">
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
       <slot name="display-link"/>
       <button :disabled="!connected" @click="emit('command','game.pause')">Ⅱ Пауза</button>
       <button :disabled="!connected" @click="$event.detail <= 1 && emit('command', 'phase.advance')">{{ game.phase === 'roundComplete' ? 'Промежуточный итог →' : game.phase === 'round' ? (game.round === 0 ? 'К теме →' : 'К темам →') : 'Открыть поле →' }}</button>
@@ -477,7 +477,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
               <MediaView v-if="!host && game.question.promptPhoto && !game.publicAnswer && !playableQuestion"
                 :src="mediaPath(snapshot,game.question.promptPhoto)" :mime="game.question.promptMime" label="Медиа вопроса" />
               <p v-else-if="playableQuestion && reading && !host">Запись воспроизводится у ведущего.</p>
-              <MediaView v-if="!host && game.publicAnswer && game.question.answerPhoto" :src="mediaPath(snapshot,game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" />
+              <MediaView v-if="!host && game.publicAnswer && game.question.answerPhoto" :src="mediaPath(snapshot,game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" />
             </section>
             <HostQuestionMedia v-if="host && hostPromptMedia" v-model:reduced="promptReduced"
               :key="playableQuestion ? game.phaseId + ':' + continueRecording : hostPromptMedia" :idle="reviewing && sharedRecording && !continueRecording"
@@ -486,8 +486,9 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
               :timecode="promptCutoff ? timecode(promptCutoff) : undefined"
               :full-label="reviewing && sharedRecording && !continueRecording ? continueLabel : showingPrompt && promptCutoff ? 'Отключить таймкод' : undefined"
               :connected="connected" :reading="reading" :paused="game.paused"
-              :position="reviewing ? (configuredCutoff ?? 0) / 1000 : mediaPosition"
-              :autoplay="reviewing ? continueRecording : game.settings.autoplay && playableQuestion" :cutoff-ms="promptCutoff"
+              :position="reviewing ? 0 : mediaPosition"
+              :start-ms="reviewing ? game.question.answerClip?.startMs : fullPromptPlayback ? 0 : game.question.promptStartMs"
+              :autoplay="reviewing ? continueRecording : game.settings.autoplay && playableQuestion" :cutoff-ms="reviewing ? game.question.answerClip?.endMs : promptCutoff"
               @position="mediaPosition = $event" @full="reviewing ? continueRecording = true : fullPromptPlayback = true" @skip="confirmAction = 'skip'"
               @advance="emit('command','phase.advance')"
               @ended="reading && (finishedPrompt = game.phaseId)" />
@@ -516,7 +517,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 <button v-if="turnCandidates.length" :disabled="!connected || !canConfirmCat" @click="emit('command','cat.assign',{ player:catRecipient })">Сменить получателя</button>
               </div>
               <HostQuestionMedia v-if="answerVisible && hostAnswerMedia" v-model:reduced="answerReduced"
-                :src="mediaPath(snapshot, hostAnswerMedia.id)" :mime="hostAnswerMedia.mime"
+                :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" :src="mediaPath(snapshot, hostAnswerMedia.id)" :mime="hostAnswerMedia.mime"
                 side="ответ" :context="questionInfo" :connected="connected" :paused="game.paused" caption="Медиа ответа" />
             </section>
           </div>
@@ -572,7 +573,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
           <div><small v-if="item.round != null">{{ item.round === 0 ? 'Разминка' : 'Раунд ' + item.round }}</small><strong>{{ item.reason }}</strong><small>{{ item.from ? playerName(item.from) + ' → ' : '' }}{{ playerName(item.player) }}</small></div><b v-if="item.delta" :class="item.delta > 0 ? 'gain-amount' : 'loss-amount'">{{ journalDelta(item.delta) }}</b>
         </li></ol>
       </div>
-      <p v-else-if="journalFailed" role="alert">Не удалось открыть журнал. <button @click="journalRetry++">Повторить</button></p><p v-else>{{ journal ? 'Действий пока нет.' : 'Открываем журнал…' }}</p>
+      <UiToast v-else-if="journalFailed" require-action message="Не удалось открыть журнал."><button @click="journalRetry++">Повторить</button></UiToast><p v-else>{{ journal ? 'Действий пока нет.' : 'Открываем журнал…' }}</p>
       <template #actions>
         <template v-if="journalLastPage">
           <button :disabled="journalPage === 0" @click="journalSelectedPage = journalPage - 1">Раньше</button>
@@ -598,8 +599,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
       <p>{{ confirmationDetails[confirmAction].body }}</p>
       <template #actions><button @click="confirmAction = null">Отмена</button><button :class="confirmAction === 'publish' ? 'primary' : 'danger'" :disabled="!connected" @click="confirmCommand">{{ confirmationDetails[confirmAction].button }}</button></template>
     </UiDialog>
-    <div v-if="error || (host && (game.phase !== 'finished' || $slots['display-link']))" class="lobby-foot round-toolbar">
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
+    <div v-if="host && (game.phase !== 'finished' || $slots['display-link'])" class="lobby-foot round-toolbar">
       <slot v-if="host" name="display-link"/>
       <button v-if="host && game.phase === 'finished' && game.settings.riskFree" @click="showJournal = true">Журнал</button>
       <template v-if="host && game.phase !== 'finished'">
@@ -607,7 +607,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         <button :disabled="!connected || game.phase !== 'field' || !turnCandidates.length" @click="turnRecipient = ''; transferOpen = true">Передать ход</button>
         <button @click="showJournal = !showJournal">Журнал</button>
         <button :disabled="!connected" class="danger" @click="confirmAction = 'finish'">Завершить игру</button>
-        <small v-if="offlineReadingRecipient" role="status">{{ offlineReadingRecipient.name }} вне сети. Можно дождаться игрока или пропустить вопрос.</small>
+        <UiToast v-if="offlineReadingRecipient" :message="offlineReadingRecipient.name + ' вне сети. Можно дождаться игрока или пропустить вопрос.'"/>
         <button class="pause-action" :disabled="!connected || !!offlineReadingRecipient" @click="emit('command','game.pause')"><UiIcon :name="game.paused ? 'play' : 'pause'"/> {{ game.paused ? 'Продолжить' : 'Пауза' }}</button>
       </template>
     </div>

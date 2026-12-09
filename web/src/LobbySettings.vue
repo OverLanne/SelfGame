@@ -4,7 +4,7 @@ import LobbyWarmup from './LobbyWarmup.vue'
 import type { GameView, Player, WarmupSettings } from './api'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ game: GameView; players: Player[]; packStatus?: string; saveError?: string }>()
+const props = defineProps<{ game: GameView; players: Player[]; packStatus?: string }>()
 const emit = defineEmits<{ save: [settings: GameView['settings']]; close: [] }>()
 const form = ref({ ...props.game.settings })
 const section = ref<'timers' | 'rules' | 'events' | 'pack' | 'warmup'>()
@@ -104,7 +104,6 @@ function setLimit(unlimited: boolean) {
       </template>
       <slot v-else/>
     </div>
-    <p v-if="saveError" role="alert" class="error">{{ saveError }}</p>
     <div class="host-actions"><button type="button" @click="close">Отмена</button><button class="primary" :disabled="!warmupValid">{{ detailed ? 'Применить' : 'Сохранить' }}</button></div>
   </form>
 </template>

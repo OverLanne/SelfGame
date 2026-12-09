@@ -1,3 +1,4 @@
+import type { MediaClip } from './draft'
 import { diagnostic, pageId } from './diagnostics'
 
 export const DEFAULT_PLAYER_LIMIT = 10
@@ -140,7 +141,7 @@ export interface GameView {
   warmup?: boolean
   roundQuestions?: number
   rows: { name: string; cells: { used: boolean; points: number; difficulty?: string }[] }[] | null
-  question: { options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
+  question: { promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>
@@ -152,6 +153,8 @@ export interface GameView {
 }
 
 export interface FinalView {
+  promptStartMs?: number | null
+  answerClip?: MediaClip | null
   options?: string[] | null
   cutoffMs?: number | null
   stage: 'themes' | 'bets' | 'answers' | 'reveal'

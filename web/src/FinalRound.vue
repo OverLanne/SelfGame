@@ -15,6 +15,7 @@ const bet = ref<number>(0)
 const answer = ref('')
 const showList = ref(false)
 const mediaReduced = ref(false)
+const solutionVisible = ref(true)
 function resizable(mime?: string | null) {
   return host.value && (!mime || mime.startsWith('image/') || mime.startsWith('video/'))
 }
@@ -51,7 +52,7 @@ const verdict = computed(() => {
   return { correct, label: (correct ? '+' : '−') + Math.abs(revealed.delta) }
 })
 const name = (id: string) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
-watch(() => props.final.stage, () => { showList.value = false })
+watch(() => props.final.stage, () => { showList.value = false; solutionVisible.value = true })
 watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
 </script>
 
@@ -75,11 +76,11 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
       <section class="final-stage-card">
         <small>{{ final.stage === 'bets' ? 'Тема финала' : 'Сложный вопрос' }}</small>
         <h3>{{ final.stage === 'bets' ? final.themes[0] : final.prompt }}</h3>
-        <QuizOptions :options="final.options"/>
+              <QuizOptions :options="final.options"/>
         <p>{{ final.stage === 'bets' ? 'Ставка не превышает счёт игрока. При нулевом или отрицательном счёте ставка равна 0.' : 'Ответы принимаются индивидуально.' }}</p>
         <div v-if="final.promptPhoto"
           :class="{ 'host-media': host, reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" :cutoff-ms="playerView ? final.cutoffMs : null" :player-playback="playerView" />
+          <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" :start-ms="final.promptStartMs" :cutoff-ms="final.cutoffMs" :player-playback="playerView" />
           <small v-if="playerView && final.promptMime && !final.promptMime.startsWith('image/')">У ведущего</small>
           <div v-if="resizable(final.promptMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
@@ -133,25 +134,37 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
         <template v-if="final.revealed">
           <small>Ответ {{ final.revealed.ordinal ?? Math.max(1, final.participants.indexOf(final.revealed.player) + 1) }} из {{ final.participants.length }} · {{ name(final.revealed.player) }}</small>
           <h3 v-if="host">{{ final.prompt }}</h3>
-          <p v-if="host">Ответ игрока · <b>{{ final.revealed.answer ?? 'Пропуск' }}</b></p>
-          <h3 v-else>{{ final.revealed.answer ?? 'Пропуск' }}</h3>
-          <p v-if="final.solution">Ответ из пака <b>{{ final.solution }}</b></p>
+          <template v-else>
+            <h3>{{ final.revealed.answer ?? 'Пропуск' }}</h3>
+            <p v-if="final.solution">Ответ из пака <b>{{ final.solution }}</b></p>
+          </template>
         </template>
         <template v-else>
           <small>Последний вопрос</small><h3>{{ final.prompt }}</h3>
           <p>Ответы открываются по одному.</p>
         </template>
-        <div v-if="final.answerPhoto"
-          :class="{ 'host-media': host, reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" :player-playback="playerView" />
+        <MediaView v-if="final.answerPhoto && !(host && final.revealed)" :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" :start-ms="final.answerClip?.startMs" :cutoff-ms="final.answerClip?.endMs" :player-playback="playerView" />
+      </section>
+      <section v-if="host && final.revealed && (final.solution || final.answerPhoto)" class="host-answer">
+        <div class="answer-toolbar">
+          <button class="icon-button answer-eye" :aria-pressed="solutionVisible"
+            :title="solutionVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="solutionVisible ? 'Скрыть ответ' : 'Показать ответ'"
+            @click="solutionVisible = !solutionVisible"><UiIcon :name="solutionVisible ? 'eye' : 'eyeOff'"/></button>
+          <div class="answer-private"><small>Ответ из пака</small><strong>{{ solutionVisible ? final.solution || 'Медиаответ' : 'Скрыт' }}</strong></div>
+        </div>
+        <div v-if="solutionVisible && final.answerPhoto" class="host-media" :class="{ reduced: mediaReduced }">
+          <MediaView :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" :start-ms="final.answerClip?.startMs" :cutoff-ms="final.answerClip?.endMs" />
           <div v-if="resizable(final.answerMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
       </section>
       <div v-if="host || final.revealed" class="final-result-actions">
         <div v-if="final.revealed" class="final-result-player" :class="{ 'decision-rail': host }">
           <div v-if="host" class="decision-player">
-            <small>Ответ игрока</small><strong>{{ name(final.revealed.player) }}</strong>
+            <small>Отвечает</small><strong>{{ name(final.revealed.player) }}</strong>
             <span>Ставка · {{ final.revealed.bet }}</span>
+            <div class="final-player-answer">
+              <small>Ответ игрока</small><strong>{{ final.revealed.answer ?? 'Пропуск' }}</strong>
+            </div>
           </div>
           <template v-else>
             <strong>{{ name(final.revealed.player) }}</strong><span>Ставка <b>{{ final.revealed.bet }}</b></span>
@@ -176,6 +189,18 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
 </template>
 
 <style scoped>
+.final-player-answer {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid #929fe8;
+  border-radius: 0 6px 6px 0;
+  background: #252837;
+}
+.final-player-answer small { color: var(--secondary); }
+.final-player-answer strong { font-size: 19px; line-height: 1.25; overflow-wrap: anywhere; white-space: pre-wrap; }
+
 .host-review {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(160px, 24%);
@@ -186,19 +211,20 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
 .host-review .final-result-actions { display: contents; }
 .host-review .final-result-player {
   grid-column: 2;
-  grid-row: 2;
+  grid-row: 2 / span 2;
+  min-height: 250px;
   display: grid;
   align-content: stretch;
   align-items: start;
   grid-template-rows: 1fr auto;
 }
 .host-review .final-result-player:has(.final-verdict) {
-  grid-row: 2 / span 2;
-  margin-bottom: 14px;
   grid-template-rows: 1fr auto auto;
 }
 .host-review .final-verdict { margin: 0; justify-content: start; }
 .host-review .final-verdict b { margin-left: auto; }
 .final-player-balance { font-variant-numeric: tabular-nums; }
-.host-review .final-review-buttons { grid-column: 1; grid-row: 3; padding-top: 6px; }
+.host-review > .host-answer { grid-column: 1; grid-row: 3; min-width: 0; }
+.host-review .answer-toolbar { margin-top: 0; }
+.host-review .final-review-buttons { grid-column: 1; padding-top: 6px; }
 </style>

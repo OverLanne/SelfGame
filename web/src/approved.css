@@ -92,7 +92,9 @@ button:not(:disabled):hover{border-color:#60628b}
 .selection-grid small{font-size:12px;line-height:1.35}
 .review-columns{display:grid;grid-template-columns:1.05fr 1fr;gap:14px;align-items:stretch}
 .review-columns h2,.matrix-layout h2{font-size:18px;margin:0 0 10px}
-.issue-list{max-height:220px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding-right:7px;scrollbar-color:#5e6070 #18181d;scrollbar-width:thin}
+.issue-list{max-height:220px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;margin-inline-end:-8px;padding-inline-end:15px;scrollbar-color:#5e6070 #18181d;scrollbar-width:thin}
+.issue-list li>div{min-width:0;overflow-wrap:anywhere}
+.issue-list li>button{flex:none}
 .issue-list small,.pack-summary span{display:block}
 .pack-summary p{font-size:15px;color:#b6b6c0;line-height:1.45;margin:0 0 13px;word-spacing:3px}
 .pack-summary span{font-size:14px;margin-bottom:11px}
@@ -226,10 +228,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .media-origin button{min-height:63px}
 .media-types strong,.media-origin strong{font-size:15px;line-height:1.2}.media-types small,.media-origin small{font-size:12px}
 .media-origin{margin-bottom:11px}.media-origin button[aria-pressed=true]{background:#242944;border-color:#565f9e;color:#f0f2ff}
-.preview-tabs{display:grid;grid-template-columns:repeat(2,1fr);width:fit-content;margin-bottom:12px}
-.builder-preview-dialog h3{font-size:17px;line-height:1.25;margin:13px 0}
-.builder-preview-dialog .media-view video,.builder-media-dialog .media-view video{height:min(190px,30svh);object-fit:contain;background:#101013;border:1px solid #303036}
-.preview-timing{display:block;margin:14px 0 20px;color:inherit;font-size:14px}
+.builder-media-dialog .media-view video{height:min(190px,30svh);object-fit:contain;background:#101013;border:1px solid #303036}
 .media-file{margin:9px 0}.cutoff-panel{padding:12px 13px;background:#1b1b21;border-radius:9px}.cutoff-panel h3{margin:0;font-size:14px}.cutoff-panel button{padding:5px 8px;font-size:12px}
 .cutoff-values{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:9px;margin:9px 0}
 .cutoff-values input[type=range]{appearance:none;cursor:pointer;width:100%;height:16px;padding:0;background:transparent;border:0}
@@ -281,9 +280,9 @@ button:not(:disabled):hover{border-color:#60628b}
 .paste-dialog .dialog-content>label{display:grid;gap:5px}
 .separator-options label{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:7px}
 .separator-options code{display:grid;place-items:center;align-self:center;min-width:26px;height:24px;padding:0 5px;border:1px solid #6272ee;border-radius:6px;background:#2b3358;color:#e7eaff;font:13px ui-monospace,SFMono-Regular,monospace}
-.builder-preview-dialog .preview-tabs{margin-inline:auto}
 .matrix-table-scroll{min-width:0;overflow:auto}
 .matrix-pool-screen.builder.workspace{height:calc(100dvh - 60px);min-height:430px;padding-bottom:58px;margin-bottom:0;display:flex;flex-direction:column}
+.matrix-pool-screen > .library-link{align-self:flex-start;flex:none}
 .matrix-pool-screen .builder-head,.matrix-pool-screen .wizard-steps{flex:none}
 .matrix-pool-screen .matrix-review,.matrix-pool-screen .matrix-layout,.matrix-pool-screen .matrix-scroll{min-height:0;display:flex;flex-direction:column}
 .matrix-pool-screen .matrix-review{flex:1 1 auto}
@@ -331,7 +330,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .preflight-result progress{display:block;width:100%;height:4px;margin:1px 0 8px}
 .preflight-result p{font-size:13px}
 .preflight-result ul{padding:0;list-style:none}
-.preflight-result li{display:grid;padding:5px 0;border-bottom:1px solid var(--line);color:#f1bf94;font-size:13px}
+.preflight-result li{display:grid;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
 .preflight-result li:last-child{border:0}
 .preflight-result li small{overflow-wrap:anywhere}
 .start-players{display:block;width:clamp(110px,14vw,158px);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -698,9 +697,12 @@ main.playing-surface:has(.display-round){padding:30px 4vw 36px}
 @media(prefers-reduced-motion:reduce){.score-notice{transform:translateX(-50%);animation-name:score-still}@keyframes score-still{from,to{opacity:1}}}
 .lobby-players .remove-offline{margin-left:auto;color:#f28c98;min-width:34px;min-height:34px;display:grid;place-items:center}
 
-.topic-controls { position:relative }
+.topic-controls { position:relative;display:grid;align-items:center }
+.entry-cross { display:inline-grid;place-items:center;width:28px;height:28px;padding:0 }
+.entry-cross .ui-icon { display:block;width:18px;height:18px }
 .topic-controls input { padding-left:40px }
 .topic-controls .topic-eye { position:absolute; left:5px;right:auto; display:grid; place-items:center; width:29px; padding:3px }
+.topic-input.topic-controls input:not([type="checkbox"]) { padding-right:70px }
 .topic-controls .topic-eye svg { width:16px;height:16px }
 .topic-hidden,.selection-grid .inactive-topic { opacity:.6 }
 .selection-grid .inactive-topic { cursor:default }
@@ -708,6 +710,8 @@ main.playing-surface:has(.display-round){padding:30px 4vw 36px}
 .topic-progress i { display:block;height:100%;background:#848eff }
 .topic-progress.empty { border-color:#cc777c;background:transparent }
 .topic-progress.full i { background:#7bd19c }
+.inactive-topic .topic-progress { border-color:#606067;background:#303034 }
+.inactive-topic .topic-progress i { background:#89898f }
 .question-label,.warmup-setting-row,.warmup-setting-step { display:flex;justify-content:space-between;align-items:center;gap:8px }
 .remove-entry { background:#88334355!important;color:#ffafb3!important;border-color:#884450!important;border-radius:6px!important }
 .warmup-setting-step button { padding:4px 9px }
@@ -753,7 +757,6 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 .topic-editor-layout .rounds button {display:grid;grid-template-columns:1fr auto;gap:5px 10px}
 .topic-editor-layout .rounds .topic-progress {grid-column:1/-1;margin:0}
 
-.topic-input.topic-controls input:not([type="checkbox"]) { padding-right:70px }
 .topic-controls .topic-gear { position:absolute; right:33px; width:29px; height:29px; display:grid; place-items:center; padding:3px }
 .topic-rules-dialog .dialog-content { display:grid; gap:16px; padding-block:18px }
 .rules-topic-name {
@@ -782,3 +785,24 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 .quiz-option input[type=radio] { width:17px; height:17px; margin:0; accent-color:#82c9a6 }
 .quiz-option input[type=text] { width:100%; min-width:0 }
 @media(max-width:480px){ .topic-rule-cards { grid-template-columns:1fr } }
+
+.question-editor { display:grid; gap:12px; align-content:start; min-width:0 }
+.question-editor > .builder-panel { padding:clamp(12px,2vw,18px); min-width:0 }
+.quiz-list-editor .quiz-editor { gap:9px }
+.quiz-list-editor .quiz-editor h3 { font-size:15px }
+.question-editor > .builder-panel .attachment-line { margin:10px 0 0 }
+.quiz-list-editor .quiz-option { padding:5px 9px }
+.quiz-list-editor .quiz-option.picked { background:#1b2824; border-color:#416b57 }
+.quiz-list-editor .quiz-option span { font-size:12px; font-weight:700; color:#bac0d4 }
+.quiz-list-editor .quiz-option input[type=text] { padding:6px 2px; border-color:transparent; background:transparent }
+.quiz-list-editor .quiz-option button { display:grid; place-items:center; padding:6px; border-color:transparent; background:transparent; color:var(--secondary) }
+.quiz-list-editor .quiz-add { display:inline-flex; align-items:center; gap:6px; border-style:dashed; background:transparent; color:#c9cfff }
+.quiz-solution-media { margin-top:5px; padding-top:14px; border-top:1px solid var(--line) }
+.clip-range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:14px 0 0; padding:10px 14px 14px; border:1px solid var(--line); border-radius:9px }
+.clip-range legend { padding:0 5px; font-weight:650 }
+.clip-range label { display:block; margin:0 0 3px }
+.clip-time-input { position:relative }
+.clip-time-input input { box-sizing:border-box; width:100%; min-width:0; min-height:40px; padding-right:84px; font-variant-numeric:tabular-nums }
+.clip-time-input button { position:absolute; right:5px; top:50%; transform:translateY(-50%); padding:4px 8px; font-size:12px; white-space:nowrap }
+@media(max-width:480px){ .clip-range { grid-template-columns:1fr } }
+.clip-range small { grid-column:1/-1; color:#f0b1a7 }

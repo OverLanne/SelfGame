@@ -374,6 +374,11 @@ enum Edit {
         answer: bool,
         photo_id: Option<String>,
     },
+    SetMediaClips {
+        question_id: Uuid,
+        prompt_clip: Option<crate::pack::MediaClip>,
+        answer_clip: Option<crate::pack::MediaClip>,
+    },
     SetCutoff {
         question_id: Uuid,
         cutoff_ms: Option<u64>,
@@ -420,6 +425,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 q.prompt_mime = original.and_then(|q| q.prompt_mime.clone());
                 q.answer_photo = original.and_then(|q| q.answer_photo.clone());
                 q.answer_mime = original.and_then(|q| q.answer_mime.clone());
+                q.prompt_clip = original.and_then(|q| q.prompt_clip);
+                q.answer_clip = original.and_then(|q| q.answer_clip);
                 q.cutoff_ms = original.and_then(|q| q.cutoff_ms);
             }
             draft.warmup = warmup;
@@ -637,6 +644,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                         answer_photo: None,
                         prompt_mime: None,
                         answer_mime: None,
+                        prompt_clip: None,
+                        answer_clip: None,
                         cutoff_ms: None,
                     });
                     topic.questions.last_mut().unwrap()
@@ -671,13 +680,56 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .flat_map(|topic| &mut topic.questions)
                 .find(|question| question.id == question_id)
                 .ok_or_else(missing)?;
-            if answer {
-                if question.answer_photo != photo_id || photo_id != question.prompt_photo {
-                    question.cutoff_ms = None;
-                }
-                question.answer_photo = photo_id;
+            if (if answer {
+                &question.answer_photo
             } else {
-                question.prompt_photo = photo_id;
+                &question.prompt_photo
+            }) != &photo_id
+            {
+                question.migrate_cutoff();
+                if answer {
+                    question.answer_clip = None
+                } else {
+                    question.prompt_clip = None
+                }
+            }
+            if answer {
+                question.answer_photo = photo_id
+            } else {
+                question.prompt_photo = photo_id
+            }
+        }
+        Edit::SetMediaClips {
+            question_id,
+            prompt_clip,
+            answer_clip,
+        } => {
+            let card = draft
+                .topics
+                .iter_mut()
+                .flat_map(|topic| &mut topic.questions)
+                .find(|q| q.id == question_id)
+                .ok_or_else(missing)?;
+            if [
+                (prompt_clip, &card.prompt_mime),
+                (answer_clip, &card.answer_mime),
+            ]
+            .into_iter()
+            .any(|(clip, mime)| {
+                clip.is_some_and(|value| {
+                    !value.valid() || mime.as_deref().is_none_or(assets::is_picture)
+                })
+            }) {
+                return Err(invalid());
+            }
+            card.migrate_cutoff();
+            for (field, clip) in [
+                (&mut card.prompt_clip, prompt_clip),
+                (&mut card.answer_clip, answer_clip),
+            ] {
+                if let Some(value) = clip {
+                    *field = (value != Default::default()).then_some(value);
+                }
             }
         }
         Edit::SetCutoff {
@@ -698,6 +750,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             {
                 return Err(invalid());
             }
+            card.prompt_clip = None;
+            card.answer_clip = None;
             card.cutoff_ms = cutoff_ms;
         }
         Edit::RemoveQuestion {
@@ -819,7 +873,7 @@ async fn update(
                 && let Some(card) = draft.topics.iter_mut().flat_map(|topic| &mut topic.questions).find(|card| card.id == id)
             {
                 if answer { card.answer_mime = mime.map(str::to_owned); } else { card.prompt_mime = mime.map(str::to_owned);
-                    card.cutoff_ms = None; }
+                }
             }
             draft.revision += 1;
             tx.execute(
@@ -1052,6 +1106,8 @@ mod tests {
                 answer_photo: None,
                 prompt_mime: Some("audio/wav".into()),
                 answer_mime: None,
+                prompt_clip: None,
+                answer_clip: None,
                 cutoff_ms: None,
             }],
         });

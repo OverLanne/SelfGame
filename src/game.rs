@@ -603,7 +603,9 @@ impl Game {
                 "points": self.question_price(),
             "promptPhoto": (host || player.is_some() || self.current().question.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.prompt_photo.as_deref()).flatten(),
             "promptMime": self.current().question.prompt_mime,
-            "cutoffMs": self.current().question.cutoff_ms,
+            "cutoffMs": self.current().question.clip(false).end_ms,
+            "promptStartMs": self.current().question.clip(false).start_ms,
+            "answerClip": (host || self.public_answer).then(|| self.current().question.clip(true)),
             "answerMime": (host || self.public_answer).then(|| self.current().question.answer_mime.as_deref()).flatten(),
             "answerPhoto": (host || self.public_answer && (player.is_some() || self.current().question.answer_mime.as_deref().is_none_or(crate::assets::is_picture))).then(|| self.current().question.answer_photo.as_deref()).flatten(),
             })
@@ -1455,6 +1457,8 @@ mod tests {
             answer_photo: None,
             prompt_mime: None,
             answer_mime: None,
+            prompt_clip: None,
+            answer_clip: None,
             cutoff_ms: None,
         }
     }

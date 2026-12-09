@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiToast from './UiToast.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Builder from './Builder.vue'
 import Round from './Round.vue'
@@ -1136,6 +1137,7 @@ async function checkPack() {
     }))
     if (controller.signal.aborted) throw controller.signal.reason
     checkResult.value = result
+    if (result.issues.length) error.value = `Проверка пака выявила проблемы с вложениями: ${result.issues.length}. Подробности — в настройках лобби.`
   } catch (failure) {
     if (!controller.signal.aborted || failure instanceof ApiError) error.value = 'Проверка пака не завершилась. Повторите попытку.'
   } finally {
@@ -1175,18 +1177,16 @@ async function copyInvite() {
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav><small v-if="room || snapshot?.role === 'player'" class="header-context player-room-id">Комната <strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
-  <aside v-if="reconnectExhausted || reconnecting" class="connection-notice">
-    <p role="status">{{ reconnectExhausted ? 'Связь с сервером потеряна.' : waitingForNetwork ? 'Ожидаем подключения к сети.' : 'Восстанавливаем связь с сервером…' }}</p>
+  <UiToast v-if="error" :message="error" @close="error = ''"/>
+  <UiToast v-if="reconnectExhausted || reconnecting" require-action
+    :message="reconnectExhausted ? 'Связь с сервером потеряна.' : waitingForNetwork ? 'Ожидаем подключения к сети.' : 'Восстанавливаем связь с сервером…'">
     <button v-if="reconnectExhausted || waitingForNetwork" type="button" @click="reconnectManually">Повторить подключение</button>
-  </aside>
-  <aside v-if="commandNotice" class="connection-notice">
-    <p role="status">{{ commandNotice }}</p>
+  </UiToast>
+  <UiToast v-if="commandNotice" :message="commandNotice" require-action>
     <button type="button" @click="dismissCommandNotice">Проверено</button>
-  </aside>
-  <aside v-if="uploadNotice" class="connection-notice">
-    <p role="alert">{{ uploadNotice }}</p>
-    <button type="button" @click="uploadNotice = ''">Закрыть</button>
-  </aside>
+  </UiToast>
+  <UiToast v-if="settingsSaveError" :message="settingsSaveError" @close="settingsSaveError = ''"/>
+  <UiToast v-if="uploadNotice" :message="uploadNotice" @close="uploadNotice = ''"/>
   <main :class="{ 'phone-layout': room || snapshot?.role === 'player' || ticketOpen, 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
     <div v-if="playerSurface || waitingStage || playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '')" class="ambient-shapes" aria-hidden="true"></div>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
@@ -1201,7 +1201,7 @@ async function copyInvite() {
       <div class="seat-activity" aria-hidden="true"></div>
     </section>
     <Round v-else-if="screen === 'game' && snapshot?.game && snapshot.game.phase !== 'lobby'"
-      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" :error="error" @command="send" @lobby="returnToLobby">
+      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" @command="send" @lobby="returnToLobby">
       <template #display-link><button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button></template>
     </Round>
     <section v-else-if="screen === 'game' && isHost && (uploadProgress !== undefined || !snapshot?.packName)" class="panel upload-panel"
@@ -1222,7 +1222,7 @@ async function copyInvite() {
             </li>
           </ol>
         </div>
-        <div class="upload-footer"><small>{{ error || 'Загрузка и подготовка пака' }}</small><button :disabled="uploadCancelling || uploadProgress === 100" @click="cancelUpload">{{ uploadCancelling ? 'Отменяем…' : 'Отменить' }}</button></div>
+        <div class="upload-footer"><small>Загрузка и подготовка пака</small><button :disabled="uploadCancelling || uploadProgress === 100" @click="cancelUpload">{{ uploadCancelling ? 'Отменяем…' : 'Отменить' }}</button></div>
       </template>
     </section>
     <div v-else-if="screen === 'game' && startConfirmation && snapshot?.game" class="round-wrap">
@@ -1234,7 +1234,6 @@ async function copyInvite() {
           <span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span><span v-if="snapshot.game.settings.riskFree">Без риска · {{ snapshot.game.settings.riskFree }}</span>
         </div>
         <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</p>
-        <p v-if="error" role="alert" class="error">{{ error }}</p>
         <p v-if="!startPlayers.length" class="start-no-players">{{ snapshot.game.settings.riskFree ? 'Для вопроса без риска подключите игрока или отключите событие в настройках лобби.' : 'Игра начнётся без игроков. Вопросы выбирает ведущий.' }}</p>
         <div class="start-actions">
           <button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button>
@@ -1305,7 +1304,7 @@ async function copyInvite() {
         aria-labelledby="settings-title" @close="settingsBox = false" @pointerdown="trackBackdropPress" @click="closeOnBackdrop">
         <LobbySettings :game="snapshot.game" :players="snapshot.players"
           :pack-status="checking ? 'Идёт проверка…' : checkResult ? (checkResult.issues.length ? 'Есть замечания' : checkResult.total ? 'Вложения доступны' : 'Вложений нет') : undefined"
-          :save-error="settingsSaveError" @close="hideSettings" @save="saveSettings">
+          @close="hideSettings" @save="saveSettings">
           <div class="pack-preflight">
             <div><h3>Быстрая проверка пака</h3><p>Загрузка и воспроизведение фото, видео и аудио.</p></div>
             <button type="button" @click="togglePackCheck">{{ checking ? 'Отменить проверку' : checkResult ? 'Повторить' : 'Проверить' }}</button>
@@ -1317,14 +1316,10 @@ async function copyInvite() {
                 <strong>{{ checkIssueTitle(issue) }}</strong><small v-if="issue.cards?.length">{{ issue.cards.join(' · ') }}</small>
               </li></ul>
             </div>
-            <p v-if="error" role="alert" class="error">{{ error }}</p>
           </div>
         </LobbySettings>
       </dialog>
-      <Teleport to="body"><aside v-if="isHost && !settingsBox && !closeTarget && (error || (networkHint && !networkHintDismissed && !invite))" class="upload-toast lobby-toast" role="alert">
-        <span class="upload-toast-icon" aria-hidden="true">!</span><div>{{ error || networkHint }}</div>
-        <button type="button" aria-label="Закрыть сообщение" @click="error ? error = '' : networkHintDismissed = true"><UiIcon name="close"/></button>
-      </aside></Teleport>
+      <UiToast v-if="isHost && networkHint && !networkHintDismissed && !invite" :message="networkHint" @close="networkHintDismissed = true"/>
       <div v-if="snapshot.role === 'host' && snapshot.game" class="lobby-foot">
         <button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button>
         <small class="lobby-turn">Первый ход · {{ firstName || 'жеребьёвка при старте' }}</small>
@@ -1349,7 +1344,6 @@ async function copyInvite() {
         <label for="name">Ваше имя</label>
         <input id="name" ref="loginNameField" v-model="name" required maxlength="24" autocomplete="nickname" placeholder="Например, Павел" aria-describedby="join-name-help">
         <small id="join-name-help">Под этим именем вас увидят другие игроки.</small>
-        <p v-if="error" role="alert" class="error">{{ error }}</p>
         <button class="primary" :disabled="busy">Войти в лобби <UiIcon name="arrow"/></button>
         <button type="button" class="seat-link" :disabled="busy" @click="exitNameConflict('code')">Вернуть своё место</button>
       </form>
@@ -1358,7 +1352,6 @@ async function copyInvite() {
       <small class="player-kicker">{{ invitationTitle }} · {{ joinUnavailable === 'started' ? 'Игра началась' : 'Лобби' }}</small>
       <h1>{{ joinUnavailable === 'full' ? 'Комната заполнена' : 'Вход недоступен' }}</h1>
       <p role="status">{{ joinUnavailable === 'full' ? 'Все места заняты. Если вы уже играли в этой комнате, вернитесь на своё место.' : 'Партия уже началась. Если у вас есть место, воспользуйтесь повторным входом.' }}</p>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
       <button type="button" class="primary" @click="exitNameConflict('code')">Вернуть своё место</button>
       <button type="button" class="seat-link" :disabled="checkingInvitation" @click="refreshInvitation">{{ checkingInvitation ? 'Проверяем…' : 'Проверить доступность' }}</button>
     </section>
@@ -1384,7 +1377,6 @@ async function copyInvite() {
             <input id="name" v-model="name" required maxlength="24" autocomplete="nickname" placeholder="Как вы представились в лобби" aria-describedby="seat-help">
           </template>
           <p id="seat-help">{{ joinMode === 'code' ? 'Введите личный код из лобби. При необходимости ведущий подтвердит возврат вашего места.' : 'Введите имя, которое помните. Ведущий уточнит у вас место перед возвратом.' }}</p>
-          <p v-if="error" role="alert" class="error">{{ error }}</p>
           <div class="seat-actions"><button class="primary" :disabled="busy">{{ joinMode === 'code' ? 'Проверить код' : 'Запросить возврат' }}</button></div>
         </form>
       </template>
@@ -1392,8 +1384,7 @@ async function copyInvite() {
     </section>
     <section v-else-if="!snapshot && room" class="panel player-return">
       <h1>Вход в игру</h1>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
-      <p v-else-if="busy" role="status">Открываем комнату…</p>
+      <p v-if="busy && !error" role="status">Открываем комнату…</p>
       <button v-if="initializationFailed" type="button" class="primary" :disabled="busy" @click="initializeSession">Повторить подключение</button>
       <button v-else-if="!busy" type="button" class="primary" :disabled="checkingInvitation" @click="refreshInvitation">
         {{ checkingInvitation ? 'Проверяем…' : 'Проверить доступность' }}
@@ -1403,32 +1394,25 @@ async function copyInvite() {
       <div class="ticket-top"><div><span><UiIcon name="link"/></span><h1>Приглашение в игру</h1></div><p>Вставьте ссылку, которую прислал ведущий.</p></div>
       <form @submit.prevent="enterInvitation"><label for="ticket-url">Ссылка приглашения</label>
         <input id="ticket-url" v-model="invitationText" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://…/join/…" @input="invitationError = ''">
-        <p v-if="invitationError" class="error" role="alert">{{ invitationError }}</p>
+        <UiToast v-if="invitationError" :message="invitationError" @close="invitationError = ''"/>
         <button class="primary" :disabled="!invitationText.trim()">Перейти в лобби <UiIcon name="arrow"/></button>
       </form>
     </section>
     <section v-else-if="!snapshot" class="panel entry join-panel">
       <div class="panel-head"><div><small>Своя игра</small><h1>{{ displayRoom ? 'Общий экран' : 'Ведущий' }}</h1></div></div>
       <div class="join-body">
-        <p v-if="error" role="alert" class="error">{{ error }}</p>
-        <p v-else-if="busy" role="status">Открываем лобби…</p>
+        <p v-if="busy && !error" role="status">Открываем лобби…</p>
         <button v-if="initializationFailed" type="button" class="primary" :disabled="busy" @click="initializeSession">Повторить подключение</button>
       </div>
     </section>
-    <aside v-if="uploadFailure === 'incomplete'" class="upload-toast" role="alert">
-      <span class="upload-toast-icon" aria-hidden="true">!</span><div><strong>Не все данные пака заполнены</strong><p>Откройте пак в конструкторе и заполните оставшиеся карточки.</p></div>
-      <button aria-label="Закрыть сообщение" @click="uploadFailure = null">×</button>
-    </aside>
+    <UiToast v-if="uploadFailure === 'incomplete'" message="Не все данные пака заполнены. Откройте пак в конструкторе и заполните оставшиеся карточки." @close="uploadFailure = null"/>
     <UiDialog v-if="closeTarget" title="Закрыть лобби?" :block-dismiss="closingLobby" @close="closeTarget = undefined">
       <p>Игроки и общий экран будут отключены. Вы вернётесь к выбору игрового пака.</p>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
       <template #actions><button :disabled="closingLobby" @click="closeTarget = undefined">Отмена</button><button class="danger" :disabled="closingLobby" @click="closeLobby">Закрыть лобби</button></template>
     </UiDialog>
-    <UiDialog v-if="uploadFailure === 'invalid'" title="Ошибка импорта" class="host-summary-dialog" @close="uploadFailure = null">
-      <p>Архив не удалось прочитать. Выберите другой ZIP или экспортируйте пак заново.</p>
-      <div class="dialog-summary"><strong>{{ uploadName }}</strong><small class="summary-error">Ошибка чтения ZIP</small></div>
-      <template #actions><button @click="uploadFailure = null">Закрыть</button><button class="primary" @click="uploadFailure = null; packInput?.click()">Выбрать другой файл</button></template>
-    </UiDialog>
+    <UiToast v-if="uploadFailure === 'invalid'" persistent :message="'Не удалось прочитать ZIP «' + uploadName + '». Выберите другой архив или экспортируйте пак заново.'" @close="uploadFailure = null">
+      <button @click="uploadFailure = null; packInput?.click()">Выбрать другой файл</button>
+    </UiToast>
     <UiDialog v-if="displayLinkOpen" title="Общий экран" @close="displayLinkOpen = false">
       <label>Ссылка для отдельного экрана<input id="display-link" readonly :value="displayLink" @focus="($event.target as HTMLInputElement).select()"></label>
       <template #actions><button @click="displayLinkOpen = false">Закрыть</button><button class="primary" @click="copyDisplayLink">Копировать</button></template>
@@ -1439,7 +1423,6 @@ async function copyInvite() {
         <input id="host-display-name" v-model.trim="hostNameDraft" autofocus autocomplete="nickname" maxlength="24" required aria-describedby="host-display-name-help">
         <small id="host-display-name-help">Игроки увидят это имя в комнате.</small>
       </form>
-      <p v-if="error" role="alert" class="error">{{ error }}</p>
       <template #actions><button @click="renameOpen = false">Отмена</button><button class="primary" form="host-rename">Сохранить имя</button></template>
     </UiDialog>
     <UiDialog v-if="isHost && connected && pendingRecovery" :key="pendingRecovery.id" title="Возврат места" class="host-summary-dialog"
@@ -1447,7 +1430,7 @@ async function copyInvite() {
       <div class="dialog-summary inline"><strong>{{ pendingRecovery.name }}</strong><small>Место {{ pendingRecovery.seat + 1 }}<template v-if="snapshot?.game"> · {{ snapshot.game.scores[pendingRecovery.player] ?? 0 }} очков</template></small></div>
       <p>Игрок запрашивает доступ с другого устройства. Очки и право хода сохранятся. Управление перейдёт на новое устройство.</p>
       <p v-if="decidingRecovery" role="status">Отправляем решение…</p>
-      <p v-if="recoveryDecisionError" role="alert" class="error">{{ recoveryDecisionError }}</p>
+      <UiToast v-if="recoveryDecisionError" :message="recoveryDecisionError" @close="recoveryDecisionError = ''"/>
       <template #actions><button :disabled="decidingRecovery" @click="resolveRecovery(false)">Отклонить</button><button class="primary" :disabled="decidingRecovery" @click="resolveRecovery(true)">Передать место</button></template>
     </UiDialog>
     <UiDialog v-if="playerToRemove" title="Удалить игрока?" class="host-summary-dialog" @close="playerToRemove = undefined">

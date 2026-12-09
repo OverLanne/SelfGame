@@ -12,6 +12,7 @@ const props = defineProps<{
   caption?: string
   timecode?: string
   fullLabel?: string
+  startMs?: number | null
   cutoffMs?: number | null
   autoplay?: boolean
   paused?: boolean
@@ -33,9 +34,9 @@ const resizable = computed(() => kind.value !== 'Аудио')
 
 <template>
   <figure class="host-media" :class="{ reduced }">
-    <MediaView v-if="!idle" :src="src" :mime="mime" :label="'Медиа · ' + side" show-error-dialog
+    <MediaView v-if="!idle" :src="src" :mime="mime" :label="'Медиа · ' + side"
       :error-title="kind + ' · ' + side" :error-detail="context" :paused="paused"
-      :autoplay="autoplay" :position="position" :cutoff-ms="cutoffMs"
+      :autoplay="autoplay" :position="position" :start-ms="startMs" :cutoff-ms="cutoffMs"
       @position="emit('position', $event)" @ended="emit('ended')">
       <template v-if="reading" #error-actions="{ dismiss }">
         <button :disabled="!connected" @click="dismiss(); emit('skip')">Пропустить вопрос</button>

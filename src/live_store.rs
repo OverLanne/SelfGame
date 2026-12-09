@@ -204,6 +204,8 @@ fn reference(id: Uuid) -> Question {
         answer_photo: None,
         prompt_mime: None,
         answer_mime: None,
+        prompt_clip: None,
+        answer_clip: None,
         cutoff_ms: None,
     }
 }

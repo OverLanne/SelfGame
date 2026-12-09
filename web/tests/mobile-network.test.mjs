@@ -163,7 +163,7 @@ test('Десять мобильных игроков синхронизирую�
   network.stalled = true
   const latest = await change()
   await times(healthy, latest)
-  await phone.locator('.connection-notice').first().waitFor({ timeout: 28_000 })
+  await phone.getByRole('alert').filter({ hasText: /связь с сервером|подключения к сети/i }).waitFor({ timeout: 28_000 })
   assert.equal(await phone.evaluate(label => window.seenNames[label], latest.label), undefined)
   network.stalled = false
   await times([phone], latest)
@@ -174,13 +174,13 @@ test('Десять мобильных игроков синхронизирую�
   const stalledAt = Date.now()
   const silent = await change()
   await times(healthy, silent)
-  await phone.locator('.connection-notice').first().waitFor({ timeout: 16_000 })
+  await phone.getByRole('alert').filter({ hasText: /связь с сервером|подключения к сети/i }).waitFor({ timeout: 16_000 })
   t.diagnostic('Телефон обнаружил молчащий входящий канал за ' + (Date.now() - stalledAt) + ' мс')
   network.downlinkStalled = false
   await times([phone], silent)
   const group = phones.slice(0, 4)
   await Promise.all(group.map(p => p.context().setOffline(true)))
-  await Promise.all(group.map(p => p.locator('.connection-notice').first().waitFor({ timeout: 25_000 })))
+  await Promise.all(group.map(p => p.getByRole('alert').filter({ hasText: /связь с сервером|подключения к сети/i }).waitFor({ timeout: 25_000 })))
   const missed = await change()
   await times(phones.slice(4), missed)
   const resumed = Date.now()
@@ -313,6 +313,8 @@ for (const early of [true, false]) {
       assert.equal(await playerCard.count(), 0)
       await firstAnswer.click()
       await playerCard.waitFor()
+      assert.equal(await playerCard.locator('.final-player-answer strong').innerText(), 'Ответ')
+      assert.equal(await host.locator('.host-answer .answer-private small').innerText(), 'Ответ из пака')
       assert.equal(await playerCard.locator('button').count(), 2)
       await playerCard.locator('button.accept-answer').click()
       await playerCard.getByText('Верно', { exact: true }).waitFor()
