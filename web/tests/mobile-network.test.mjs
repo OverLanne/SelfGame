@@ -319,11 +319,17 @@ for (const early of [true, false]) {
       assert.equal(await playerCard.count(), 0)
       await firstAnswer.click()
       await playerCard.waitFor()
+      for (const page of [host, display]) {
+        await page.locator('.speaker-toast').getByText('Разбор ответа', { exact: true }).waitFor()
+      }
       assert.equal(await playerCard.locator('.final-player-answer strong').innerText(), 'Ответ')
       assert.equal(await host.locator('.host-answer .answer-private small').innerText(), 'Ответ из пака')
       assert.equal(await playerCard.locator('button').count(), 2)
       await playerCard.locator('button.accept-answer').click()
       await playerCard.getByText('Верно', { exact: true }).waitFor()
+      for (const page of [host, display]) {
+        await page.locator('.speaker-toast').getByText('Верно', { exact: true }).waitFor()
+      }
       const nextAnswer = button(host, 'Показать следующий ответ')
       const questionBox = await host.locator('.final-review-card').boundingBox()
       const playerBox = await playerCard.boundingBox()
@@ -332,6 +338,9 @@ for (const early of [true, false]) {
       await nextAnswer.click()
       await playerCard.locator('button.reject-answer').click()
       await playerCard.getByText('Неверно', { exact: true }).waitFor()
+      for (const page of [host, display]) {
+        await page.locator('.speaker-toast').getByText('Неверно', { exact: true }).waitFor()
+      }
       await absent.context().setOffline(true)
       await button(host, 'Подвести итоги').click()
     }

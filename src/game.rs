@@ -386,6 +386,14 @@ enum Action {
     Bid { amount: i64 },
     #[serde(rename = "phase.advance")]
     Advance {},
+    #[serde(rename = "media.playback")]
+    MediaPlayback {
+        asset: String,
+        answer: bool,
+        playing: bool,
+        #[serde(rename = "positionMs")]
+        position_ms: u64,
+    },
     #[serde(rename = "board.choose")]
     Choose { row: usize, column: usize },
     #[serde(rename = "buzz.press")]
@@ -449,6 +457,24 @@ struct Race {
     closed: bool,
 }
 
+struct Playback {
+    position_ms: u64,
+    started: Option<Instant>,
+}
+
+impl Playback {
+    fn position(&self, now: Instant) -> u64 {
+        self.position_ms
+            + self.started.map_or(0, |time| {
+                now.saturating_duration_since(time).as_millis() as u64
+            })
+    }
+
+    fn view(&self, now: Instant) -> Value {
+        json!({"positionMs":self.position(now),"playing":self.started.is_some()})
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScoreProgress {
@@ -483,6 +509,8 @@ pub struct Game {
     top_bid: Option<(String, i64)>,
     auction_limits: HashMap<String, i64>,
     public_answer: bool,
+    #[serde(skip)]
+    media_playback: [Option<Playback>; 2],
     start_review: bool,
     round_start_scores: HashMap<String, i64>,
     verdict: Option<Value>,
@@ -520,6 +548,7 @@ impl Game {
             top_bid: None,
             auction_limits: HashMap::new(),
             public_answer: false,
+            media_playback: [None, None],
             start_review: false,
             round_start_scores: HashMap::new(),
             verdict: None,
@@ -546,6 +575,7 @@ impl Game {
 
     fn set_phase(&mut self, phase: Phase, duration_ms: Option<u64>, now: Instant) {
         self.phase = phase;
+        self.media_playback = [None, None];
         self.phase_id = Uuid::new_v4();
         self.deadline =
             duration_ms.map(|ms| self.paused_at.unwrap_or(now) + Duration::from_millis(ms));
@@ -653,13 +683,13 @@ impl Game {
                 "topic":self.board.rounds[self.round][self.selection.0].name,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "points": self.question_price(),
-            "promptPhoto": (host || player.is_some() || self.current().question.prompt_mime.as_deref().is_none_or(crate::assets::is_picture)).then(|| self.current().question.prompt_photo.as_deref()).flatten(),
+            "promptPhoto": self.current().question.prompt_photo.as_deref(),
             "promptMime": self.current().question.prompt_mime,
             "cutoffMs": self.current().question.clip(false).end_ms,
             "promptStartMs": self.current().question.clip(false).start_ms,
             "answerClip": (host || self.public_answer).then(|| self.current().question.clip(true)),
             "answerMime": (host || self.public_answer).then(|| self.current().question.answer_mime.as_deref()).flatten(),
-            "answerPhoto": (host || self.public_answer && (player.is_some() || self.current().question.answer_mime.as_deref().is_none_or(crate::assets::is_picture))).then(|| self.current().question.answer_photo.as_deref()).flatten(),
+            "answerPhoto": (host || self.public_answer).then(|| self.current().question.answer_photo.as_deref()).flatten(),
             })
         });
         // Public metadata for the selected cell. The prompt stays private until reading.
@@ -694,7 +724,7 @@ impl Game {
         } else {
             None
         };
-        json!({
+        let mut view = json!({
             "phase":phase,"phaseId":self.phase_id,"remainingMs":self.deadline.map(|end| end.saturating_duration_since(self.paused_at.unwrap_or(now)).as_millis()),
             "riskFree":(matches!(self.phase,Phase::Preparing | Phase::Answer | Phase::Review) && self.risk_free()).then(|| json!({"recipient":self.exclusive,"topic":self.board.rounds[self.round][self.selection.0].name,"nominal":self.value(self.selection.1)})),
             "settings":self.settings,"buzzLeftMs":self.buzz_left_ms,"displaySelection":display_selection,"event":event,"paused":self.paused_at.is_some(),"startReview":self.start_review,
@@ -702,7 +732,7 @@ impl Game {
             "readingRecipient":host.then(|| self.reading_recipient()).flatten(),
             "scoreLimit": SCORE_LIMIT,
             "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
-            "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host, player.is_some())),
+            "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
             "finalAvailable":(host && self.phase == Phase::RoundSummary && self.round + 1 == self.board.rounds.len())
                 .then(|| self.settings.final_enabled && !self.participants.is_empty() && !self.board.final_bank().is_empty()),
             "riskFreeOpened":(self.phase == Phase::Finished && self.settings.risk_free > 0).then(|| self.opened_risk_questions()),
@@ -719,7 +749,24 @@ impl Game {
             "canChoose":self.phase == Phase::Field && (host || participant.is_some_and(|id| Some(id) == self.chooser.as_deref())),
             "canBuzz":self.phase == Phase::Buzz && participant.is_some_and(|id| !self.attempted.contains(id)),
             "signalOrder":signal_order,"signalWindow":race.filter(|race| !race.closed && (host || participant.is_some_and(|id| race.eligible.iter().any(|p| p == id)))).map(|race| race.id),"signalMissing":signal_missing
-        })
+        });
+        if !host && player.is_none() {
+            view["mediaPlayback"] = json!({
+                "prompt":self.media_playback[0].as_ref().map(|media| media.view(now)),
+                "answer":self.media_playback[1].as_ref().map(|media| media.view(now))
+            });
+        }
+        if matches!(
+            self.phase,
+            Phase::Preparing | Phase::Reading | Phase::Answer | Phase::Review
+        ) && matches!(self.current().event, Some(Event::Auction))
+        {
+            view["auctionResult"] = json!({
+                "winner":self.top_bid.as_ref().map(|(id, _)| id),
+                "points":self.question_price()
+            });
+        }
+        view
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
@@ -848,7 +895,7 @@ impl Game {
                     .deadline
                     .map(|end| end + now.saturating_duration_since(paused));
             } else {
-                self.paused_at = Some(now);
+                self.pause(now);
             }
             return Ok(true);
         }
@@ -1007,6 +1054,42 @@ impl Game {
             return Err("STALE_PHASE");
         }
         match command.action {
+            Action::MediaPlayback {
+                asset,
+                answer,
+                playing,
+                position_ms,
+            } if host => {
+                let expected = if self.phase == Phase::Final {
+                    self.final_round
+                        .as_ref()
+                        .and_then(|round| round.playable_asset(answer))
+                } else if matches!(
+                    self.phase,
+                    Phase::Reading | Phase::Review | Phase::Answer | Phase::Buzz
+                ) {
+                    let question = &self.current().question;
+                    let (id, mime) = if answer && self.public_answer {
+                        (&question.answer_photo, &question.answer_mime)
+                    } else if !answer && !self.public_answer {
+                        (&question.prompt_photo, &question.prompt_mime)
+                    } else {
+                        return Err("COMMAND_UNAVAILABLE");
+                    };
+                    mime.as_deref()
+                        .filter(|mime| !crate::assets::is_picture(mime))
+                        .and(id.as_deref())
+                } else {
+                    None
+                };
+                if expected != Some(&asset) || position_ms > 86_400_000 {
+                    return Err("COMMAND_UNAVAILABLE");
+                }
+                self.media_playback[usize::from(answer)] = Some(Playback {
+                    position_ms,
+                    started: playing.then_some(now),
+                });
+            }
             Action::Exclude { index } if self.phase == Phase::Final => {
                 self.final_round.as_mut().unwrap().exclude(player, index)?;
             }
@@ -1328,6 +1411,7 @@ impl Game {
             let final_round = self.final_round.as_ref().unwrap();
             if self.phase_id != final_round.id() {
                 self.phase_id = final_round.id();
+                self.media_playback = [None, None];
                 self.deadline = final_round
                     .awaiting_players()
                     .then(|| now + Duration::from_millis(FINAL_WAIT_MS));
@@ -1336,12 +1420,12 @@ impl Game {
         Ok(true)
     }
 
-    pub fn allows_photo(&self, id: &str, host: bool, player: bool) -> bool {
+    pub fn allows_photo(&self, id: &str, host: bool) -> bool {
         if self.phase == Phase::Final {
             return self
                 .final_round
                 .as_ref()
-                .is_some_and(|round| round.allows_photo(id, host, player));
+                .is_some_and(|round| round.allows_photo(id, host));
         }
         if !matches!(
             self.phase,
@@ -1350,21 +1434,8 @@ impl Game {
             return false;
         }
         let question = &self.current().question;
-        (question.prompt_photo.as_deref() == Some(id)
-            && (host
-                || player
-                || question
-                    .prompt_mime
-                    .as_deref()
-                    .is_none_or(crate::assets::is_picture)))
-            || (question.answer_photo.as_deref() == Some(id)
-                && (host
-                    || self.public_answer
-                        && (player
-                            || question
-                                .answer_mime
-                                .as_deref()
-                                .is_none_or(crate::assets::is_picture))))
+        question.prompt_photo.as_deref() == Some(id)
+            || (host || self.public_answer) && question.answer_photo.as_deref() == Some(id)
     }
 
     pub fn pause_if_recipient_offline(&mut self, now: Instant, is_online: impl Fn(&str) -> bool) {
@@ -1379,7 +1450,7 @@ impl Game {
             if self.phase == Phase::Preparing && !self.risk_free() {
                 self.begin_reading(now);
             }
-            self.pause_for_host_disconnect(now);
+            self.pause(now);
         }
     }
 
@@ -1399,9 +1470,13 @@ impl Game {
         }
     }
 
-    pub fn pause_for_host_disconnect(&mut self, now: Instant) -> bool {
+    pub fn pause(&mut self, now: Instant) -> bool {
         if self.paused_at.is_some() || matches!(self.phase, Phase::Lobby | Phase::Finished) {
             return false;
+        }
+        for media in self.media_playback.iter_mut().flatten() {
+            media.position_ms = media.position(now);
+            media.started = None;
         }
         self.paused_at = Some(now);
         true
@@ -1497,7 +1572,7 @@ impl Game {
             Phase::Round | Phase::Themes => None,
             _ => remaining.and_then(|remaining| now.checked_add(remaining)),
         };
-        self.pause_for_host_disconnect(now);
+        self.pause(now);
         Ok(())
     }
 
@@ -1587,14 +1662,11 @@ mod tests {
             assert!(game.advance(now));
             if final_expected {
                 let final_round = game.final_round.as_mut().unwrap();
-                assert_eq!(
-                    final_round.view(true, false)["themes"],
-                    json!(["Сыгранная тема"])
-                );
+                assert_eq!(final_round.view(true)["themes"], json!(["Сыгранная тема"]));
                 final_round
                     .bet(Some("player"), 0, &game.scores, SCORE_LIMIT)
                     .unwrap();
-                assert_eq!(final_round.view(true, false)["prompt"], "Новый вопрос");
+                assert_eq!(final_round.view(true)["prompt"], "Новый вопрос");
             } else {
                 assert!(game.finished());
             }
@@ -1910,6 +1982,68 @@ mod tests {
     }
 
     #[test]
+    fn display_media_follows_playback_and_keeps_unpublished_answers_private() {
+        let now = Instant::now();
+        let mut game = Game::new(Board {
+            warmup: false,
+            warmup_candidates: Vec::new(),
+            rounds: vec![vec![Row {
+                single_answer: false,
+                name: "Тема".into(),
+                cells: vec![Cell {
+                    question: Question {
+                        prompt_photo: Some("prompt".into()),
+                        prompt_mime: Some("video/mp4".into()),
+                        answer_photo: Some("answer".into()),
+                        answer_mime: Some("audio/wav".into()),
+                        ..question()
+                    },
+                    used: true,
+                    event: None,
+                }],
+            }]],
+            reserve: Vec::new(),
+        });
+        game.set_phase(Phase::Reading, None, now);
+        let display = game.view(false, None, now);
+        assert_eq!(display["question"]["promptPhoto"], "prompt");
+        assert_eq!(display["question"]["answerPhoto"], Value::Null);
+        assert!(!game.allows_photo("answer", false));
+        let playback = |asset: &str, answer| Action::MediaPlayback {
+            asset: asset.into(),
+            answer,
+            playing: true,
+            position_ms: 500,
+        };
+        assert!(command(&mut game, playback("answer", true), None, &[], &[], now).is_err());
+        command(&mut game, playback("prompt", false), None, &[], &[], now).unwrap();
+        let later = now + Duration::from_secs(1);
+        assert_eq!(
+            game.view(false, None, later)["mediaPlayback"]["prompt"]["positionMs"],
+            1500
+        );
+        game.pause(later);
+        let paused = game.view(false, None, later + Duration::from_secs(1));
+        assert_eq!(
+            paused["mediaPlayback"]["prompt"],
+            json!({"positionMs":1500,"playing":false})
+        );
+        game.paused_at = None;
+        game.set_phase(Phase::Review, None, later);
+        assert_eq!(
+            game.view(false, None, later)["mediaPlayback"]["prompt"],
+            Value::Null
+        );
+        game.public_answer = true;
+        assert!(game.allows_photo("answer", false));
+        command(&mut game, playback("answer", true), None, &[], &[], later).unwrap();
+        assert_eq!(
+            game.view(false, None, later)["mediaPlayback"]["answer"]["positionMs"],
+            500
+        );
+    }
+
+    #[test]
     fn accepted_auction_bids_restart_the_clock() {
         let now = Instant::now();
         let seats = ["one".to_owned(), "two".to_owned()];
@@ -2098,7 +2232,7 @@ mod tests {
         game.participants = seats.to_vec();
         game.set_phase(Phase::Buzz, Some(8000), now);
         let previous_window = game.phase_id;
-        game.pause_for_host_disconnect(now + Duration::from_secs(1));
+        game.pause(now + Duration::from_secs(1));
         let resumed = now + Duration::from_secs(25);
         command(&mut game, Action::Pause {}, None, &seats, &seats, resumed).unwrap();
         assert_eq!(game.deadline, Some(resumed + Duration::from_secs(7)));

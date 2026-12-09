@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import MediaResize from './MediaResize.vue'
 import MediaView from './MediaView.vue'
+import type { PlaybackState } from './api'
 
 const props = defineProps<{
   src: string
@@ -19,6 +20,7 @@ const props = defineProps<{
   position?: number
   reading?: boolean
   connected: boolean
+  broadcast?: (state: PlaybackState) => void
 }>()
 const emit = defineEmits<{
   ended: []
@@ -36,7 +38,7 @@ const resizable = computed(() => kind.value !== 'Аудио')
   <figure class="host-media" :class="{ reduced }">
     <MediaView v-if="!idle" :src="src" :mime="mime" :label="'Медиа · ' + side"
       :error-title="kind + ' · ' + side" :error-detail="context" :paused="paused"
-      :autoplay="autoplay" :position="position" :start-ms="startMs" :cutoff-ms="cutoffMs"
+      :autoplay="autoplay" :broadcast="broadcast" :position="position" :start-ms="startMs" :cutoff-ms="cutoffMs"
       @position="emit('position', $event)" @ended="emit('ended')">
       <template v-if="reading" #error-actions="{ dismiss }">
         <button :disabled="!connected" @click="dismiss(); emit('skip')">Пропустить вопрос</button>

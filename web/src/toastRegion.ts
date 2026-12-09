@@ -1,9 +1,14 @@
 // A native modal makes the rest of the document inert. Keep the shared
 // notification region inside the most recently opened dialog.
-export const toastRegion = document.createElement('div')
-toastRegion.className = 'toast-region'
-toastRegion.setAttribute('popover', 'manual')
-document.body.append(toastRegion)
+function createRegion(className: string) {
+  const region = document.createElement('div')
+  region.className = className
+  region.setAttribute('popover', 'manual')
+  document.body.append(region)
+  return region
+}
+export const toastRegion = createRegion('toast-region')
+export const topToastRegion = createRegion('toast-region toast-region-top')
 
 const dialogs: HTMLDialogElement[] = []
 function syncRegion(records: MutationRecord[]) {
@@ -17,14 +22,14 @@ function syncRegion(records: MutationRecord[]) {
   const open = dialogs.filter(dialog => dialog.open && dialog.isConnected)
   dialogs.splice(0, dialogs.length, ...open)
   const parent = open[open.length - 1] ?? document.body
-  if (toastRegion.parentNode !== parent) parent.append(toastRegion)
-  if (typeof toastRegion.showPopover !== 'function') {
-    toastRegion.classList.toggle('toast-region-visible', !!toastRegion.childElementCount)
-    return
+  for (const region of [toastRegion, topToastRegion]) {
+    if (region.parentNode !== parent) parent.append(region)
+    if (typeof region.showPopover !== 'function') {
+      region.classList.toggle('toast-region-visible', !!region.childElementCount)
+    } else if (region.childElementCount) {
+      if (!region.matches(':popover-open')) region.showPopover()
+    } else region.hidePopover()
   }
-  if (toastRegion.childElementCount) {
-    if (!toastRegion.matches(':popover-open')) toastRegion.showPopover()
-  } else toastRegion.hidePopover()
 }
 const observer = new MutationObserver(syncRegion)
 observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'], childList: true })

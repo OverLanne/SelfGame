@@ -52,6 +52,8 @@ test('Игрок возвращается в лобби после потери 
 
     await page.evaluate(() => window.reportNetwork(false))
     await page.getByText('Ожидаем подключения к сети.').waitFor()
+    const retryToast = page.locator('.toast-region-top .ui-toast').filter({ has: retry })
+    assert.ok((await retryToast.boundingBox()).y < 90)
     await retry.click()
     await page.locator('.player-lobby-status .ready').waitFor()
     assert.equal(requests, 3)

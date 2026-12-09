@@ -166,7 +166,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .room-facts{margin:5px 0 0;font-size:12px;color:var(--secondary)}.room-facts div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #27272e;padding:5px 0}.room-facts dd{margin:0;font-weight:650;color:#ededf5}
 .lobby-players li{justify-content:flex-start;align-items:center;background:#1a1a21;padding:7px 10px;min-height:47px}.lobby-players .empty{justify-content:center;background:transparent}
 .player-avatar,.ready-check{width:28px;height:28px;display:inline-grid;place-items:center;background:#292e51;color:#c8ceff;border-radius:7px;flex:none}
-.seat-info{display:grid;flex:1;min-width:0}.seat-info small{font-size:11px}
+.seat-info{flex:1;min-width:0}.seat-info small{font-size:11px}
 .quiet-icon{background:none;border:none;padding:3px;color:#aab0cb}.quiet-icon .ui-icon{width:15px;height:15px}.inline-icon{display:inline-flex;align-items:center;gap:7px}
 .upload-toast{position:fixed!important;z-index:5!important;right:18px;bottom:18px;display:flex;align-items:start;gap:12px;width:min(425px,calc(100% - 36px));background:#25202c;border:1px solid #694958;border-radius:11px;padding:13px;color:#ffe0e5}.upload-toast p{margin-top:4px}.upload-toast button{padding:1px 7px}
 .join-panel{padding:0;overflow:hidden}.join-body{padding:15px 24px 23px}.join-body form{display:grid;gap:8px}.join-body form label{margin:0}.join-body .primary{margin:3px 0}
@@ -392,12 +392,8 @@ button:not(:disabled):hover{border-color:#60628b}
 .decision-rail button{justify-content:flex-start;padding:7px 8px;min-height:34px}
 .decision-rail button b{margin-left:auto;font-variant-numeric:tabular-nums}
 .decision-rail button .ui-icon{width:15px;height:15px}
-.decision-rail .accept-answer,.verdict.host-verdict.good{background:#1d3028;border-color:#35584a;color:#b9e5cd}
-.decision-rail .reject-answer,.verdict.host-verdict{background:#302429;border-color:#553842;color:#efc0c9}
-.verdict.host-verdict{padding:8px 11px}
-.verdict.host-verdict div:last-child{text-align:right}
-.verdict.host-verdict strong,.verdict.host-verdict small{display:block}
-.verdict.host-verdict small{color:inherit;font-size:12px;opacity:.87}
+.decision-rail .accept-answer{background:#1d3028;border-color:#35584a;color:#b9e5cd}
+.decision-rail .reject-answer{background:#302429;border-color:#553842;color:#efc0c9}
 .answer-toolbar{gap:9px}
 .answer-toolbar .answer-eye{color:#d5d6e4;border-color:#383946;background:linear-gradient(155deg,#262731,#1b1b21)}
 .answer-toolbar .answer-eye .ui-icon{width:17px;height:17px}
@@ -505,9 +501,6 @@ button:not(:disabled):hover{border-color:#60628b}
 
 /* Final scene and standings */
 .final-steps span{padding:6px 9px}.final-steps .done{color:#c7c9d9}
-.roster-identity{display:inline-flex;align-items:center;min-width:0;max-width:100%}.roster-identity>span:last-child{min-width:0;overflow-wrap:anywhere}
-.final-roster-name{display:grid;min-width:0;line-height:1.25}
-.final-roster-name small{font-size:11px;line-height:1.2;color:#bfc0cd}
 .final-scene .final-stage-card{min-height:185px;padding:25px 19px;display:grid;align-content:center;justify-items:center;gap:8px;background:radial-gradient(ellipse at 50% 115%,#262b47,#191b25 75%);border-color:#34374b}
 .final-scene .final-stage-card>small{font-size:12px;font-weight:650;color:#bac5fb}
 .final-scene .final-stage-card>h3{font-size:clamp(23px,3.4vw,34px);line-height:1.15;letter-spacing:-.04em;overflow-wrap:anywhere;margin:0;text-wrap:balance}
@@ -729,9 +722,6 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 .invite-copy-input button { position:absolute;right:4px;top:50%;transform:translateY(-50%);background:transparent;border:0;padding:5px }
 .copy-invite-feedback { animation:invite-feedback .2s ease both }
 @keyframes invite-feedback { from {opacity:0;transform:translateY(2px)} to {opacity:1;transform:none} }
-.lobby-players .player-avatar.seat-offline { background:#853b48;color:#ffccd0 }
-.lobby-players .player-avatar.seat-reconnecting { background:#81522e;color:#ffdab0 }
-.seat-reconnecting .ui-icon { width:17px;height:17px }
 .invite-copy-enter-active,.invite-copy-leave-active { transition:opacity .16s,transform .16s }
 .invite-copy-enter-from,.invite-copy-leave-to { opacity:0;transform:translateY(2px) }
 

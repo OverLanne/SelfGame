@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import QuizOptions from './QuizOptions.vue'
-import RiskFreeTicket from "./RiskFreeTicket.vue"
 import QuestionPreparation from "./QuestionPreparation.vue"
 import { computed } from 'vue'
 import type { GameView, Snapshot } from './api'
@@ -44,7 +43,7 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
       <div class="cat-route"><div class="person-box"><small>От кого</small><b>{{ game.chooser ? name(game.chooser) : snapshot.hostName }}</b></div>
         <span aria-hidden="true">→</span><div class="person-box" :class="{ pending: !recipient }"><small>Кому</small><b>{{ recipient ? name(recipient) : 'Ещё не выбран' }}</b></div></div>
     </template>
-    <div v-if="timed" class="phase-timer"><div><span>{{ timerLabel }}<template v-if="cat && game.phase === 'answer'"> · {{ name(recipient) }}</template></span><b>{{ clock }}</b></div>
+    <div v-if="timed" class="phase-timer"><div><span>{{ timerLabel }}</span><b>{{ clock }}</b></div>
       <div class="timer-track" role="progressbar" :aria-label="timerLabel" :aria-valuenow="Math.round(progress)" aria-valuemin="0" aria-valuemax="100"><i :style="{width:progress+'%'}"/></div>
     </div>
     <div v-if="auction && game.event" class="auction-split host-event">
@@ -55,21 +54,29 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
         <small v-else>Ставок пока нет</small></section>
     </div>
     <template v-if="!cat && !auction">
-      <RiskFreeTicket v-if="game.riskFree && q" :event="game.riskFree" :title="'Личный вопрос · ' + name(game.riskFree.recipient)"/>
       <div class="phase-stage">
-        <RiskFreeTicket v-if="game.phase === 'preparing' && game.riskFree" :event="game.riskFree" intro :title="'Личный вопрос · ' + name(game.riskFree.recipient)"/>
-        <QuestionPreparation v-else-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
+        <QuestionPreparation v-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
         <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3><QuizOptions v-if="!game.publicAnswer" :options="q?.options"/></template>
       </div>
       <div v-if="game.publicAnswer" class="phase-foot"><strong>Вопрос</strong><span>{{ q?.prompt }}</span></div>
       <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем публикации ответа</span></div>
     </template>
-    <MediaView v-if="media" :key="String(game.publicAnswer) + media" :start-ms="game.publicAnswer ? q?.answerClip?.startMs : q?.promptStartMs" :cutoff-ms="game.publicAnswer ? q?.answerClip?.endMs : q?.cutoffMs" :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="game.publicAnswer ? 'Медиа ответа' : 'Медиа вопроса'"/>
-    <p v-else-if="game.phase === 'reading' && mime && !mime.startsWith('image/')">Запись воспроизводится у ведущего.</p>
+    <figure v-if="media" class="display-question-media">
+      <MediaView :key="game.phaseId + String(game.publicAnswer) + media"
+        :start-ms="game.publicAnswer ? q?.answerClip?.startMs : q?.promptStartMs"
+        :cutoff-ms="game.publicAnswer ? q?.answerClip?.endMs : q?.cutoffMs"
+        :playback="game.publicAnswer ? game.mediaPlayback?.answer : game.mediaPlayback?.prompt"
+        :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="game.publicAnswer ? 'Медиа ответа' : 'Медиа вопроса'" remote/>
+      <figcaption v-if="mime && !mime.startsWith('image/')">{{ mime.startsWith('audio/') ? 'Аудио' : 'Видео' }}{{ game.publicAnswer ? ' ответа' : ' вопроса' }}</figcaption>
+    </figure>
   </article>
 </template>
 
 <style scoped>
+.display-question-media { max-width: min(720px,100%); margin:12px auto 0; overflow:hidden; background:#16171f; border:1px solid #37394a; border-radius:8px; }
+.display-stage:has(.remote-playback) .phase-stage { min-height:92px; padding:14px; }
+.display-question-media :deep(video) { max-height: min(36vh, 320px); object-fit:contain; }
+.display-question-media figcaption { padding:8px 12px; color:#c8cadd; border-top:1px solid #343544; font-size:13px; }
 .q-tag { display: inline-flex; align-items: center; gap: 9px; color: #c4cbff; font-size: 14px; font-weight: 600; }
 .phase-stage { display: grid; min-height: 228px; align-content: center; justify-items: center; gap: 12px; text-align: center; border: 1px solid #343749; border-radius: 9px; padding: 24px 16px; background: radial-gradient(ellipse at 50% 120%,#292e4c,#1a1b23 76%); }
 .phase-stage h3 { max-width: 23ch; margin: 0; font-size: clamp(26px,3.4vw,46px); line-height: 1.12; letter-spacing: -.035em; }

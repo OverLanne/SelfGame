@@ -6,11 +6,11 @@ import MediaView from './MediaView.vue'
 import MediaResize from './MediaResize.vue'
 import UiIcon from './UiIcon.vue'
 import UiDialog from './UiDialog.vue'
-import { mediaPath, type FinalView, type Snapshot } from './api'
+import { mediaPath, type FinalView, type PlaybackState, type Snapshot } from './api'
 import { clockLabel } from './gameLabels'
 
 const props = defineProps<{ final: FinalView; snapshot: Snapshot; connected: boolean; remaining: number | null }>()
-const emit = defineEmits<{command: [type: string, payload?: object]}>()
+const emit = defineEmits<{command: [type: string, payload?: object, phaseId?: string]}>()
 const bet = ref<number>(0)
 const answer = ref('')
 const showList = ref(false)
@@ -22,6 +22,15 @@ function resizable(mime?: string | null) {
 const me = computed(() => props.snapshot.playerId ?? '')
 const host = computed(() => props.snapshot.role === 'host')
 const playerView = computed(() => props.snapshot.role === 'player')
+const display = computed(() => props.snapshot.role === 'display')
+function sharePlayback(asset: string, isAnswer: boolean) {
+  const phaseId = props.snapshot.game?.phaseId
+  return (state: PlaybackState) => {
+    if (host.value && !props.snapshot.game?.paused && props.snapshot.game?.phaseId === phaseId &&
+        (!isAnswer || props.final.revealed?.delta != null))
+      emit('command', 'media.playback', { asset, answer: isAnswer, ...state }, phaseId)
+  }
+}
 const points = computed(() => {
   const score = props.snapshot.game?.scores[me.value] ?? 0
   return Math.min(Math.max(0, score), (props.snapshot.game?.scoreLimit ?? Number.MAX_SAFE_INTEGER) - Math.abs(score))
@@ -80,7 +89,8 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
         <p>{{ final.stage === 'bets' ? 'Ставка не превышает счёт игрока. При нулевом или отрицательном счёте ставка равна 0.' : 'Ответы принимаются индивидуально.' }}</p>
         <div v-if="final.promptPhoto"
           :class="{ 'host-media': host, reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" label="Медиа финального вопроса" :start-ms="final.promptStartMs" :cutoff-ms="final.cutoffMs" :player-playback="playerView" />
+          <MediaView :key="snapshot.game?.phaseId" :src="mediaPath(snapshot,final.promptPhoto)" :mime="final.promptMime" :remote="display"
+            :broadcast="host ? sharePlayback(final.promptPhoto, false) : undefined" :playback="snapshot.game?.mediaPlayback?.prompt" :paused="snapshot.game?.paused" label="Медиа финального вопроса" :start-ms="final.promptStartMs" :cutoff-ms="final.cutoffMs" :player-playback="playerView" />
           <small v-if="playerView && final.promptMime && !final.promptMime.startsWith('image/')">У ведущего</small>
           <div v-if="resizable(final.promptMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
@@ -143,7 +153,8 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
           <small>Последний вопрос</small><h3>{{ final.prompt }}</h3>
           <p>Ответы открываются по одному.</p>
         </template>
-        <MediaView v-if="final.answerPhoto && !(host && final.revealed)" :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" :start-ms="final.answerClip?.startMs" :cutoff-ms="final.answerClip?.endMs" :player-playback="playerView" />
+        <MediaView v-if="final.answerPhoto && !(host && final.revealed)" :key="snapshot.game?.phaseId" :src="mediaPath(snapshot,final.answerPhoto)" :remote="display"
+          :playback="snapshot.game?.mediaPlayback?.answer" :paused="snapshot.game?.paused" :mime="final.answerMime" label="Медиа финального ответа" :start-ms="final.answerClip?.startMs" :cutoff-ms="final.answerClip?.endMs" :player-playback="playerView" />
       </section>
       <section v-if="host && final.revealed && (final.solution || final.answerPhoto)" class="host-answer">
         <div class="answer-toolbar">
@@ -153,7 +164,8 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
           <div class="answer-private"><small>Ответ из пака</small><strong>{{ solutionVisible ? final.solution || 'Медиаответ' : 'Скрыт' }}</strong></div>
         </div>
         <div v-if="solutionVisible && final.answerPhoto" class="host-media" :class="{ reduced: mediaReduced }">
-          <MediaView :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime" label="Медиа финального ответа" :start-ms="final.answerClip?.startMs" :cutoff-ms="final.answerClip?.endMs" />
+          <MediaView :key="snapshot.game?.phaseId" :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime"
+            :broadcast="sharePlayback(final.answerPhoto, true)" :paused="snapshot.game?.paused" label="Медиа финального ответа" :start-ms="final.answerClip?.startMs" :cutoff-ms="final.answerClip?.endMs" />
           <div v-if="resizable(final.answerMime)" class="final-media-actions"><MediaResize v-model:reduced="mediaReduced"/></div>
         </div>
       </section>
@@ -173,7 +185,7 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
             <button class="accept-answer" :disabled="!connected || final.revealed.answer === null" @click="emit('command','final.judge',{correct:true})"><UiIcon name="check"/> Верно <b>+{{ final.revealed.bet }}</b></button>
             <button class="reject-answer" :disabled="!connected" @click="emit('command','final.judge',{correct:false})"><UiIcon name="close"/> Неверно <b>−{{ final.revealed.bet }}</b></button>
           </div>
-          <div v-if="verdict" class="final-verdict" :class="verdict.correct ? 'accept-answer' : 'reject-answer'" role="status">
+          <div v-if="verdict && (host || playerView)" class="final-verdict" :class="verdict.correct ? 'accept-answer' : 'reject-answer'" role="status">
             <UiIcon :name="verdict.correct ? 'check' : 'close'"/><span>{{ verdict.correct ? 'Верно' : 'Неверно' }}</span><b>{{ verdict.label }}</b>
           </div>
           <small v-if="host && verdict" class="final-player-balance">Счёт после ответа · {{ snapshot.game?.scores[final.revealed.player] ?? 0 }}</small>

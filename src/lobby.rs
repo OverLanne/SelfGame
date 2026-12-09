@@ -584,10 +584,7 @@ impl Lobby {
             Session::Host(key) => {
                 !online
                     && room.host_session.as_ref() == Some(key)
-                    && room
-                        .game
-                        .as_mut()
-                        .is_some_and(|game| game.pause_for_host_disconnect(now))
+                    && room.game.as_mut().is_some_and(|game| game.pause(now))
             }
             Session::Display(_) => false,
             Session::Player(key) => {
@@ -1959,7 +1956,6 @@ pub async fn media(
         if inner.id != room {
             return Err(room_missing());
         }
-        let is_player = matches!(&session, Session::Player(_));
         let is_host = match &session {
             Session::Host(key) if inner.host_session.as_ref() == Some(key) => true,
             Session::Player(key) if inner.seats.contains_key(key) => false,
@@ -1974,7 +1970,7 @@ pub async fn media(
             && !inner
                 .game
                 .as_ref()
-                .is_some_and(|game| game.allows_photo(&id, is_host, is_player))
+                .is_some_and(|game| game.allows_photo(&id, is_host))
         {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"));
         }

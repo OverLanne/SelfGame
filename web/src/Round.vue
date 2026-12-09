@@ -2,12 +2,14 @@
 import UiToast from './UiToast.vue'
 import SignalOrder from './SignalOrder.vue'
 import QuizOptions from './QuizOptions.vue'
-import RiskFreeTicket from "./RiskFreeTicket.vue"
+import PlayerIdentity from './PlayerIdentity.vue'
+import SpecialQuestionToast from './SpecialQuestionToast.vue'
+import { topToastRegion } from './toastRegion'
 import QuestionPreparation from "./QuestionPreparation.vue"
 import WarmupDecks from "./WarmupDecks.vue"
 import ConnectionDot from './ConnectionDot.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api, DEFAULT_PLAYER_LIMIT, mediaPath, type GameView, type JournalEntry, type Snapshot } from './api'
+import { api, DEFAULT_PLAYER_LIMIT, mediaPath, type GameView, type JournalEntry, type PlaybackState, type Snapshot } from './api'
 import SpeakerToast from './SpeakerToast.vue'
 import DisplayStage from './DisplayStage.vue'
 import FinalRound from './FinalRound.vue'
@@ -22,7 +24,7 @@ import PlayerRoundScreen from './PlayerRoundScreen.vue'
 import { quantity, scoreLabel } from './gameLabels'
 
 const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number }>()
-const emit = defineEmits<{ command: [type: string, payload?: object]; lobby: [] }>()
+const emit = defineEmits<{ command: [type: string, payload?: object, phaseId?: string]; lobby: [] }>()
 const host = computed(() => props.snapshot.role === 'host')
 const canAdvanceAnnouncement = computed(() => host.value && props.connected && !props.game.paused
   && ['round', 'themes', 'roundComplete'].includes(props.game.phase))
@@ -50,27 +52,44 @@ onUnmounted(() => {
 const display = computed(() => props.snapshot.role === 'display')
 const offlineReadingRecipient = computed(() => props.game.paused && props.game.readingRecipient
   && props.snapshot.players.find(player => player.id === props.game.readingRecipient && !player.connected))
-const displayRace = computed(() => display.value && props.game.phase === 'answer'
+const answerRace = computed(() => (host.value || display.value) && props.game.phase === 'answer'
   && !props.game.publicAnswer && props.game.signalOrder?.length
   ? props.game.phaseId : null)
-const signalCardsVisible = ref(false)
-const showSignalCards = computed(() => !props.game.paused && signalCardsVisible.value)
-watch(displayRace, (race, _, onCleanup) => {
-  signalCardsVisible.value = !!race
+const firstSignalVisible = ref(false)
+const showFirstSignal = computed(() => !props.game.paused && firstSignalVisible.value)
+const showSignalCards = computed(() => display.value && showFirstSignal.value)
+watch(answerRace, (race, _, onCleanup) => {
+  firstSignalVisible.value = !!race
   if (!race) return
-  const timeout = window.setTimeout(() => { signalCardsVisible.value = false }, 6000)
+  const timeout = window.setTimeout(() => { firstSignalVisible.value = false }, 6000)
   onCleanup(() => window.clearTimeout(timeout))
 }, { immediate: true })
+const showSpecialNotice = computed(() => !props.game.paused && !props.game.verdict &&
+  (!!props.game.riskFree && props.game.phase !== 'review' ||
+    !!props.game.auctionResult && ['preparing', 'reading'].includes(props.game.phase)))
 const speakerNotice = computed(() => {
   const game = props.game
-  if (!display.value || game.paused || !game.question) return null
-  if (game.phase === 'answer' && !game.publicAnswer && game.speaker) {
-    const first = showSignalCards.value && game.signalOrder?.[0]?.[0]
+  if (!(host.value || display.value) || game.paused) return null
+  const revealed = game.finalRound?.revealed
+  if (game.phase === 'final' && game.finalRound?.stage === 'reveal' && revealed) {
+    const player = playerName(revealed.player)
+    if (revealed.delta === null) return { kind: 'review' as const, player }
+    const correct = revealed.correct ?? revealed.delta >= 0
+    return { kind: correct ? 'correct' as const : 'incorrect' as const, player, delta: revealed.delta }
+  }
+  if (!game.question) return null
+  if (game.phase === 'answer' && (host.value || !game.publicAnswer) && game.speaker) {
+    const first = showFirstSignal.value && game.signalOrder?.[0]?.[0]
     return { kind: first ? 'signal' as const : 'speaker' as const, player: playerName(first || game.speaker) }
   }
   if (game.verdict && (game.phase === 'review' || game.phase === 'buzz')) {
     const { correct, player, delta } = game.verdict
-    return { kind: correct ? 'correct' as const : 'incorrect' as const, player: playerName(player), delta }
+    return {
+      kind: correct ? 'correct' as const : 'incorrect' as const,
+      player: playerName(player),
+      delta,
+      detail: host.value && game.phase === 'buzz' ? 'Приём сигналов открыт для остальных' : undefined,
+    }
   }
   return null
 })
@@ -86,7 +105,7 @@ const displayStatus = computed(() => {
     case 'field': return 'Выбирает ' + (game.chooser ? playerName(game.chooser) : props.snapshot.hostName)
     case 'reading': return 'Чтение вопроса'
     case 'buzz': return 'Приём сигналов открыт'
-    case 'answer': return game.displaySelection?.recipient && !game.publicAnswer ? 'Отвечает ' + playerName(game.displaySelection.recipient) : game.publicAnswer ? 'Разбор вопроса' : showSignalCards.value ? 'Сигналы приняты' : 'Устный ответ'
+    case 'answer': return game.publicAnswer ? 'Разбор вопроса' : 'Устный ответ'
     case 'review': return game.publicAnswer ? 'Ответ открыт' : 'Разбор вопроса'
     default: return ''
   }
@@ -151,6 +170,13 @@ function timecode(ms: number) {
   return Math.floor(second / 60) + ':' + String(second % 60).padStart(2, '0') + (fraction ? ',' + fraction : '')
 }
 const confirmAction = ref<'publish' | 'skip' | 'finish' | null>(null)
+function sharePlayback(asset: string, answer: boolean) {
+  const phaseId = props.game.phaseId
+  return (state: PlaybackState) => {
+    if (!props.game.paused && props.game.phaseId === phaseId && answer === props.game.publicAnswer)
+      emit('command', 'media.playback', { asset, answer, ...state }, phaseId)
+  }
+}
 const answerVisible = ref(!props.game.question?.options?.length)
 const transferOpen = ref(false)
 const turnRecipient = ref('')
@@ -314,6 +340,9 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
 </script>
 
 <template>
+  <Teleport v-if="playerView && connected && showSpecialNotice" :to="topToastRegion">
+    <SpecialQuestionToast :game="game" :snapshot="snapshot"/>
+  </Teleport>
   <PlayerRoundScreen v-if="playerView && (game.paused || game.event || game.question)" :game="game"
     :snapshot="snapshot" :connected="connected" :remaining="remaining" @command="(type, payload) => emit('command', type, payload)"/>
   <section v-else-if="game.paused && playerView" class="panel pause-stage">
@@ -350,13 +379,13 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
     <div class="round-title" :class="{ 'player-round-meta': playerBoard }">
       <div v-if="!playerView"><small>{{ snapshot.packName }}<template v-if="game.phase === 'roundSummary'"> · {{ roundCountLabel }}</template></small><h1>{{ game.phase === 'finished' ? 'Итоги игры' : game.phase === 'final' ? 'Финал' : game.phase === 'roundSummary' ? (game.round === 0 ? 'Итоги разминки' : 'Промежуточный итог') : roundCountLabel }}</h1></div>
       <div v-else class="player-score"><strong>{{ own?.name }}</strong><small>{{ scoreLabel(points(own?.id || '')) }}</small></div>
+      <div v-if="finalStage && host && connected" class="final-steps"><span v-for="(label, index) in finalStepLabels" :key="label" :class="{ active: finalIndex === index, done: index < finalIndex }"><template v-if="index < finalIndex">✓ </template>{{ label }}</span></div>
       <span v-if="!connected" class="status">Соединение восстанавливается…</span>
+      <SpecialQuestionToast v-else-if="!playerView && showSpecialNotice" :game="game" :snapshot="snapshot"/>
       <SpeakerToast v-else-if="speakerNotice" v-bind="speakerNotice"/>
       <span v-else-if="display && displayStatus" class="display-status">{{ displayStatus }}<small v-if="game.phase === 'building' && !game.paused"> · {{ buildingProgress }}</small></span>
       <small v-else-if="observing">Наблюдаете за партией</small>
       <button v-else-if="game.phase === 'finished' && host" @click="emit('lobby')">В лобби</button>
-      <div v-else-if="finalStage && host" class="final-steps"><span v-for="(label, index) in finalStepLabels" :key="label" :class="{ active: finalIndex === index, done: index < finalIndex }"><template v-if="index < finalIndex">✓ </template>{{ label }}</span></div>
-      <span v-else-if="host && game.phase === 'answer' && !game.paused" class="status">Отвечает <strong>{{ playerName(game.speaker) }}</strong></span>
       <span v-else-if="(game.phase === 'field' || host && game.question) && !playerView" class="status">Выбирает <strong>{{ game.chooser ? playerName(game.chooser) : snapshot.hostName }}</strong></span>
       <small v-else-if="playerView">{{ game.phase === 'final' ? 'Финал' : game.phase === 'finished' ? 'Партия завершена' : roundCountLabel }}</small>
     </div>
@@ -376,17 +405,9 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             <summary v-if="!collapsibleRoster">Игроки <small>{{ results.length }}<template v-if="host"> / {{ snapshot.playerLimit ?? DEFAULT_PLAYER_LIMIT }}</template></small></summary>
             <ol class="players round-roster">
               <li v-for="player in results" :key="player.id" :class="{ selected: rosterSelected(player.id) }">
-                <span>
-                  <span v-if="playerBoard" class="player-avatar" aria-hidden="true">{{ player.name.slice(0, 1).toUpperCase() }}</span>
-                  <span v-else-if="game.finalRound?.betReady.includes(player.id) && game.finalRound.stage === 'bets' || game.finalRound?.answerReady.includes(player.id) && game.finalRound.stage === 'answers'" class="ready-check" aria-label="Готово">✓</span>
-                  <span v-else-if="finalStage" class="player-avatar">{{ player.name.slice(0,1).toUpperCase() }}</span>
-                  <span v-else-if="!host && !player.connected" class="offline" aria-label="Нет соединения" title="Нет соединения">○</span>
-                  <span :class="{ 'final-roster-name': finalStage }">
-                    <span class="roster-identity"><ConnectionDot v-if="host" :connected="player.connected"/><span>{{ player.name }}</span></span>
-                    <small v-if="finalStage && finalStatus(player.id)">{{ finalStatus(player.id) }}</small>
-                  </span>
-                  <span v-if="playerBoard && !player.connected" class="offline" aria-label="Нет соединения" title="Нет соединения">○</span>
-                </span>
+                <PlayerIdentity :player="player" :status="finalStage ? finalStatus(player.id) : game.phase === 'answer' && game.speaker === player.id ? 'Отвечает' : game.phase === 'field' && game.chooser === player.id ? 'Ход игрока' : undefined">
+                  <small v-if="!player.connected && finalStage && finalStatus(player.id)">{{ finalStatus(player.id) }}</small>
+                </PlayerIdentity>
                 <b>{{ points(player.id) }}</b>
               </li>
             </ol>
@@ -405,11 +426,10 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         <button v-if="host && (['cat','auction'].includes(game.phase) || game.phase === 'preparing' && game.riskFree)" type="button" :disabled="!connected" @click="confirmAction = 'skip'">Пропустить вопрос</button>
       </section>
       <FinalRound v-else-if="game.finalRound" :final="game.finalRound" :snapshot="snapshot" :connected="connected" :remaining="remaining"
-        @command="(type, payload) => emit('command', type, payload)" />
+        @command="(type, payload, phaseId) => emit('command', type, payload, phaseId)" />
       <DisplayStage v-else-if="display && (game.event || game.question || game.phase === 'preparing')" :game="game" :snapshot="snapshot" :remaining="remaining"/>
       <section v-else-if="game.phase === 'preparing'" class="panel question-preparing">
-        <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree" intro :title="snapshot.playerId === game.riskFree.recipient ? 'Ваш личный вопрос' : 'Личный вопрос · ' + playerName(game.riskFree.recipient)"/>
-        <QuestionPreparation v-else :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
+        <QuestionPreparation :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
       </section>
       <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ building: game.phase === 'building' }">
         <WarmupDecks v-if="game.round === 0" :player="playerView" :game="game" :connected="connected" :turn="game.phase === 'field' && !playerView ? 'Выбирает ' + (game.chooser ? playerName(game.chooser) : snapshot.hostName) : playerBoardTitle" @choose="column => emit('command','board.choose',{row:0,column})"/>
@@ -473,13 +493,11 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
           <h2>{{ !host && game.publicAnswer ? 'Ответ' : host && questionKind && reading ? questionTitle : 'Вопрос' }}</h2>
           <small v-if="host">{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small><small v-else-if="game.publicAnswer">Показан ведущим</small>
         </div>
-        <div v-if="showSignalCards" class="game-panel-head"><b>Приём сигналов</b><small>Сигналы приняты</small></div>
         <div v-if="!playerView && !(display && (game.publicAnswer || game.phase === 'answer')) && !game.paused && (display || !reading) && (remaining !== null || timerExpired || display && !reviewing)" class="linear-timer">
           <div><small>{{ display ? displayStatus : timerLabel }}</small><strong v-if="clock">{{ clock }}</strong></div><div class="timer-track" :class="{ expired: timerExpired }" role="progressbar" :aria-label="timerLabel" :aria-valuenow="Math.round(buzzProgress)"><i :style="{width:buzzProgress+'%'}"></i></div>
         </div>
         <div class="question-layout-live" :class="{ 'has-rail': readingTimer || judging, 'is-reading': readingTimer, 'is-judging': judging }">
           <div class="question-stack">
-            <RiskFreeTicket v-if="host && game.riskFree" :event="game.riskFree" :title="'Личный вопрос · ' + playerName(game.riskFree.recipient)"/>
             <section class="question-stage" :class="{ 'media-prompt': host && !!hostPromptMedia }">
               <div class="question-meta">
                 <template v-if="host && game.question.topic"><span>{{ game.question.topic }}</span><span aria-hidden="true">/</span></template>
@@ -494,7 +512,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             </section>
             <HostQuestionMedia v-if="host && hostPromptMedia" v-model:reduced="promptReduced"
               :key="playableQuestion ? game.phaseId + ':' + continueRecording : hostPromptMedia" :idle="reviewing && sharedRecording && !continueRecording"
-              :src="mediaPath(snapshot, hostPromptMedia)" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
+              :src="mediaPath(snapshot, hostPromptMedia)" :broadcast="sharePlayback(hostPromptMedia, reviewing && sharedRecording)" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
               :caption="reviewing && sharedRecording ? 'Запись вопроса' : playableQuestion ? (promptCutoff ? 'Фрагмент вопроса' : 'Полный вопрос') : undefined"
               :timecode="promptCutoff ? timecode(promptCutoff) : undefined"
               :full-label="reviewing && sharedRecording && !continueRecording ? continueLabel : showingPrompt && promptCutoff ? 'Отключить таймкод' : undefined"
@@ -506,10 +524,6 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
               @advance="emit('command','phase.advance')"
               @ended="reading && (finishedPrompt = game.phaseId)" />
 
-            <div v-if="game.verdict" class="verdict" :class="{good:game.verdict.correct, 'host-verdict': host}">
-              <div><strong>{{ playerName(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><small v-if="host">{{ game.verdict.correct ? 'Выбирает следующий вопрос' : game.phase === 'buzz' ? 'Приём сигналов открыт для остальных' : 'Попытка завершена' }}</small></div>
-              <div><strong>{{ game.verdict.delta > 0 ? '+' : game.verdict.delta < 0 ? '−' : '' }}{{ Math.abs(game.verdict.delta) }}</strong><small v-if="host">Счёт {{ points(game.verdict.player) }}</small></div>
-            </div>
             <section v-if="host" class="host-answer" :class="{ 'with-media': answerVisible && hostAnswerMedia }">
               <div class="answer-toolbar">
                 <button class="icon-button answer-eye" :title="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-pressed="answerVisible" @click="answerVisible = !answerVisible"><UiIcon :name="answerVisible ? 'eye' : 'eyeOff'"/></button>
@@ -530,7 +544,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 <button v-if="turnCandidates.length" :disabled="!connected || !canConfirmCat" @click="emit('command','cat.assign',{ player:catRecipient })">Сменить получателя</button>
               </div>
               <HostQuestionMedia v-if="answerVisible && hostAnswerMedia" v-model:reduced="answerReduced"
-                :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" :src="mediaPath(snapshot, hostAnswerMedia.id)" :mime="hostAnswerMedia.mime"
+                :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" :key="game.phaseId + hostAnswerMedia.id" :src="mediaPath(snapshot, hostAnswerMedia.id)" :broadcast="sharePlayback(hostAnswerMedia.id, true)" :mime="hostAnswerMedia.mime"
                 side="ответ" :context="questionInfo" :connected="connected" :paused="game.paused" caption="Медиа ответа" />
             </section>
           </div>

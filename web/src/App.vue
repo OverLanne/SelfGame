@@ -961,7 +961,7 @@ function send(type: string, payload: object = {}, phaseId = snapshot.value?.game
     failChannel(socket, 'send_queue')
     return false
   }
-  if (type === 'buzz.lockAck') {
+  if (type === 'buzz.lockAck' || type === 'media.playback') {
     socket.send(JSON.stringify({ id: newId(), type, phaseId, payload }))
     return true
   }
@@ -1178,9 +1178,9 @@ async function copyInvite() {
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav><small v-if="room || snapshot?.role === 'player'" class="header-context player-room-id">Комната <strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
   <UiToast v-if="error" :message="error" @close="error = ''"/>
-  <UiToast v-if="reconnectExhausted || reconnecting" require-action
+  <UiToast v-if="reconnectExhausted || reconnecting" placement="top" require-action
     :message="reconnectExhausted ? 'Связь с сервером потеряна.' : waitingForNetwork ? 'Ожидаем подключения к сети.' : 'Восстанавливаем связь с сервером…'">
-    <button v-if="reconnectExhausted || waitingForNetwork" type="button" @click="reconnectManually">Повторить подключение</button>
+    <button v-if="reconnectExhausted || waitingForNetwork" type="button" class="toast-reconnect" @click="reconnectManually"><UiIcon name="reconnect"/> Повторить подключение</button>
   </UiToast>
   <UiToast v-if="commandNotice" :message="commandNotice" require-action>
     <button type="button" @click="dismissCommandNotice">Проверено</button>

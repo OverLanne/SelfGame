@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import QuizOptions from './QuizOptions.vue'
-import RiskFreeTicket from "./RiskFreeTicket.vue"
+import PlayerIdentity from './PlayerIdentity.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { mediaPath, type GameView, type Snapshot } from './api'
 import { clockLabel, scoreLabel } from './gameLabels'
@@ -88,12 +88,11 @@ function buzz() {
         <PlayerRoster class="player-question-roster" :count="String(roster.length)" label="Игроки и очки">
           <ol class="players">
             <li v-for="player in roster" :key="player.id" :class="{ selected: answering && game.speaker === player.id && !myAnswer }">
-              <strong>{{ player.name }}</strong><small v-if="answering && game.speaker === player.id && !myAnswer && !judge" class="talk-label">отвечает</small><small class="player-question-score">{{ game.scores[player.id] ?? 0 }}</small>
+              <PlayerIdentity :player="player" :status="answering && game.speaker === player.id && !judge ? 'Отвечает' : undefined"/><small class="player-question-score">{{ game.scores[player.id] ?? 0 }}</small>
             </li>
           </ol>
         </PlayerRoster>
         <div class="player-question-body">
-          <RiskFreeTicket v-if="game.riskFree" :event="game.riskFree" :title="game.riskFree.recipient === snapshot.playerId ? 'Ваш личный вопрос' : 'Личный вопрос · ' + name(game.riskFree.recipient)"/>
           <article class="player-question-card">
             <small class="player-kicker">{{ game.question.topic }} <span v-if="game.question.topic" aria-hidden="true">/</span> {{ scoreLabel(game.question.points) }}</small>
             <h1>{{ game.publicAnswer && game.question.answer ? game.question.answer : game.question.prompt }}</h1>

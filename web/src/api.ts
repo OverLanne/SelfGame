@@ -111,7 +111,11 @@ export async function api<T>(path: string, body?: unknown, method = 'POST', opti
 
 export interface WarmupSettings { enabled: boolean; topic: string | null; counts: number[] }
 export interface WarmupTopic { id: string; name: string; counts: number[] }
+export interface PlaybackState { playing: boolean; positionMs: number }
+
 export interface GameView {
+  mediaPlayback?: { prompt: PlaybackState | null; answer: PlaybackState | null } | null
+  auctionResult?: { winner: string | null; points: number } | null
   riskFreeOpened?: number | null
   riskFree?: { recipient: string; nominal: number; topic: string } | null
   warmupTopics?: WarmupTopic[] | null

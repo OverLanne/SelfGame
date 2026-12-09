@@ -47,7 +47,6 @@
 .player-question-roster { grid-row: 2 / span 2; }
 .player-question-roster .player-roster-scroll .players li { min-height: 34px; }
 .player-question-score { margin-left: auto; font-variant-numeric: tabular-nums; }
-.player-question-roster .talk-label { color: #bfcbff; font-size: 10px; }
 .player-question-card,.player-question-dock {
   grid-column: 2;
   min-width: 0;
