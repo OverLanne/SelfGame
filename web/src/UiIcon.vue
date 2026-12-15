@@ -1,6 +1,7 @@
 <script setup lang="ts">
 defineProps<{ name: keyof typeof paths }>()
 const paths = {
+  swap: 'M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4',
   archive: 'M4 3h16v5H4zM5 8v12h14V8M10 12h4',
   minimize: 'M5 17h14',
   shield: 'M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6z M8 12l3 3 5-6',

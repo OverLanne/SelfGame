@@ -640,3 +640,125 @@ test('Зависшая отправка ZIP останавливается, по
   assert.equal(await page.evaluate(() => window.uploadAttempts), 2)
   assert.equal(await page.locator('.archive-modal').count(), 0)
 })
+
+async function mediaEditor(t, quiz = false) {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage(quiz ? { hasTouch: true, viewport: { width: 390, height: 844 } } : {})
+  page.setDefaultTimeout(4000)
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор' }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  if (quiz) {
+    await page.locator('.wizard-steps button').nth(1).click()
+    await page.locator('.topic-gear').first().click()
+    await page.locator('.topic-rules-dialog label').filter({ hasText: 'Викторина' }).click()
+    await page.locator('.topic-rules-dialog .primary').click()
+  }
+  await page.locator('.wizard-steps button').nth(2).click()
+  await page.locator('.round-selection button').first().click()
+  await page.locator('.selection-grid:not(.round-selection) button').first().click()
+  const editor = page.locator('.question-editor')
+  const prompt = editor.locator('.builder-panel').first()
+  const answer = editor.locator('.builder-panel').last()
+  const uploads = []
+  const swaps = []
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('request', req => {
+    if (req.method() === 'PATCH' && req.postDataJSON().type === 'swapMedia') swaps.push(req.postDataJSON().operationId)
+    if (req.method() === 'POST' && req.url().endsWith('/assets')) uploads.push(req.url())
+  })
+  async function attach(side, color) {
+    await side.locator('.attach-media').last().click()
+    const dialog = page.locator('.builder-media-dialog')
+    const png = await page.evaluate(fill => {
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = fill
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      return canvas.toDataURL().split(',')[1]
+    }, color)
+    await dialog.locator('input[type=file]').setInputFiles({
+      name: 'test.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+    })
+    await dialog.getByRole('button', { name: 'Сохранить' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    return side.locator('.attachment-thumb img').getAttribute('src')
+  }
+  return { page, editor, prompt, answer, uploads, swaps, errors, attach }
+}
+
+test('Перетаскивание переносит и меняет вложения местами без повторной загрузки', { timeout: 30000 }, async t => {
+  const { page, editor, prompt, answer, uploads, swaps, errors, attach } = await mediaEditor(t)
+  const first = await attach(prompt, 'red')
+  await prompt.locator('.attachment-thumb').dragTo(page.locator('#editor-prompt'), { steps: 8 })
+  assert.equal(await prompt.locator('.attachment-thumb img').getAttribute('src'), first)
+  assert.equal(await page.locator('.builder-media-dialog').count(), 0)
+  await prompt.locator('.attachment-thumb').dragTo(answer.locator('.attach-media').last(), { steps: 10 })
+  assert.equal(await answer.locator('.attachment-thumb img').getAttribute('src'), first)
+  assert.equal(swaps.length, 1)
+  const second = await attach(prompt, 'blue')
+  assert.notEqual(first, second)
+  await answer.locator('.attachment-settings').dragTo(prompt.locator('.attachment-settings'))
+  await prompt.locator('img[src="' + first + '"]').waitFor()
+  assert.equal(await answer.locator('.attachment-thumb img').getAttribute('src'), second)
+  assert.equal(swaps.length, 2)
+  const active = () => editor.evaluate(el => el.getAnimations({ subtree: true }).filter(a => a.id === 'media-swap').length)
+  // Swap again before the previous animation ends. Only the current pair should move.
+  for (let i = 0; i < 8; i++) {
+    await answer.locator('.attachment-swap').press('Enter')
+    await answer.locator('img[src="' + (i % 2 ? second : first) + '"]').waitFor()
+    assert.ok(await active() <= 2)
+  }
+  await editor.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).filter(a => a.id === 'media-swap').map(a => a.finished)))
+  assert.equal(await active(), 0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await answer.locator('.attachment-swap').press('Enter')
+  await answer.locator('img[src="' + first + '"]').waitFor()
+  assert.equal(await active(), 0)
+  assert.equal(swaps.length, 11)
+  assert.equal(new Set(swaps).size, 11)
+  assert.equal(uploads.length, 2)
+  assert.equal(await editor.locator('.drop-hint, .moving, .attachment-settings[style*="transform"]').count(), 0)
+  assert.deepEqual(errors, [])
+  await answer.locator('.attachment-settings').click()
+  await page.locator('.builder-media-dialog').waitFor()
+})
+
+test('Викторина на телефоне отменяет жест и останавливает отрисовку после обмена', { timeout: 20000 }, async t => {
+  const { page, editor, prompt, answer, swaps, errors, attach } = await mediaEditor(t, true)
+  await editor.locator('.quiz-editor').waitFor()
+  const first = await attach(prompt, 'red')
+  const second = await attach(answer, 'blue')
+  await editor.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  const from = await prompt.locator('.attachment-thumb').boundingBox()
+  const to = await answer.locator('.attachment-settings').boundingBox()
+  const client = await page.context().newCDPSession(page)
+  const touch = (type, box) => client.send('Input.dispatchTouchEvent', {
+    type, touchPoints: box ? [{ x: box.x + 15, y: box.y + 15 }] : [],
+  })
+  for (const stop of ['touchCancel', 'touchEnd']) {
+    await touch('touchStart', from)
+    await touch('touchMove', to)
+    await editor.locator('.drop-hint').waitFor()
+    await touch(stop)
+    await editor.locator('.drop-hint').waitFor({ state: 'hidden' })
+    if (stop === 'touchCancel') assert.equal(swaps.length, 0)
+  }
+  await answer.locator('img[src="' + first + '"]').waitFor()
+  assert.equal(await prompt.locator('.attachment-thumb img').getAttribute('src'), second)
+  const changes = await editor.evaluate(async el => {
+    await Promise.all(el.getAnimations({ subtree: true }).filter(a => a.id === 'media-swap').map(a => a.finished))
+    let mutations = 0
+    const observer = new MutationObserver(records => { mutations += records.length })
+    observer.observe(el, { subtree: true, attributes: true, childList: true, characterData: true })
+    for (let i = 0; i < 10; i++) await new Promise(resolve => requestAnimationFrame(resolve))
+    observer.disconnect()
+    return mutations
+  })
+  assert.equal(changes, 0)
+  assert.equal(swaps.length, 1)
+  assert.deepEqual(errors, [])
+})

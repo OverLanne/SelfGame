@@ -903,15 +903,56 @@ async function uploadMedia(file: File) {
   }, { timeoutMs: archiveTimeoutMs })
 }
 
-const removingMedia = ref(false)
-async function removePhoto(side: 'prompt' | 'answer') {
+const questionEditor = ref<HTMLElement>()
+const changingMedia = ref(false)
+function mediaPositions() {
+  const editor = questionEditor.value
+  if (!editor) return []
+  // A second swap can start while the previous transition is still running.
+  for (const animation of editor.getAnimations({ subtree: true })) {
+    if (animation.id === 'media-swap') animation.cancel()
+  }
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return []
+  const root = editor.getBoundingClientRect()
+  return Array.from(editor.querySelectorAll<HTMLElement>('.attachment-tile'), tile => {
+    const box = tile.getBoundingClientRect()
+    return { tile, x: box.left - root.left, y: box.top - root.top, width: box.width }
+  })
+}
+
+function animateSwap(before: ReturnType<typeof mediaPositions>) {
+  const after = mediaPositions()
+  if (!before.length || before.length !== after.length) return
+  after.reverse().forEach(({ tile, x, y, width }, i) => {
+    const from = before[i]
+    if (!width || !from.width) return
+    const dx = from.x - x, dy = from.y - y
+    const bend = after.length > 1 ? Math.sign(dy) * 12 : 0
+    tile.animate([
+      { transform: `translate(${dx}px,${dy}px) scaleX(${from.width / width})`, opacity: .55 },
+      { transform: `translate(${dx / 2 + bend}px,${dy / 2}px) scaleX(${(1 + from.width / width) / 2})`, borderColor: '#939eff', opacity: .9 },
+      { transform: 'none', opacity: 1 },
+    ], { id: 'media-swap', duration: 360, easing: 'cubic-bezier(.22,.65,.25,1)' })
+  })
+}
+const draggingMedia = ref<Side>()
+const mediaOver = ref<Side>()
+const bothMedia = computed(() => !!current.value?.question?.promptPhoto && !!current.value.question.answerPhoto)
+async function changeMedia(action: Side | 'swap') {
   const questionId = current.value?.question?.id
-  if (!questionId || saving.value || removingMedia.value) return
-  removingMedia.value = true
+  if (!questionId || saving.value || changingMedia.value) return
+  changingMedia.value = true
   try {
     if (!await saveQuestion() || current.value?.question?.id !== questionId) return
-    await patch('setPhoto', { questionId, answer: side === 'answer', photoId: null })
-  } finally { removingMedia.value = false }
+    if (action !== 'swap') {
+      await patch('setPhoto', { questionId, answer: action === 'answer', photoId: null })
+      return
+    }
+    const before = mediaPositions()
+    if (!await patch('swapMedia', { questionId })) return
+    await nextTick()
+    if (current.value?.question?.id === questionId) animateSwap(before)
+  } finally { changingMedia.value = false }
 }
 
 const savePicker = (window as Window & { showSaveFilePicker?: (options: object) => Promise<SaveHandle> }).showSaveFilePicker
@@ -1228,15 +1269,16 @@ async function close() {
               </div>
             </div>
           </aside>
-          <section class="question-editor" :class="{ 'quiz-list-editor': topic?.quizCount }">
+          <section ref="questionEditor" class="question-editor" :class="{ 'quiz-list-editor': topic?.quizCount }">
             <div class="builder-panel">
               <QuestionFields :key="topicId + slotIndex" v-model="promptExplanation" side="prompt" @update:model-value="scheduleSave">
                 <template #text>
                   <div class="question-label"><label for="editor-prompt">Вопрос</label><button v-if="canRemoveQuestion" class="entry-cross remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion"><UiIcon name="close"/></button></div>
                   <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
                 </template>
-                <AttachmentTile :busy="saving || removingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
-                  :mime="current.question?.promptMime" @remove="removePhoto('prompt')" @open="openMedia('prompt')" />
+                <AttachmentTile side="prompt" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
+                  :busy="saving || changingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
+                  :mime="current.question?.promptMime" @remove="changeMedia('prompt')" @open="openMedia('prompt')" />
               </QuestionFields>
             </div>
             <section v-if="topic?.quizCount" class="builder-panel quiz-editor">
@@ -1253,10 +1295,11 @@ async function close() {
               <div class="quiz-solution-media">
                 <QuestionFields :key="topicId + slotIndex" v-model="explanation" side="answer" @update:model-value="scheduleSave">
                   <template #media-heading><h3>Медиа правильного ответа</h3></template>
-                  <AttachmentTile :busy="saving || removingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                  <AttachmentTile side="answer" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
+                  :busy="saving || changingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
                     :mime="current.question?.answerMime" :caption="sharedPrompt ? 'Та же запись' : 'Отдельный файл'"
                     :detail="sharedPrompt ? 'С ' + mediaTime(storedClip('answer').startMs) + (storedClip('answer').endMs == null ? ' до конца' : ' по ' + mediaTime(storedClip('answer').endMs!)) : undefined"
-                    @remove="removePhoto('answer')" @open="openMedia('answer')" />
+                    @remove="changeMedia('answer')" @open="openMedia('answer')" />
                 </QuestionFields>
               </div>
             </section>
@@ -1266,8 +1309,9 @@ async function close() {
                   <div class="question-label"><label for="editor-answer">Ответ</label></div>
                   <textarea id="editor-answer" v-model="answer" maxlength="4000" @input="scheduleSave"></textarea>
                 </template>
-                <AttachmentTile :busy="saving || removingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
-                  :mime="current.question?.answerMime" @remove="removePhoto('answer')" @open="openMedia('answer')" />
+                <AttachmentTile side="answer" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
+                  :busy="saving || changingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                  :mime="current.question?.answerMime" @remove="changeMedia('answer')" @open="openMedia('answer')" />
               </QuestionFields>
             </div>
           </section>
@@ -1380,7 +1424,7 @@ async function close() {
     </template>
     <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" :disabled="saving" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
-    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="saving || removingMedia" @click="removePhoto(mediaSide)"><UiIcon name="trash"/> Удалить</button><button :disabled="saving" @click="closeMedia">Отмена</button><button class="primary" :disabled="saving || !selectedMedia" @click="saveMedia">Сохранить</button></template>
+    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="saving || changingMedia" @click="changeMedia(mediaSide)"><UiIcon name="trash"/> Удалить</button><button :disabled="saving" @click="closeMedia">Отмена</button><button class="primary" :disabled="saving || !selectedMedia" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
   <UiDialog v-if="active && rules" title="Настройки темы" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
     <h3 class="rules-topic-name"><small>Тема</small>{{ rules.name }}</h3>

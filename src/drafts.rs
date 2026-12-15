@@ -378,6 +378,9 @@ enum Edit {
         prompt_clip: Option<crate::pack::MediaClip>,
         answer_clip: Option<crate::pack::MediaClip>,
     },
+    SwapMedia {
+        question_id: Uuid,
+    },
     SetMediaClips {
         question_id: Uuid,
         prompt_clip: Option<crate::pack::MediaClip>,
@@ -713,6 +716,18 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             } else {
                 question.prompt_photo = photo_id
             }
+        }
+        Edit::SwapMedia { question_id } => {
+            let card = draft
+                .topics
+                .iter_mut()
+                .flat_map(|topic| &mut topic.questions)
+                .find(|q| q.id == question_id)
+                .ok_or_else(missing)?;
+            card.migrate_cutoff();
+            std::mem::swap(&mut card.prompt_photo, &mut card.answer_photo);
+            std::mem::swap(&mut card.prompt_mime, &mut card.answer_mime);
+            std::mem::swap(&mut card.prompt_clip, &mut card.answer_clip);
         }
         Edit::SetMediaClips {
             question_id,
@@ -1105,8 +1120,7 @@ async fn preview_photo(
 mod tests {
     use super::*;
 
-    #[test]
-    fn cutoff_is_only_editable_for_a_shared_recording() {
+    fn recording_draft() -> (Draft, Uuid) {
         let mut draft = Draft::new("Пак".into());
         let question_id = Uuid::new_v4();
         draft.topics.push(Topic {
@@ -1136,6 +1150,31 @@ mod tests {
                 cutoff_ms: None,
             }],
         });
+        (draft, question_id)
+    }
+
+    #[test]
+    fn swap_moves_media_and_preserves_legacy_shared_intervals() {
+        let (mut draft, question_id) = recording_draft();
+        let swap = || Edit::SwapMedia { question_id };
+        edit(&mut draft, swap()).unwrap();
+        let q = &mut draft.topics[0].questions[0];
+        assert_eq!(q.answer_photo.as_deref(), Some("recording"));
+        assert_eq!(q.answer_mime.as_deref(), Some("audio/wav"));
+        assert!(q.prompt_photo.is_none() && q.prompt_mime.is_none());
+        q.prompt_photo = q.answer_photo.clone();
+        q.prompt_mime = q.answer_mime.clone();
+        q.cutoff_ms = Some(1500);
+        edit(&mut draft, swap()).unwrap();
+        let q = &draft.topics[0].questions[0];
+        assert_eq!(q.clip(false).start_ms, 1500);
+        assert_eq!(q.clip(true).end_ms, Some(1500));
+        assert!(q.cutoff_ms.is_none());
+    }
+
+    #[test]
+    fn cutoff_is_only_editable_for_a_shared_recording() {
+        let (mut draft, question_id) = recording_draft();
         let set_cutoff = || Edit::SetCutoff {
             question_id,
             cutoff_ms: Some(1500),
