@@ -6,6 +6,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
 import PlayerQuestionPreview from './PlayerQuestionPreview.vue'
 import HostQuestionMedia from './HostQuestionMedia.vue'
+import QuestionFields from './QuestionFields.vue'
 import AttachmentTile from './AttachmentTile.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
@@ -40,6 +41,8 @@ const topicId = ref('')
 const slotIndex = ref(0)
 const prompt = ref('')
 const answer = ref('')
+const promptExplanation = ref('')
+const explanation = ref('')
 const options = ref<string[]>([])
 const correct = ref<number | null>(null)
 const optionInputs = ref<HTMLInputElement[]>([])
@@ -193,7 +196,7 @@ const matrixStatus = {
 }
 function cardStatus(question?: Question, item = topic.value): keyof typeof matrixStatus {
   if (complete(question, item)) return 'done'
-  return question?.quiz?.options.length || question?.prompt.trim() || question?.answer.trim() || question?.promptPhoto || question?.answerPhoto ? 'partial' : 'empty'
+  return question?.quiz?.options.length || question?.prompt.trim() || question?.answer.trim() || question?.promptExplanation?.trim() || question?.explanation?.trim() || question?.promptPhoto || question?.answerPhoto ? 'partial' : 'empty'
 }
 // The editor also lists hidden topics. Review and the matrix share only playable rows.
 const reviewRows = computed(() => activeTopics.value.map(item => {
@@ -600,6 +603,8 @@ function trackTopicSave(operation: Promise<boolean>) {
 function loadFields() {
   prompt.value = current.value?.question?.prompt ?? ''
   answer.value = current.value?.question?.answer ?? ''
+  promptExplanation.value = current.value?.question?.promptExplanation ?? ''
+  explanation.value = current.value?.question?.explanation ?? ''
   const quiz = current.value?.question?.quiz
   options.value = quiz ? [...quiz.options] : answer.value ? [answer.value] : []
   correct.value = quiz ? quiz.correct : answer.value ? 0 : null
@@ -614,14 +619,17 @@ function saveQuestion() {
     while (dirty.value && current.value && topic.value) {
       const savedPrompt = prompt.value
       const savedAnswer = answer.value
+      const savedPromptExplanation = promptExplanation.value
+      const savedExplanation = explanation.value
       const quiz = topic.value.quizCount ? { options: [...options.value], correct: correct.value } : undefined
       const questionId = current.value.question?.id ?? newId()
       if (!await patch('upsertQuestion', {
         topicId: topic.value.id, questionId, difficulty: current.value.difficulty, slot: current.value.slot,
-        prompt: savedPrompt, answer: savedAnswer, quiz,
+        prompt: savedPrompt, promptExplanation: savedPromptExplanation, answer: savedAnswer, explanation: savedExplanation, quiz,
       })) { if (!conflict.value) autosaveFailed.value = true; return false }
       autosaveFailed.value = false
-      dirty.value = prompt.value !== savedPrompt || answer.value !== savedAnswer
+      dirty.value = prompt.value !== savedPrompt || promptExplanation.value !== savedPromptExplanation
+        || answer.value !== savedAnswer || explanation.value !== savedExplanation
         || !!quiz && (quiz.correct !== correct.value || JSON.stringify(quiz.options) !== JSON.stringify(options.value))
     }
     return true
@@ -1126,10 +1134,14 @@ async function close() {
           </aside>
           <section class="question-editor" :class="{ 'quiz-list-editor': topic?.quizCount }">
             <div class="builder-panel">
-              <div class="question-label"><label for="editor-prompt">Вопрос</label><button v-if="canRemoveQuestion" class="entry-cross remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion"><UiIcon name="close"/></button></div>
-              <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
-              <AttachmentTile :busy="saving || removingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
-                :mime="current.question?.promptMime" @remove="removePhoto('prompt')" @open="openMedia('prompt')" />
+              <QuestionFields :key="topicId + slotIndex" v-model="promptExplanation" side="prompt" @update:model-value="scheduleSave">
+                <template #text>
+                  <div class="question-label"><label for="editor-prompt">Вопрос</label><button v-if="canRemoveQuestion" class="entry-cross remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion"><UiIcon name="close"/></button></div>
+                  <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
+                </template>
+                <AttachmentTile :busy="saving || removingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
+                  :mime="current.question?.promptMime" @remove="removePhoto('prompt')" @open="openMedia('prompt')" />
+              </QuestionFields>
             </div>
             <section v-if="topic?.quizCount" class="builder-panel quiz-editor">
               <div class="section-heading"><h3>Варианты ответа</h3><small>{{ options.length }} из {{ topic.quizCount }}</small></div>
@@ -1143,18 +1155,24 @@ async function close() {
               <small v-if="new Set(options.filter(s => s.trim()).map(s => s.trim().toLowerCase())).size !== options.filter(s => s.trim()).length">Варианты должны отличаться.</small>
               <button v-if="canAddOption" type="button" class="quiz-add" @click="addOption"><UiIcon name="plus"/> Добавить вариант</button>
               <div class="quiz-solution-media">
-                <h3>Медиа правильного ответа</h3>
-                <AttachmentTile :busy="saving || removingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
-                  :mime="current.question?.answerMime" :caption="sharedPrompt ? 'Та же запись' : 'Отдельный файл'"
-                  :detail="sharedPrompt ? 'С ' + mediaTime(storedClip('answer').startMs) + (storedClip('answer').endMs == null ? ' до конца' : ' по ' + mediaTime(storedClip('answer').endMs!)) : undefined"
-                  @remove="removePhoto('answer')" @open="openMedia('answer')" />
+                <QuestionFields :key="topicId + slotIndex" v-model="explanation" side="answer" @update:model-value="scheduleSave">
+                  <template #media-heading><h3>Медиа правильного ответа</h3></template>
+                  <AttachmentTile :busy="saving || removingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                    :mime="current.question?.answerMime" :caption="sharedPrompt ? 'Та же запись' : 'Отдельный файл'"
+                    :detail="sharedPrompt ? 'С ' + mediaTime(storedClip('answer').startMs) + (storedClip('answer').endMs == null ? ' до конца' : ' по ' + mediaTime(storedClip('answer').endMs!)) : undefined"
+                    @remove="removePhoto('answer')" @open="openMedia('answer')" />
+                </QuestionFields>
               </div>
             </section>
             <div v-else class="builder-panel">
-              <div class="question-label"><label for="editor-answer">Ответ</label></div>
-              <textarea id="editor-answer" v-model="answer" maxlength="4000" @input="scheduleSave"></textarea>
-              <AttachmentTile :busy="saving || removingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
-                :mime="current.question?.answerMime" @remove="removePhoto('answer')" @open="openMedia('answer')" />
+              <QuestionFields :key="topicId + slotIndex" v-model="explanation" side="answer" @update:model-value="scheduleSave">
+                <template #text>
+                  <div class="question-label"><label for="editor-answer">Ответ</label></div>
+                  <textarea id="editor-answer" v-model="answer" maxlength="4000" @input="scheduleSave"></textarea>
+                </template>
+                <AttachmentTile :busy="saving || removingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                  :mime="current.question?.answerMime" @remove="removePhoto('answer')" @open="openMedia('answer')" />
+              </QuestionFields>
             </div>
           </section>
         </div>
@@ -1286,8 +1304,8 @@ async function close() {
       </div>
     </template>
     <PlayerQuestionPreview v-if="previewPlayer" :resolve-media="photoPath" :question="{
-      topic: topic?.name, points: 100, prompt: prompt || 'Текст вопроса ещё не введён',
-      answer: answer || 'Ответ ещё не введён', options: topic?.quizCount ? options : null,
+      topic: topic?.name, points: 100, promptExplanation, prompt: prompt || 'Текст вопроса ещё не введён',
+      answer: answer || 'Ответ ещё не введён', explanation, options: topic?.quizCount ? options : null,
       promptPhoto: current.question?.promptPhoto ?? null, promptMime: current.question?.promptMime ?? null,
       answerPhoto: current.question?.answerPhoto ?? null, answerMime: current.question?.answerMime ?? null,
       promptStartMs: storedClip('prompt').startMs, cutoffMs: storedClip('prompt').endMs, answerClip: storedClip('answer')
@@ -1296,7 +1314,8 @@ async function close() {
       <section class="question-stage" :class="{ 'media-prompt': current.question?.promptPhoto }">
         <div class="question-meta"><span>{{ topic?.name }}</span><span aria-hidden="true">/</span><span>{{ { easy: 'Лёгкий вопрос', medium: 'Средний вопрос', hard: 'Сложный вопрос' }[current.difficulty] }}</span></div>
         <h3>{{ prompt || 'Текст вопроса ещё не введён' }}</h3>
-              <QuizOptions v-if="topic?.quizCount" :options="options"/>
+        <p v-if="promptExplanation.trim()" class="answer-explanation">{{ promptExplanation }}</p>
+        <QuizOptions v-if="topic?.quizCount" :options="options"/>
       </section>
       <HostQuestionMedia v-if="current.question?.promptPhoto" v-model:reduced="previewPromptReduced"
         :src="photoPath(current.question.promptPhoto)" :mime="current.question.promptMime" side="вопрос" :context="topic?.name ?? ''" connected
@@ -1304,7 +1323,7 @@ async function close() {
         :full-label="previewCutoff ? 'Отключить таймкод' : undefined" @full="previewFullRecording = true"/>
       <section class="host-answer" :class="{ 'with-media': current.question?.answerPhoto }">
         <div class="answer-toolbar">
-          <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answer || 'Ответ ещё не введён' }}</strong></div>
+          <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answer || 'Ответ ещё не введён' }}</strong><p v-if="explanation.trim()" class="answer-explanation">{{ explanation }}</p></div>
           <button type="button" class="inline-icon" @click="previewOpen = false"><UiIcon name="back"/> Вернуться к редактированию</button>
         </div>
         <HostQuestionMedia v-if="current.question?.answerPhoto" v-model:reduced="previewAnswerReduced"

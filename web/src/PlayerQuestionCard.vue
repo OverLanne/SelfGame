@@ -23,6 +23,8 @@ const isClip = computed(() => !!(props.question.cutoffMs || props.question.promp
   <article class="player-question-card">
     <small class="player-kicker">{{ question.topic }} <span v-if="question.topic" aria-hidden="true">/</span> {{ scoreLabel(question.points) }}</small>
     <h1>{{ published && question.answer ? question.answer : question.prompt }}</h1>
+    <p v-if="!published && question.promptExplanation" class="answer-explanation">{{ question.promptExplanation }}</p>
+    <p v-if="published && question.explanation" class="answer-explanation">{{ question.explanation }}</p>
     <QuizOptions v-if="!published" :options="question.options"/>
     <figure v-if="published ? question.answerPhoto : question.promptPhoto" class="player-question-media"
       :class="{ 'player-question-photo': !published && !audio && !video }">

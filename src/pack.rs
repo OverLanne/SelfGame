@@ -78,6 +78,8 @@ impl Warmup {
                             && q.quiz.as_ref().is_none_or(QuizAnswers::valid)
                             && q.prompt.chars().count() <= 4000
                             && q.answer.chars().count() <= 4000
+                            && q.prompt_explanation.chars().count() <= 4000
+                            && q.explanation.chars().count() <= 4000
                     })
             })
     }
@@ -151,6 +153,10 @@ pub struct Question {
     pub slot: Option<usize>,
     pub prompt: String,
     pub answer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt_explanation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub explanation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiz: Option<QuizAnswers>,
     #[serde(default)]

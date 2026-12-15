@@ -504,6 +504,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 <span>{{ !host && game.question.topic ? game.question.topic + ' / ' : '' }}{{ game.question.points }} очков</span>
               </div>
               <h3>{{ !host && game.publicAnswer && game.question.answer || game.question.prompt }}</h3>
+              <p v-if="(host || !game.publicAnswer) && game.question.promptExplanation" class="answer-explanation">{{ game.question.promptExplanation }}</p>
               <QuizOptions v-if="host || !game.publicAnswer" :options="game.question.options"/>
               <MediaView v-if="!host && game.question.promptPhoto && !game.publicAnswer && !playableQuestion"
                 :src="mediaPath(snapshot,game.question.promptPhoto)" :mime="game.question.promptMime" label="Медиа вопроса" />
@@ -527,7 +528,9 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             <section v-if="host" class="host-answer" :class="{ 'with-media': answerVisible && hostAnswerMedia }">
               <div class="answer-toolbar">
                 <button class="icon-button answer-eye" :title="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="answerVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-pressed="answerVisible" @click="answerVisible = !answerVisible"><UiIcon :name="answerVisible ? 'eye' : 'eyeOff'"/></button>
-                <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answerVisible ? game.question.answer : 'Скрыт' }}</strong></div>
+                <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answerVisible ? game.question.answer : 'Скрыт' }}</strong>
+                  <p v-if="answerVisible && game.publicAnswer && game.question.explanation" class="answer-explanation">{{ game.question.explanation }}</p>
+                </div>
                 <button v-if="game.phase === 'reading' && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">Открыть приём сигналов</button>
                 <button v-if="!game.publicAnswer && !game.paused && (reviewing || game.phase === 'answer' && timerExpired)" class="inline-icon" :disabled="!connected" @click="game.verdict?.correct ? emit('command', 'answer.publish') : confirmAction = 'publish'"><UiIcon name="share"/> Показать ответ</button>
                 <span v-if="game.publicAnswer" class="published-answer" role="status">Ответ отображён</span>

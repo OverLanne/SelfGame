@@ -679,9 +679,11 @@ impl Game {
         let question = visible.then(|| {
             json!({
                 "prompt": self.current().question.prompt,
+                "promptExplanation": self.current().question.prompt_explanation,
                 "options": self.current().question.quiz.as_ref().map(|quiz| &quiz.options),
                 "topic":self.board.rounds[self.round][self.selection.0].name,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
+                "explanation": self.public_answer.then(|| &self.current().question.explanation),
                 "points": self.question_price(),
             "promptPhoto": self.current().question.prompt_photo.as_deref(),
             "promptMime": self.current().question.prompt_mime,
@@ -1593,6 +1595,8 @@ mod tests {
             slot: None,
             prompt: "Вопрос".into(),
             answer: "Ответ".into(),
+            prompt_explanation: String::new(),
+            explanation: String::new(),
             prompt_photo: None,
             answer_photo: None,
             prompt_mime: None,
@@ -2432,7 +2436,11 @@ mod tests {
                 single_answer: false,
                 name: "Тема".into(),
                 cells: vec![Cell {
-                    question: question(),
+                    question: Question {
+                        prompt_explanation: "Уточнение".into(),
+                        explanation: "Пояснение".into(),
+                        ..question()
+                    },
                     used: false,
                     event: None,
                 }],
@@ -2468,6 +2476,8 @@ mod tests {
         for (host, player) in roles {
             let view = game.view(host, player, reveal);
             assert_eq!(view["phase"], "reading");
+            assert_eq!(view["question"]["promptExplanation"], "Уточнение");
+            assert!(view["question"]["explanation"].is_null());
             assert!(view["question"]["prompt"].is_string());
             assert_eq!(view["remainingMs"], 8000);
         }
@@ -2479,6 +2489,12 @@ mod tests {
         assert!(command(&mut game, Action::Advance {}, None, &seats, &seats, review).is_err());
         command(&mut game, Action::Publish {}, None, &seats, &seats, review).unwrap();
         assert!(game.view(false, None, review)["question"]["answer"].is_string());
+        for (host, player) in roles {
+            assert_eq!(
+                game.view(host, player, review)["question"]["explanation"],
+                "Пояснение"
+            );
+        }
         command(&mut game, Action::Advance {}, None, &seats, &seats, review).unwrap();
     }
 

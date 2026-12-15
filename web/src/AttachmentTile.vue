@@ -31,7 +31,6 @@ const format = computed(() => props.mime === 'video/x-matroska' ? 'MKV' : props.
 </template>
 
 <style scoped>
-.attachment-line .attach-media { width:100%; padding:10px 12px; text-align:left; background:#202029; border-style:dashed; }
 .attachment-tile { display:flex; align-items:center; width:100%; min-width:0; gap:4px; padding:4px; border:1px solid #35353d; border-radius:8px; background:#202029; }
 .attachment-tile button { display:flex; align-items:center; justify-content:center; border:1px solid transparent; background:transparent; }
 .attachment-tile .attachment-settings { flex:1; min-width:0; gap:10px; padding:2px 8px 2px 2px; text-align:left; }

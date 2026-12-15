@@ -367,6 +367,8 @@ enum Edit {
         slot: Option<usize>,
         prompt: Option<String>,
         answer: Option<String>,
+        prompt_explanation: Option<String>,
+        explanation: Option<String>,
         quiz: Option<crate::pack::QuizAnswers>,
     },
     SetPhoto {
@@ -608,6 +610,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             slot,
             prompt,
             answer,
+            prompt_explanation,
+            explanation,
             quiz,
         } => {
             if draft.topics.iter().any(|topic| {
@@ -642,6 +646,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                         slot,
                         prompt: String::new(),
                         answer: String::new(),
+                        prompt_explanation: String::new(),
+                        explanation: String::new(),
                         prompt_photo: None,
                         answer_photo: None,
                         prompt_mime: None,
@@ -661,6 +667,12 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             }
             if let Some(answer) = answer {
                 question.answer = trim_limit(answer, 4000)?;
+            }
+            if let Some(text) = prompt_explanation {
+                question.prompt_explanation = trim_limit(text, 4000)?;
+            }
+            if let Some(explanation) = explanation {
+                question.explanation = trim_limit(explanation, 4000)?;
             }
             if let Some(quiz) = quiz {
                 if !quiz.valid() {
@@ -1113,6 +1125,8 @@ mod tests {
                 slot: Some(0),
                 prompt: "Вопрос".into(),
                 answer: "Ответ".into(),
+                prompt_explanation: String::new(),
+                explanation: String::new(),
                 prompt_photo: Some("recording".into()),
                 answer_photo: None,
                 prompt_mime: Some("audio/wav".into()),

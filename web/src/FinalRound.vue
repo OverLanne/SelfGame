@@ -85,7 +85,8 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
       <section class="final-stage-card">
         <small>{{ final.stage === 'bets' ? 'Тема финала' : 'Сложный вопрос' }}</small>
         <h3>{{ final.stage === 'bets' ? final.themes[0] : final.prompt }}</h3>
-              <QuizOptions :options="final.options"/>
+        <p v-if="final.stage === 'answers' && final.promptExplanation" class="answer-explanation">{{ final.promptExplanation }}</p>
+        <QuizOptions :options="final.options"/>
         <p>{{ final.stage === 'bets' ? 'Ставка не превышает счёт игрока. При нулевом или отрицательном счёте ставка равна 0.' : 'Ответы принимаются индивидуально.' }}</p>
         <div v-if="final.promptPhoto"
           :class="{ 'host-media': host, reduced: mediaReduced }">
@@ -143,14 +144,19 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
       <section class="final-stage-card final-review-card">
         <template v-if="final.revealed">
           <small>Ответ {{ final.revealed.ordinal ?? Math.max(1, final.participants.indexOf(final.revealed.player) + 1) }} из {{ final.participants.length }} · {{ name(final.revealed.player) }}</small>
-          <h3 v-if="host">{{ final.prompt }}</h3>
+          <template v-if="host">
+            <h3>{{ final.prompt }}</h3>
+            <p v-if="final.promptExplanation" class="answer-explanation">{{ final.promptExplanation }}</p>
+          </template>
           <template v-else>
             <h3>{{ final.revealed.answer ?? 'Пропуск' }}</h3>
             <p v-if="final.solution">Ответ из пака <b>{{ final.solution }}</b></p>
+            <p v-if="final.solution && final.explanation" class="answer-explanation">{{ final.explanation }}</p>
           </template>
         </template>
         <template v-else>
           <small>Последний вопрос</small><h3>{{ final.prompt }}</h3>
+          <p v-if="final.promptExplanation" class="answer-explanation">{{ final.promptExplanation }}</p>
           <p>Ответы открываются по одному.</p>
         </template>
         <MediaView v-if="final.answerPhoto && !(host && final.revealed)" :key="snapshot.game?.phaseId" :src="mediaPath(snapshot,final.answerPhoto)" :remote="display"
@@ -161,7 +167,9 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
           <button class="icon-button answer-eye" :aria-pressed="solutionVisible"
             :title="solutionVisible ? 'Скрыть ответ' : 'Показать ответ'" :aria-label="solutionVisible ? 'Скрыть ответ' : 'Показать ответ'"
             @click="solutionVisible = !solutionVisible"><UiIcon :name="solutionVisible ? 'eye' : 'eyeOff'"/></button>
-          <div class="answer-private"><small>Ответ из пака</small><strong>{{ solutionVisible ? final.solution || 'Медиаответ' : 'Скрыт' }}</strong></div>
+          <div class="answer-private"><small>Ответ из пака</small><strong>{{ solutionVisible ? final.solution || 'Медиаответ' : 'Скрыт' }}</strong>
+            <p v-if="solutionVisible && final.explanation" class="answer-explanation">{{ final.explanation }}</p>
+          </div>
         </div>
         <div v-if="solutionVisible && final.answerPhoto" class="host-media" :class="{ reduced: mediaReduced }">
           <MediaView :key="snapshot.game?.phaseId" :src="mediaPath(snapshot,final.answerPhoto)" :mime="final.answerMime"

@@ -344,3 +344,8 @@
   .player-remote:has(.player-question-dock) .player-question-scroll { display: flex; flex-direction: column; align-items: stretch; gap: 9px; }
   .player-remote .player-question-dock { grid-column: 1; }
 }
+
+.player-question-card, .player-event-head, .player-final-status { text-align:center; }
+.player-question-card h1, .player-event-head h1 { text-wrap:balance; }
+.player-question-card .answer-explanation { margin:0 auto 14px; }
+.player-question-card .verdict { justify-content:center; }

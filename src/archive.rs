@@ -537,6 +537,8 @@ fn read(
                 || question.quiz.as_ref().is_some_and(|quiz| !quiz.valid())
                 || question.prompt.chars().count() > 4000
                 || question.answer.chars().count() > 4000
+                || question.prompt_explanation.chars().count() > 4000
+                || question.explanation.chars().count() > 4000
                 || question.slot.is_some_and(|slot| {
                     slot >= 100 || !positions.insert((question.difficulty, slot))
                 })
@@ -626,6 +628,8 @@ mod tests {
                 slot: Some(0),
                 prompt: "Что звучит?".into(),
                 answer: String::new(),
+                prompt_explanation: String::new(),
+                explanation: String::new(),
                 prompt_photo: Some(asset.id.clone()),
                 answer_photo: Some(asset.id.clone()),
                 prompt_mime: Some(asset.mime.clone()),
@@ -638,6 +642,8 @@ mod tests {
         let questions = &mut draft.topics[0].questions;
         let mut overlapping = questions[0].clone();
         overlapping.id = Uuid::new_v4();
+        overlapping.prompt_explanation = "К вопросу".into();
+        overlapping.explanation = "Первая строка\nВторая строка".into();
         overlapping.slot = Some(1);
         overlapping.cutoff_ms = None;
         overlapping.prompt_clip = Some(crate::pack::MediaClip {
@@ -664,6 +670,10 @@ mod tests {
         assert_eq!(card.cutoff_ms, Some(800));
         assert_eq!(card.clip(true).start_ms, 800);
         let other = &result.topics[0].questions[1];
+        assert!(card.prompt_explanation.is_empty());
+        assert_eq!(other.prompt_explanation, "К вопросу");
+        assert!(card.explanation.is_empty());
+        assert_eq!(other.explanation, "Первая строка\nВторая строка");
         assert_eq!(
             (other.clip(false).start_ms, other.clip(false).end_ms),
             (200, Some(1400))

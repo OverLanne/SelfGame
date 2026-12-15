@@ -146,7 +146,7 @@ export interface GameView {
   warmup?: boolean
   roundQuestions?: number
   rows: { name: string; cells: { used: boolean; points: number; difficulty?: string }[] }[] | null
-  question: { promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
+  question: { promptExplanation?: string | null; explanation?: string | null; promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>
@@ -178,6 +178,8 @@ export interface FinalView {
   promptMime: string | null
   answerMime: string | null
   solution: string | null
+  promptExplanation?: string | null
+  explanation?: string | null
   revealed: { player: string; ordinal?: number; bet: number; answer: string | null; delta: number | null; correct?: boolean | null } | null
   canFinish: boolean
 }

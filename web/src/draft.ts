@@ -15,6 +15,8 @@ export interface Question {
   quiz?: { options: string[]; correct: number | null }
   prompt: string
   answer: string
+  promptExplanation?: string
+  explanation?: string
 }
 export interface Topic {
   quizCount?: number

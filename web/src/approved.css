@@ -791,6 +791,7 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 .question-editor > .builder-panel { padding:clamp(12px,2vw,18px); min-width:0 }
 .quiz-list-editor .quiz-editor { gap:9px }
 .quiz-list-editor .quiz-editor h3 { font-size:15px }
+.attachment-line .attach-media { width:100%; padding:10px 12px; text-align:left; background:#202029; border-style:dashed; }
 .question-editor > .builder-panel .attachment-line { margin:10px 0 0 }
 .quiz-list-editor :is(.quiz-option,.quiz-add) { min-height:48px }
 .quiz-list-editor .quiz-option { padding:5px 9px }
@@ -808,3 +809,15 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 .clip-time-input button { position:absolute; right:5px; top:50%; transform:translateY(-50%); padding:4px 8px; font-size:12px; white-space:nowrap }
 @media(max-width:480px){ .clip-range { grid-template-columns:1fr } }
 .clip-range small { grid-column:1/-1; color:#f0b1a7 }
+
+.answer-explanation {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  max-width:60ch;
+  margin:6px auto 0;
+  font-size:14px;
+  line-height:1.5;
+  color:#c2c4d1;
+}
+.answer-private .answer-explanation { font-size:13px; margin:5px 0 0; }
+.display-stage .phase-stage .answer-explanation { font-size:clamp(16px,1.4vw,22px); margin:0; max-width:48ch; }
