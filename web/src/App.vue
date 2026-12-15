@@ -114,15 +114,19 @@ const importStage = computed(() => {
 const importStages = ['Загрузка архива', 'Проверка тем и вопросов', 'Формирование пака', 'Подготовка лобби']
 const uploadCancelling = ref(false)
 const uploadNotice = ref('')
+const uploadFailure = ref('')
 let activeUpload: { id: string; request?: XMLHttpRequest } | undefined
 watch(() => snapshot.value?.importProgress, value => {
-  if (!value || uploadProgress.value === undefined) return
-  uploadProgress.value = Math.max(uploadProgress.value, value[0])
+  if (!value || uploadProgress.value === undefined || uploadFailure.value) return
+  uploadProgress.value = Math.max(uploadProgress.value, Math.min(99, value[0]))
   if (value[1]) uploadDetail.value = value[1]
   if (value[2]) uploadTopics.value = value[2]
 })
+const sizeFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
 function uploadSize(bytes: number) {
-  return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(bytes / 1_048_576) + ' МБ'
+  if (bytes < 1024) return bytes + ' Б'
+  const mb = bytes >= 1_048_576
+  return sizeFormatter.format(bytes / (mb ? 1_048_576 : 1024)) + (mb ? ' МБ' : ' КБ')
 }
 async function cancelUpload() {
   const operation = activeUpload
@@ -132,15 +136,15 @@ async function cancelUpload() {
   try {
     await api('/rooms/import/' + operation.id, undefined, 'DELETE', { timeoutMs: 5000 })
   } catch (failure) {
-    if (activeUpload === operation && (!(failure instanceof ApiError) || failure.status !== 404)) {
-      uploadNotice.value = 'Сервер не подтвердил отмену. Проверьте, какой пак открыт в лобби.'
-    }
+    if (activeUpload !== operation) return
+    // The server may have committed the pack while its POST response is still in flight.
+    if (failure instanceof ApiError && failure.code === 'IMPORT_NOT_ACTIVE') return
+    uploadNotice.value = 'Сервер не подтвердил отмену. Проверьте, какой пак открыт в лобби.'
   } finally {
-    if (activeUpload === operation) operation.request?.abort()
-    uploadCancelling.value = false
+    if (activeUpload === operation) uploadCancelling.value = false
   }
+  if (activeUpload === operation) operation.request?.abort()
 }
-const uploadFailure = ref<'incomplete' | 'invalid' | null>(null)
 const uploadName = ref('')
 const dragging = ref(false)
 const hostNameDraft = ref('')
@@ -520,6 +524,8 @@ function endSession(missing: boolean) {
   forgetCommands()
   if (reopenHost) {
     closeTarget.value = undefined
+    uploadFailure.value = ''
+    uploadNotice.value = ''
     startConfirmation.value = false
     displayLinkOpen.value = false
     settingsBox.value = false
@@ -902,7 +908,7 @@ async function initializeSession() {
   }
 }
 
-watch(() => pageVisible.value && waitingStage.value && !startConfirmation.value && snapshot.value?.role !== 'display'
+watch(() => pageVisible.value && waitingStage.value && !startConfirmation.value && uploadProgress.value === undefined && snapshot.value?.role !== 'display'
   ? snapshot.value?.packTopics?.length ?? 0 : 0, (count, _, onCleanup) => {
   if (count < 2) return
   const interval = window.setInterval(() => {
@@ -1064,7 +1070,7 @@ function transferPack(file: File, operation: NonNullable<typeof activeUpload>) {
 }
 async function uploadPack(file?: File) {
   dragging.value = false
-  if (!file || busy.value) return
+  if (!file || busy.value || activeUpload) return
   busy.value = true
   uploadName.value = file.name
   uploadProgress.value = 0
@@ -1073,7 +1079,7 @@ async function uploadPack(file?: File) {
   uploadBytes.value = uploadSize(0) + ' / ' + uploadSize(file.size)
   const operation = { id: newId() }
   activeUpload = operation
-  uploadFailure.value = null
+  uploadFailure.value = ''
   uploadNotice.value = ''
   error.value = ''
   try {
@@ -1088,13 +1094,18 @@ async function uploadPack(file?: File) {
     uploadProgress.value = 100
     if (snapshot.value?.role === 'host' && response.body.roomId === snapshot.value.roomId
         && response.body.revision > snapshot.value.revision) snapshot.value = response.body
-    await new Promise(resolve => window.setTimeout(resolve, 220))
   } catch (failure) {
     if (!(failure instanceof DOMException && failure.name === 'AbortError')) {
       showUploadFailure(failure instanceof ApiError ? failure.code : 'UPLOAD_FAILED')
     }
   } finally {
     activeUpload = undefined
+    uploadCancelling.value = false
+    if ((uploadProgress.value === 100 || uploadFailure.value) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      // Let even a very fast import paint its final status before the ticket leaves.
+      await new Promise(resolve => window.setTimeout(resolve, 280))
+    }
+    if (uploadFailure.value) uploadNotice.value = uploadFailure.value
     busy.value = false
     uploadProgress.value = undefined
   }
@@ -1115,8 +1126,9 @@ function showUploadFailure(code?: string) {
     ARCHIVE_TOO_LARGE: 'Архив превышает допустимый размер.',
     MEDIA_TOO_LARGE: 'Вложение превышает допустимый размер.',
   }
-  if (code && messages[code]) uploadNotice.value = messages[code]
-  else uploadFailure.value = code === 'PACK_INCOMPLETE' ? 'incomplete' : 'invalid'
+  uploadFailure.value = (code && messages[code]) || (code === 'PACK_INCOMPLETE'
+    ? 'В паке есть незаполненные карточки. Завершите их в конструкторе и экспортируйте пак заново.'
+    : 'Не удалось прочитать ZIP. Выберите другой архив или экспортируйте пак заново.')
 }
 
 function probeMedia(asset: CheckAsset, source: string, signal: AbortSignal): Promise<boolean> {
@@ -1228,6 +1240,34 @@ async function copyInvite() {
     <div v-if="builderOpened" v-show="screen === 'builder' && !!snapshot" class="builder-surface">
       <Builder :active="screen === 'builder' && !!snapshot" />
     </div>
+    <Transition name="pack-ticket" @before-leave="el => el.setAttribute('inert', '')">
+      <section v-if="screen === 'game' && isHost && waitingStage && uploadProgress !== undefined"
+        class="panel upload-ticket" :class="{ failed: uploadFailure, ready: uploadProgress === 100 }"
+        @dragover.prevent @drop.prevent>
+        <div class="panel-head">
+          <h1>Готовим игру</h1>
+          <small class="upload-filename" :title="uploadName"><UiIcon name="zip"/>{{ uploadName }}</small>
+        </div>
+        <div class="upload-progress" role="status">
+          <div class="upload-stub" role="progressbar" aria-label="Подготовка пака" :aria-valuenow="uploadProgress">
+            <UiIcon name="zip"/>
+            <strong>{{ uploadProgress }}%</strong>
+            <small>{{ uploadFailure ? 'Ошибка' : uploadProgress === 100 ? 'Пак готов' : importStage === 0 ? uploadBytes : importStage === 1 ? uploadTopicsLabel : importStage === 2 ? 'Сборка пака' : 'Почти готово' }}</small>
+            <div class="upload-track"><i :style="{ transform: 'scaleX(' + uploadProgress / 100 + ')' }"/></div>
+          </div>
+          <ol aria-label="Этапы подготовки">
+            <li v-for="(label, index) in importStages" :key="label" :class="{ active: index === importStage && uploadProgress < 100, good: index < importStage || uploadProgress === 100 }" :aria-current="index === importStage && uploadProgress < 100 ? 'step' : undefined">
+              <span class="upload-stage-icon" aria-hidden="true">{{ index < importStage || uploadProgress === 100 ? '✓' : index === importStage ? (uploadFailure ? '!' : '●') : '' }}</span>
+              <span><strong>{{ label }}</strong><small v-if="index === 1 && importStage === 1 && uploadDetail">{{ uploadDetail }}</small></span>
+            </li>
+          </ol>
+        </div>
+        <div class="upload-footer">
+          <small>{{ uploadFailure ? 'Не удалось загрузить пак' : uploadProgress === 100 ? 'Открываем лобби…' : 'Этап ' + (importStage + 1) + ' из ' + importStages.length }}</small>
+          <button :disabled="uploadCancelling || uploadProgress === 100 || !!uploadFailure" @click="cancelUpload">{{ uploadCancelling ? 'Отменяем…' : 'Отменить' }}</button>
+        </div>
+      </section>
+    </Transition>
     <section v-if="restoringSeat && snapshot" class="panel player-return" role="status">
       <small class="player-kicker">{{ snapshot.packName || 'Своя игра' }} · {{ playStage ? 'Игра' : 'Лобби' }}</small>
       <h1>Возвращаем в игру</h1>
@@ -1239,26 +1279,19 @@ async function copyInvite() {
       :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" :buzz-sent="buzzPhase === snapshot.game.phaseId" @command="send" @lobby="returnToLobby">
       <template #display-link><button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button></template>
     </Round>
-    <section v-else-if="screen === 'game' && isHost && (uploadProgress !== undefined || !snapshot?.packName)" class="panel upload-panel"
+    <template v-else-if="screen === 'game' && isHost && uploadProgress !== undefined"></template>
+    <section v-else-if="screen === 'game' && isHost && !snapshot?.packName" class="panel upload-panel"
       @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="uploadPack($event.dataTransfer?.files[0])">
-      <div class="panel-head"><h1>{{ uploadProgress === undefined ? 'Игровой пак' : 'Готовим игру' }}</h1><small v-if="uploadProgress !== undefined" class="upload-filename">{{ uploadName }}</small></div>
-      <div v-if="uploadProgress === undefined" class="upload-drop" :class="{ dragging }">
+      <div class="panel-head"><h1>Игровой пак</h1></div>
+      <aside v-if="uploadFailure" class="upload-error">
+        <UiIcon name="alert"/><div><strong>Не удалось загрузить «{{ uploadName }}»</strong><p>{{ uploadFailure }}</p></div>
+        <button class="icon-button" aria-label="Скрыть ошибку загрузки" @click="uploadFailure = ''"><UiIcon name="close"/></button>
+      </aside>
+      <div class="upload-drop" :class="{ dragging }">
         <img src="/icon-packs.png" alt=""><h2>Загрузите пак для игры</h2>
         <p>Перетащите ZIP из конструктора или выберите его на устройстве.</p>
-        <button class="primary" :disabled="busy" @click="packInput?.click()">Выбрать архив…</button>
+        <button class="primary" :disabled="busy" @click="packInput?.click()">{{ uploadFailure ? 'Выбрать другой архив…' : 'Выбрать архив…' }}</button>
       </div>
-      <template v-else>
-        <div class="upload-progress" role="status">
-          <div class="upload-ring" :style="{ '--upload-progress': uploadProgress + '%' }"><div><strong>{{ uploadProgress }}%</strong><small>{{ importStage === 0 ? uploadBytes : importStage === 1 ? uploadTopicsLabel : '' }}</small></div></div>
-          <ol aria-label="Этапы подготовки">
-            <li v-for="(label, index) in importStages" :key="label" :class="{ active: index === importStage && uploadProgress < 100, good: index < importStage || uploadProgress === 100 }" :aria-current="index === importStage && uploadProgress < 100 ? 'step' : undefined">
-              <span class="upload-stage-icon" aria-hidden="true">{{ index < importStage || uploadProgress === 100 ? '✓' : index === importStage ? '●' : '○' }}</span>
-              <span><strong>{{ label }}</strong><small v-if="index === 1 && importStage === 1 && uploadDetail">{{ uploadDetail }}</small></span>
-            </li>
-          </ol>
-        </div>
-        <div class="upload-footer"><small>Загрузка и подготовка пака</small><button :disabled="uploadCancelling || uploadProgress === 100" @click="cancelUpload">{{ uploadCancelling ? 'Отменяем…' : 'Отменить' }}</button></div>
-      </template>
     </section>
     <div v-else-if="screen === 'game' && startConfirmation && snapshot?.game" class="round-wrap">
       <section class="panel announcement">
@@ -1311,6 +1344,10 @@ async function copyInvite() {
           <button v-if="snapshot.game" class="lobby-close" type="button" :disabled="!connected || busy" @click="error = ''; closeTarget = { roomId: snapshot.roomId, phaseId: snapshot.game.phaseId }">Закрыть лобби</button>
         </div>
       </div>
+      <aside v-if="isHost && uploadFailure" class="upload-error">
+        <UiIcon name="alert"/><div><strong>Не удалось загрузить «{{ uploadName }}»</strong><p>{{ uploadFailure }}</p></div>
+        <button class="icon-button" aria-label="Скрыть ошибку загрузки" @click="uploadFailure = ''"><UiIcon name="close"/></button>
+      </aside>
       <div v-if="isHost" class="columns lobby-columns">
         <div class="invite">
           <div v-if="visibleTheme" class="theme-highlight"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>
@@ -1440,14 +1477,10 @@ async function copyInvite() {
         <button v-if="initializationFailed" type="button" class="primary" :disabled="busy" @click="initializeSession">Повторить подключение</button>
       </div>
     </section>
-    <UiToast v-if="uploadFailure === 'incomplete'" message="Не все данные пака заполнены. Откройте пак в конструкторе и заполните оставшиеся карточки." @close="uploadFailure = null"/>
     <UiDialog v-if="closeTarget" title="Закрыть лобби?" :block-dismiss="closingLobby" @close="closeTarget = undefined">
       <p>Игроки и общий экран будут отключены. Вы вернётесь к выбору игрового пака.</p>
       <template #actions><button :disabled="closingLobby" @click="closeTarget = undefined">Отмена</button><button class="danger" :disabled="closingLobby" @click="closeLobby">Закрыть лобби</button></template>
     </UiDialog>
-    <UiToast v-if="uploadFailure === 'invalid'" persistent :message="'Не удалось прочитать ZIP «' + uploadName + '». Выберите другой архив или экспортируйте пак заново.'" @close="uploadFailure = null">
-      <button @click="uploadFailure = null; packInput?.click()">Выбрать другой файл</button>
-    </UiToast>
     <UiDialog v-if="displayLinkOpen" title="Общий экран" @close="displayLinkOpen = false">
       <label>Ссылка для отдельного экрана<input id="display-link" readonly :value="displayLink" @focus="($event.target as HTMLInputElement).select()"></label>
       <template #actions><button @click="displayLinkOpen = false">Закрыть</button><button class="primary" @click="copyDisplayLink">Копировать</button></template>

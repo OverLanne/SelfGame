@@ -5,6 +5,7 @@ const paths = {
   shuffle: 'M3 6h2c5 0 8 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3-1 5-3M14 9c2-3 3-3 5-3h3m-3-3 3 3-3 3',
   firstPlayer: 'M4 21v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M18 6l2-2v7',
   swap: 'M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4',
+  zip: 'M5 2h14v20H5zM10 3h2v2h2v2h-2v2h2v2h-4m0 3h4v4h-4z',
   archive: 'M4 3h16v5H4zM5 8v12h14V8M10 12h4',
   minimize: 'M5 17h14',
   shield: 'M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6z M8 12l3 3 5-6',

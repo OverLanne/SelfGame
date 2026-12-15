@@ -1260,7 +1260,7 @@ async function close() {
         </div>
         <div v-else class="selection-grid">
           <button v-for="{ item, ready, total, ratio, done } in topicCards" :key="item.id" :class="{ current: item.id === topicId, completed: done, 'inactive-topic': item.hidden }" :title="item.hidden ? 'Открыть скрытую тему для редактирования' : item.name" @click="selectTopic(item.id)">
-            <strong><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★ </span>{{ item.name }}
+            <strong><span class="topic-card-name"><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★</span>{{ item.name }}</span>
               <span v-if="item.hidden || done" class="completion-mark"><UiIcon :name="item.hidden ? 'eyeOff' : 'completed'"/></span>
             </strong>
             <small v-if="done" class="completion-label">Готово · {{ ready }} из {{ counted(total, ['вопроса', 'вопросов', 'вопросов']) }}</small>

@@ -822,6 +822,14 @@ test('Избранное доступно только в общем пуле и
   await dialog.getByText('Сохранить').click()
   await dialog.waitFor({ state: 'hidden' })
   assert.equal(await page.locator('.favorite-star').count(), 4)
+  await page.locator('.wizard-steps button').nth(2).click()
+  const star = page.locator('.selection-grid .topic-card-name .favorite-star').first()
+  const gap = await star.evaluate(el => {
+    const name = document.createRange()
+    name.selectNodeContents(el.parentElement.lastChild)
+    return name.getBoundingClientRect().left - el.getBoundingClientRect().right
+  })
+  assert.ok(gap >= 2 && gap <= 4, `Отступ после звезды — ${gap}px`)
 })
 
 test('Размер раунда меняет число полей и лимит избранного, сохраняется при возврате', async t => {
@@ -850,4 +858,111 @@ test('Размер раунда меняет число полей и лимит
   await page.locator('.next-rounds').click()
   await page.getByText('Избранное · 0 из 6').waitFor()
   assert.equal(await page.locator('.topic-slot').count(), 6)
+})
+
+test('Ошибка загрузки остаётся на экране после закрытия уведомления и исчезает при повторе', { timeout: 25000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const host = await browser.newPage()
+  host.setDefaultTimeout(5000)
+  await host.goto(url.href)
+  await host.getByRole('heading', { name: 'Игровой пак' }).waitFor()
+  const input = host.locator('main > input[type=file]')
+  const broken = { name: 'bad.zip', mimeType: 'application/zip', buffer: Buffer.from('not zip') }
+  await input.setInputFiles(broken)
+  const inline = host.locator('.upload-panel .upload-error')
+  await inline.waitFor()
+  assert.match(await inline.innerText(), /bad\.zip/)
+  const toast = host.locator('.ui-toast').filter({ hasText: 'прочитать ZIP' })
+  await inline.getByRole('button', { name: 'Скрыть ошибку загрузки' }).click()
+  assert.equal(await inline.count(), 0)
+  assert.equal(await toast.isVisible(), true)
+  await input.setInputFiles(broken)
+  await inline.waitFor()
+  await toast.getByRole('button', { name: 'Закрыть сообщение' }).click()
+  assert.match(await inline.innerText(), /прочитать ZIP/)
+  await input.setInputFiles(fileURLToPath(pack))
+  await host.locator('.lobby-panel').waitFor()
+  assert.equal(await host.locator('.upload-error').count(), 0)
+  await input.setInputFiles(broken)
+  await host.locator('.lobby-panel .upload-error').waitFor()
+  await host.getByRole('button', { name: 'Скрыть ошибку загрузки' }).click()
+  assert.equal(await host.locator('.upload-error').count(), 0)
+})
+
+test('Билет загрузки можно отменить и повторить импорт без анимации', { timeout: 20000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const host = await browser.newPage({ viewport: { width: 360, height: 650 } })
+  host.setDefaultTimeout(5000)
+  await host.goto(url.href)
+  await host.locator('.upload-drop').waitFor()
+  const input = host.locator('main > input[type=file]')
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  await host.route('**/api/v1/rooms', async route => {
+    await hold
+    await route.abort()
+  }, { times: 1 })
+  try {
+    await input.setInputFiles(fileURLToPath(pack))
+    const ticket = host.locator('.upload-ticket')
+    await ticket.getByRole('progressbar').waitFor()
+    assert.ok(await ticket.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await ticket.getByRole('button', { name: 'Отменить' }).click()
+    await host.locator('.upload-drop').waitFor()
+    assert.equal(await host.locator('.upload-error').count(), 0)
+  } finally {
+    release()
+  }
+  await host.emulateMedia({ reducedMotion: 'reduce' })
+  await input.setInputFiles(fileURLToPath(pack))
+  await host.locator('.lobby-panel').waitFor()
+  await host.locator('.upload-ticket').waitFor({ state: 'detached' })
+  assert.equal(await host.evaluate(() => document.getAnimations().some(a => a.animationName?.startsWith('ticket-'))), false)
+})
+
+test('Поздняя отмена не теряет ответ завершившегося импорта', { timeout: 15000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const host = await browser.newPage()
+  host.setDefaultTimeout(5000)
+  await host.addInitScript(() => {
+    const send = XMLHttpRequest.prototype.send
+    XMLHttpRequest.prototype.send = function (body) {
+      const result = send.call(this, body)
+      // Playwright holds the request before Chromium reports the end of the upload.
+      if (body instanceof File) this.upload.dispatchEvent(new ProgressEvent('load'))
+      return result
+    }
+  })
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  let finished
+  const prepared = new Promise(resolve => { finished = resolve })
+  await host.route('**/api/v1/rooms', async route => {
+    const response = await route.fetch()
+    finished()
+    await hold
+    await route.fulfill({ response })
+  })
+  await host.goto(url.href)
+  await host.locator('.upload-drop').waitFor()
+  try {
+    await host.locator('main > input[type=file]').setInputFiles({
+      name: 'bad.zip', mimeType: 'application/zip', buffer: Buffer.from('broken'),
+    })
+    await prepared
+    const cancel = host.getByRole('button', { name: 'Отменить' })
+    const reply = host.waitForResponse(response => response.request().method() === 'DELETE')
+    await cancel.click()
+    assert.equal((await reply).status(), 404)
+    await host.locator('.upload-footer button:enabled').waitFor()
+  } finally {
+    release()
+  }
+  await host.locator('.upload-panel .upload-error').waitFor()
 })
