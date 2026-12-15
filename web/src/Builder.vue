@@ -1214,7 +1214,6 @@ async function close() {
       <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
     </form>
     <div v-else-if="step === 1" class="edit">
-      <p class="muted">{{ pooled ? 'Введите не менее ' + minimumTopics + ' уникальных названий. Тем в каждом раунде — ' + topicsPerRound + ', без повторов.' : 'Минимум тем в каждом раунде — ' + topicsPerRound + '.' }}</p>
       <div class="topic-layout topic-editor-layout">
         <nav v-if="!pooled" class="rounds" aria-label="Раунды">
           <button v-for="(card, i) in roundCards" :key="card.id" :class="{ current: i === round }" @click="chooseRound(i)">
@@ -1223,7 +1222,11 @@ async function close() {
           </button>
         </nav>
         <section class="builder-panel topic-panel" :key="round + draft.draft.topicMode">
-          <div class="section-heading"><h2>{{ pooled ? 'Общий пул · ' + topics.filter(t => !t.hidden && t.name.trim()).length + ' из ' + topicSlots.length : 'Раунд ' + (round + 1) }}</h2><button v-if="pooled" @click="pasteOpen = true">Вставить список…</button></div>
+          <div class="section-heading">
+            <h2>{{ pooled ? 'Общий пул · ' + topics.filter(t => !t.hidden && t.name.trim()).length + ' из ' + topicSlots.length : 'Раунд ' + (round + 1) }}</h2>
+            <small class="muted">Минимум {{ topicLabel(minimumTopics) }}{{ pooled ? ' без повторов · ' + topicsPerRound + ' в раунде' : ' в раунде' }}</small>
+            <button @click="pasteOpen = true">Вставить список…</button>
+          </div>
           <small v-if="pooled" class="favorite-count">Избранное · {{ favoriteCount }} из {{ minimumTopics }}</small>
           <div class="topic-grid" :class="{ pool: pooled }">
             <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot">
