@@ -88,7 +88,19 @@ button:not(:disabled):hover{border-color:#60628b}
 .selection-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .selection-grid button{display:grid;align-content:start;text-align:left;min-height:79px;gap:5px;padding:16px 18px;background:#1b1b20}
 .round-selection button{grid-template-rows:auto 1fr auto auto;align-content:stretch}
+.selection-grid button.completed { background:#192420; border-color:#365347 }
+.selection-grid button.completed:hover { border-color:#59846c }
 .selection-grid button.current{background:#232843;border-color:#5966aa}
+.selection-grid button.completed.current { background:#1b2926; border-color:#73b990 }
+.selection-grid button.completed:focus-visible { outline-color:#99d2b1 }
+.selection-grid :is(.completed,.inactive-topic) strong { display:flex; align-items:flex-start; justify-content:space-between; gap:8px }
+.completion-mark {
+  display:grid; place-items:center; flex:none; width:20px; height:20px;
+  border:1px solid #365447; border-radius:50%; background:#21342d; color:#99d2b1;
+}
+.completion-mark .ui-icon { display:block; width:14px; height:14px; stroke-width:2.3 }
+.selection-grid .completion-label { display:flex; align-items:center; gap:6px; color:#99d2b1 }
+.completion-label::before { content:''; flex:none; width:6px; height:6px; border-radius:50%; background:#86cba2 }
 .selection-grid strong{font-size:15px;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
 .selection-grid small{font-size:12px;line-height:1.35}
 .review-columns{display:grid;grid-template-columns:1.05fr 1fr;gap:14px;align-items:stretch}
@@ -400,6 +412,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .answer-private small{font-size:12px;line-height:1.25}
 .answer-private strong{color:#cbd2ff;font-size:14px}
 .host-media{margin:10px 0 0;border:1px solid #303240;border-radius:8px;background:#111118;overflow:hidden}
+.player-question-media .media-view img,
 .host-media .media-view :is(video,img){display:block;width:100%;height:min(270px,36vh);margin:0;max-height:none;object-fit:contain;border:0;border-radius:0;background:#0e0e13}
 .host-media.reduced .media-view :is(video,img){height:min(162px,24vh)}
 .host-media .media-view.audio-view{border:0;margin:0;border-radius:0}
@@ -699,6 +712,8 @@ main.playing-surface:has(.display-round){padding:30px 4vw 36px}
 .topic-progress i { display:block;height:100%;background:#848eff }
 .topic-progress.empty { border-color:#cc777c;background:transparent }
 .topic-progress.full i { background:#7bd19c }
+.inactive-topic .completion-mark { background:#303034; border-color:#606067; color:#dedee6 }
+.inactive-topic .completion-mark .ui-icon { stroke-width:1.8 }
 .inactive-topic .topic-progress { border-color:#606067;background:#303034 }
 .inactive-topic .topic-progress i { background:#89898f }
 .question-label,.warmup-setting-row,.warmup-setting-step { display:flex;justify-content:space-between;align-items:center;gap:8px }

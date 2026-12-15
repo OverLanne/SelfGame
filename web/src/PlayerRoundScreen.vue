@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import QuizOptions from './QuizOptions.vue'
+import PlayerQuestionCard from './PlayerQuestionCard.vue'
 import PlayerIdentity from './PlayerIdentity.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { mediaPath, type GameView, type Snapshot } from './api'
 import { clockLabel, scoreLabel } from './gameLabels'
-import MediaView from './MediaView.vue'
 import PlayerRoster from './PlayerRoster.vue'
 import PlayerSpecialEvent from './PlayerSpecialEvent.vue'
 import UiIcon from './UiIcon.vue'
@@ -26,7 +25,6 @@ const mediaMime = computed(() => props.game.question?.promptMime)
 const audio = computed(() => mediaMime.value?.startsWith('audio/'))
 const video = computed(() => mediaMime.value?.startsWith('video/'))
 const playback = computed(() => reading.value && (audio.value || video.value))
-const isClip = computed(() => (audio.value || video.value) && !!(props.game.question?.cutoffMs || props.game.question?.promptStartMs))
 const duration = ref(0)
 const position = ref(0)
 const sent = ref(false)
@@ -93,24 +91,13 @@ function buzz() {
           </ol>
         </PlayerRoster>
         <div class="player-question-body">
-          <article class="player-question-card">
-            <small class="player-kicker">{{ game.question.topic }} <span v-if="game.question.topic" aria-hidden="true">/</span> {{ scoreLabel(game.question.points) }}</small>
-            <h1>{{ game.publicAnswer && game.question.answer ? game.question.answer : game.question.prompt }}</h1>
-              <QuizOptions v-if="!game.publicAnswer" :options="game.question.options"/>
-            <figure v-if="game.publicAnswer ? game.question.answerPhoto : game.question.promptPhoto" class="player-question-media"
-              :class="{ 'player-question-photo': !game.publicAnswer && !audio && !video }">
-              <MediaView v-if="game.publicAnswer && game.question.answerPhoto" :key="'answer:' + game.question.answerPhoto"
-                :src="mediaPath(snapshot, game.question.answerPhoto)" :mime="game.question.answerMime" label="Медиа ответа" :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" player-playback />
-              <MediaView v-else-if="game.question.promptPhoto" :key="'prompt:' + game.question.promptPhoto"
-                :src="mediaPath(snapshot, game.question.promptPhoto)" :mime="mediaMime" label="Медиа вопроса"
-                :paused="!reading && !!(video || audio)" :position="position" :start-ms="game.question.promptStartMs" :cutoff-ms="game.question.cutoffMs" player-playback
-                @duration="duration = $event" @position="position = $event" />
-              <figcaption v-if="!game.publicAnswer && (audio || video)"><strong>{{ audio ? 'Аудио' : 'Видео' }}{{ isClip ? 'фрагмент' : ' вопроса' }}</strong><span>У ведущего</span></figcaption>
-            </figure>
+          <PlayerQuestionCard :question="game.question" :published="game.publicAnswer" :reading="reading"
+            :resolve-media="id => mediaPath(snapshot, id)" :position="position"
+            @duration="duration = $event" @position="position = $event">
             <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">
               <strong>{{ name(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><strong>{{ game.verdict.delta > 0 ? '+' : '' }}{{ game.verdict.delta }}</strong>
             </div>
-          </article>
+          </PlayerQuestionCard>
         </div>
       </div>
       <section v-if="reading || receiving || answering" class="player-question-dock" :class="{ 'signal-open': active }">

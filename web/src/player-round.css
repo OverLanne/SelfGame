@@ -71,7 +71,7 @@
   background: #111117;
 }
 .player-question-media .media-view { margin: 0; border: 0; border-radius: 0; padding: 0; }
-.player-question-media .media-view :is(img,video) {
+.player-question-media .media-view video {
   display: block;
   width: 100%;
   height: 145px;
@@ -234,7 +234,7 @@
   .player-remote > * { width: 100%; }
   .player-question-roster summary { padding: 7px 12px; }
   .player-question-card { padding: 15px; }
-  .player-question-media .media-view :is(img,video) { height: clamp(95px, 19svh, 135px); }
+  .player-question-media .media-view video { height: clamp(95px, 19svh, 135px); }
   .player-question-dock {
     position: sticky;
     z-index: 2;

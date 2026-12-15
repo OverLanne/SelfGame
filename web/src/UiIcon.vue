@@ -27,6 +27,7 @@ const paths = {
   edit: 'm4 17 12-12 3 3L7 20H4zm10-10 3 3',
   arrow: 'M4 12h15m-6-6 6 6-6 6',
   check: 'm5 12 4 4L19 6',
+  completed: 'M5 13l5 4 9-10',
   close: 'm6 6 12 12M18 6 6 18',
   play: 'm8 5 12 7-12 7z',
   expand: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',

@@ -4,6 +4,7 @@ import { optionLabel } from './gameLabels'
 import QuizOptions from './QuizOptions.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
+import PlayerQuestionPreview from './PlayerQuestionPreview.vue'
 import HostQuestionMedia from './HostQuestionMedia.vue'
 import AttachmentTile from './AttachmentTile.vue'
 import UiDialog from './UiDialog.vue'
@@ -185,11 +186,6 @@ function complete(question?: Question, item = topic.value) {
     && quiz.options[quiz.correct]?.trim() === question.answer.trim()
 }
 function roundTopics(id: string) { return activeTopics.value.filter(item => item.roundId === id) }
-function topicComplete(item: Topic) { return !!item.name.trim() && slotsFor(item).every(slot => complete(slot.question, item)) }
-const matrixTopics = computed(() => {
-  const items = pooled.value ? activeTopics.value : roundTopics(draft.value?.draft.rounds[matrixRound.value] ?? '')
-  return matrixOnlyIssues.value ? items.filter(item => !topicComplete(item)) : items
-})
 const matrixStatus = {
   done: { label: 'Готово', symbol: '✓' },
   partial: { label: 'Доработать', symbol: '◐' },
@@ -199,10 +195,18 @@ function cardStatus(question?: Question, item = topic.value): keyof typeof matri
   if (complete(question, item)) return 'done'
   return question?.quiz?.options.length || question?.prompt.trim() || question?.answer.trim() || question?.promptPhoto || question?.answerPhoto ? 'partial' : 'empty'
 }
-const matrixRows = computed(() => matrixTopics.value.map(item => {
+// The editor also lists hidden topics. Review and the matrix share only playable rows.
+const reviewRows = computed(() => activeTopics.value.map(item => {
   const cells = slotsFor(item).map((slot, index) => ({ ...slot, index, status: cardStatus(slot.question, item) }))
-  return { item, groups: difficulties.map(difficulty => cells.filter(cell => cell.difficulty === difficulty)) }
+  const ready = !!item.name.trim() && cells.every(cell => cell.status === 'done')
+  return { item, cells, ready }
 }))
+const matrixRows = computed(() => reviewRows.value
+  .filter(({ item, ready }) => (pooled.value || item.roundId === draft.value?.draft.rounds[matrixRound.value])
+    && (!matrixOnlyIssues.value || !ready))
+  .map(({ item, cells, ready }) => ({
+    item, ready, groups: difficulties.map(difficulty => cells.filter(cell => cell.difficulty === difficulty)),
+  })))
 const reviewAssets = computed(() => {
   if (step.value !== 3 || !draft.value) return null
   const warmup = draft.value.draft.warmup
@@ -236,8 +240,8 @@ const attachmentLabel = computed(() => ({
   available: 'Вложения доступны',
   missing: 'Некоторые вложения недоступны',
 })[attachmentStatus.value])
-const issues = computed(() => activeTopics.value.flatMap(item => slotsFor(item).flatMap((slot, index) =>
-  complete(slot.question, item) ? [] : [{ id: item.id, name: item.name, quiz: !!item.quizCount, index, slot }])))
+const issues = computed(() => reviewRows.value.flatMap(({ item, cells }) => cells.flatMap(slot =>
+  slot.status === 'done' ? [] : [{ id: item.id, name: item.name, quiz: !!item.quizCount, index: slot.index, slot }])))
 const builderTitle = computed(() => {
   if (step.value === 0) return 'Настройте раунды'
   if (step.value === 1) return 'Темы'
@@ -313,6 +317,7 @@ async function insertTopics() {
 
 const mediaSide = ref<'prompt' | 'answer' | null>(null)
 const previewOpen = ref(false)
+const previewPlayer = ref(false)
 const previewPromptReduced = ref(false)
 const previewAnswerReduced = ref(false)
 const previewFullRecording = ref(false)
@@ -409,6 +414,7 @@ const mediaTitle = computed(() => {
   return kind + (mediaSide.value === 'prompt' ? ' вопроса' : ' ответа')
 })
 function openPreview() {
+  previewPlayer.value = false
   previewPromptReduced.value = false
   previewAnswerReduced.value = false
   previewFullRecording.value = false
@@ -652,6 +658,7 @@ async function go(target: number) {
     step.value = 1
     return
   }
+  if (target === 3) resetNavigation()
   if (target === 2) {
     selection.value = questionRoot.value
   }
@@ -782,15 +789,16 @@ const roundCards = computed(() => (draft.value?.draft.rounds ?? []).map(id => {
   return { id, names, total, named: names.length }
 }))
 const roundQuestionProgress = computed(() => roundCards.value.map(card => {
-  const items = roundTopics(card.id).filter(t => !t.hidden && t.name.trim())
+  const items = roundTopics(card.id).filter(t => t.name.trim())
   const ratios = items.map(item => topicProgress(item).ratio)
-  return { ...card, ready: ratios.filter(n => n === 1).length, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
+  const ready = ratios.filter(n => n === 1).length
+  return { ...card, ready, done: ready === card.total, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
 }))
 const topicCards = computed(() => topics.value.filter(item => item.name.trim()).map(topicProgress))
 function topicProgress(item: Topic) {
   const cards = slotsFor(item)
   const ready = cards.filter(s => complete(s.question, item)).length
-  return { item, ready, total: cards.length, ratio: cards.length ? ready / cards.length : 0 }
+  return { item, ready, total: cards.length, done: !item.hidden && cards.length > 0 && ready === cards.length, ratio: cards.length ? ready / cards.length : 0 }
 }
 
 function photoPath(id: string) {
@@ -1071,17 +1079,22 @@ async function close() {
           <button type="button" @click="selection = 'round'">Раунд {{ round + 1 }}</button>
         </div>
         <div v-if="selection === 'round'" class="selection-grid round-selection">
-          <button v-for="(card, index) in roundQuestionProgress" :key="card.id" :class="{ current: index === currentRound }" @click="round = index; selection = 'topic'">
-            <strong>Раунд {{ index + 1 }}</strong>
+          <button v-for="(card, index) in roundQuestionProgress" :key="card.id" :class="{ current: index === currentRound, completed: card.done }" @click="round = index; selection = 'topic'">
+            <strong>Раунд {{ index + 1 }}<span v-if="card.done" class="completion-mark"><UiIcon name="completed"/></span></strong>
             <small>{{ card.names.join(' · ') || 'Тем пока нет' }}</small>
-            <small>Готовые темы · {{ card.ready }}/{{ card.total }}</small>
-            <span class="topic-progress" :class="{ empty: !card.ratio, full: card.ratio === 1 }" aria-hidden="true"><i :style="{ width: card.ratio * 100 + '%' }"/></span>
+            <small v-if="card.done" class="completion-label">Готово · {{ card.ready }} из {{ counted(card.total, ['темы', 'тем', 'тем']) }}</small>
+            <small v-else>Готовые темы · {{ card.ready }}/{{ card.total }}</small>
+            <span class="topic-progress" :class="{ empty: !card.ratio, full: card.done }" aria-hidden="true"><i :style="{ width: card.ratio * 100 + '%' }"/></span>
           </button>
         </div>
         <div v-else class="selection-grid">
-          <button v-for="{ item, ready, total, ratio } in topicCards" :key="item.id" :class="{ current: item.id === topicId, 'inactive-topic': item.hidden }" :title="item.hidden ? 'Открыть скрытую тему для редактирования' : item.name" @click="selectTopic(item.id)">
-            <strong><UiIcon v-if="item.hidden" name="eyeOff"/> {{ item.name }}</strong><small>{{ ready }} из {{ total }} вопросов готовы</small>
-            <span class="topic-progress" :class="{ empty: !ratio, full: ratio === 1 }" aria-hidden="true"><i :style="{ width: ratio * 100 + '%' }"/></span>
+          <button v-for="{ item, ready, total, ratio, done } in topicCards" :key="item.id" :class="{ current: item.id === topicId, completed: done, 'inactive-topic': item.hidden }" :title="item.hidden ? 'Открыть скрытую тему для редактирования' : item.name" @click="selectTopic(item.id)">
+            <strong>{{ item.name }}
+              <span v-if="item.hidden || done" class="completion-mark"><UiIcon :name="item.hidden ? 'eyeOff' : 'completed'"/></span>
+            </strong>
+            <small v-if="done" class="completion-label">Готово · {{ ready }} из {{ counted(total, ['вопроса', 'вопросов', 'вопросов']) }}</small>
+            <small v-else>{{ ready }} из {{ total }} вопросов готовы</small>
+            <span class="topic-progress" :class="{ empty: !ratio, full: done }" aria-hidden="true"><i :style="{ width: ratio * 100 + '%' }"/></span>
           </button>
         </div>
         <div class="editor-actions">
@@ -1163,13 +1176,13 @@ async function close() {
             <button v-for="(id, index) in draft.draft.rounds" :key="id" :class="{ current: matrixRound === index }" @click="matrixRound = index">Раунд {{ index + 1 }}</button>
           </nav>
           <div class="builder-panel matrix-scroll">
-            <div class="section-heading matrix-heading"><h2>{{ pooled ? 'Все темы' : 'Раунд ' + (matrixRound + 1) }}</h2><div class="matrix-legend"><span v-for="(status, key) in matrixStatus" :key="key" :class="{ good: key === 'done', partial: key === 'partial' }">{{ status.symbol }} {{ status.label }}</span></div></div>
+            <div class="section-heading matrix-heading"><h2>{{ pooled ? 'Темы в игре · ' + activeTopics.length : 'Раунд ' + (matrixRound + 1) }}</h2><div class="matrix-legend"><span v-for="(status, key) in matrixStatus" :key="key" :class="{ good: key === 'done', partial: key === 'partial' }">{{ status.symbol }} {{ status.label }}</span></div></div>
             <div class="matrix-table-scroll" tabindex="0" role="region" aria-label="Таблица вопросов"><table class="matrix-table">
               <thead><tr><th scope="col">Тема</th><th v-for="difficulty in difficulties" :key="difficulty" scope="col">{{ difficultyLabel[difficulty] }}</th></tr></thead>
               <tbody>
                 <tr v-if="!matrixRows.length"><td colspan="4">Пропусков нет</td></tr>
-                <tr v-for="{ item, groups } in matrixRows" :key="item.id">
-                  <th scope="row" :class="{ good: topicComplete(item) }">{{ item.name || 'Без названия' }}</th>
+                <tr v-for="{ item, groups, ready } in matrixRows" :key="item.id">
+                  <th scope="row" :class="{ good: ready }">{{ item.name || 'Без названия' }}</th>
                   <td v-for="(group, index) in groups" :key="difficulties[index]">
                     <div class="steps">
                       <button v-for="cell in group" :key="cell.index" :class="cell.status"
@@ -1265,8 +1278,21 @@ async function close() {
     <label v-if="rules.quiz" class="quiz-count">Вариантов на вопрос <input type="number" v-model.number="rules.count" min="2" max="100"></label>
     <template #actions><button :disabled="saving" @click="rules = undefined">Отмена</button><button class="primary" :disabled="saving || rules.quiz && (!Number.isInteger(rules.count) || rules.count < 2 || rules.count > 100)" @click="saveRules">Сохранить</button></template>
   </UiDialog>
-  <UiDialog v-if="active && previewOpen && current" title="Превью · экран ведущего" wide class="builder-preview-dialog" @close="previewOpen = false">
-    <div class="host-question">
+  <UiDialog v-if="active && previewOpen && current" title="Превью вопроса" wide class="builder-preview-dialog" :class="{ 'player-preview-dialog': previewPlayer }" @close="previewOpen = false">
+    <template #tools>
+      <div class="mode-control preview-switch" role="group" aria-label="Экран превью">
+        <button type="button" :aria-pressed="!previewPlayer" @click="previewPlayer = false">Ведущий</button>
+        <button type="button" :aria-pressed="previewPlayer" @click="previewPlayer = true">Игрок</button>
+      </div>
+    </template>
+    <PlayerQuestionPreview v-if="previewPlayer" :resolve-media="photoPath" :question="{
+      topic: topic?.name, points: 100, prompt: prompt || 'Текст вопроса ещё не введён',
+      answer: answer || 'Ответ ещё не введён', options: topic?.quizCount ? options : null,
+      promptPhoto: current.question?.promptPhoto ?? null, promptMime: current.question?.promptMime ?? null,
+      answerPhoto: current.question?.answerPhoto ?? null, answerMime: current.question?.answerMime ?? null,
+      promptStartMs: storedClip('prompt').startMs, cutoffMs: storedClip('prompt').endMs, answerClip: storedClip('answer')
+    }" @close="previewOpen = false"/>
+    <div v-else class="host-question">
       <section class="question-stage" :class="{ 'media-prompt': current.question?.promptPhoto }">
         <div class="question-meta"><span>{{ topic?.name }}</span><span aria-hidden="true">/</span><span>{{ { easy: 'Лёгкий вопрос', medium: 'Средний вопрос', hard: 'Сложный вопрос' }[current.difficulty] }}</span></div>
         <h3>{{ prompt || 'Текст вопроса ещё не введён' }}</h3>
