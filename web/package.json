@@ -8,6 +8,8 @@
     "test:mobile": "node --test --test-concurrency=1 tests/*.test.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/roboto-condensed": "5.3.1",
+    "@fontsource-variable/rubik": "5.3.1",
     "vue": "3.5.46"
   },
   "devDependencies": {

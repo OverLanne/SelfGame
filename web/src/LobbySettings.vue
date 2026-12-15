@@ -120,19 +120,19 @@ function setLimit(unlimited: boolean) {
 .menu-content{display:grid;gap:8px;margin:14px 0}
 .menu-item{text-align:left;width:100%;padding:10px 12px}
 .menu-item span{flex:1}.menu-item small,.menu-item strong{display:block}
-.menu-item>.ui-icon:first-child{color:#bac1ff}.menu-item>.ui-icon:last-child{transform:rotate(-90deg);width:14px}
+.menu-item>.ui-icon:first-child{color:#ede2ff}.menu-item>.ui-icon:last-child{transform:rotate(-90deg);width:14px}
 .menu-content>label,.mode-row{justify-content:space-between;flex-wrap:wrap;font-size:14px;min-height:38px;margin:0}
 .menu-content > .final-setting { border-top:1px solid var(--line); padding:10px 0 0; font-weight:700 }
 .menu-content > .final-setting input {width:38px!important;height:22px;margin:0}
 .menu-content > .final-setting input::after {width:15px;height:15px;top:2px;left:3px}
 .menu-content > .final-setting input:checked::after {left:18px}
-.menu-content > .final-setting input:checked {background:#5155a9;border-color:#767bc9}
+.menu-content > .final-setting input:checked {background:#66408c;border-color:#b479ef}
 .menu-content input[type=number]{width:67px;margin:0}.menu-content select{width:auto;max-width:100%;margin:0}
 .menu-form .host-actions{border-top:1px solid var(--line);padding-top:12px}
 .event-setting {position:relative;display:flex;align-items:center;gap:5px;min-height:38px}
 .event-setting label {margin:0;font-size:14px}
 .event-setting input {margin-left:auto!important}
-.event-info button {display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;background:none;color:#b7b9cc;font:bold 13px Georgia,serif}
+.event-info button {display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;background:none;color:#c0c0c8;font:bold 13px Georgia,serif}
 .event-info button::before {content:"";position:absolute;width:16px;height:16px;border:1px solid currentColor;border-radius:50%}
-.event-info [role=tooltip] {position:absolute;z-index:2;left:0;top:calc(50% + 10px);width:min(260px,100%);padding:9px 12px;color:#edecfa;background:#292a39;border:1px solid #51536d;border-radius:8px;font-size:13px;box-shadow:0 5px 15px #0005}
+.event-info [role=tooltip] {position:absolute;z-index:2;left:0;top:calc(50% + 10px);width:min(260px,100%);padding:9px 12px;color:#faf7ff;background:#222226;border:1px solid #5b5b65;border-radius:8px;font-size:13px;box-shadow:0 5px 15px #0005}
 </style>

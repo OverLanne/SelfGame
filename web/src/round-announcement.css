@@ -1,10 +1,10 @@
-.announcement{text-align:center;width:100%;padding:50px 25px;background:radial-gradient(ellipse at 50% 110%,#292e50,#17181f 80%);animation:roundArrival .35s ease-out both}
+.announcement{text-align:center;width:100%;padding:50px 25px;background:radial-gradient(ellipse at 50% 110%,#303035,#111113 80%);animation:roundArrival .35s ease-out both}
 .announcement h1{font-size:clamp(42px,6vw,70px);margin:8px 0}
-.firstTurn{margin-top:24px;font-size:14px;color:#b7b8c7}
-.firstTurn b{color:#e0e4ff}
+.firstTurn{margin-top:24px;font-size:14px;color:#c0c0c8}
+.firstTurn b{color:#faf7ff}
 .topicCards{display:flex;justify-content:center;gap:10px;margin:24px 0 0}
-.topicCards b{border-radius:8px;background:#252940;border:1px solid #434b70;font-size:20px;padding:12px 18px;animation:roundArrival .6s ease-out both;animation-delay:calc(var(--i)*110ms)}
-.announcement p{color:#c1c2d1}
+.topicCards b{border-radius:8px;background:#222226;border:1px solid #5b5b65;font-size:20px;padding:12px 18px;animation:roundArrival .6s ease-out both;animation-delay:calc(var(--i)*110ms)}
+.announcement p{color:#c0c0c8}
 .topicCards{flex-wrap:wrap}
 .topicCards b{min-width:0;max-width:100%;overflow-wrap:anywhere}
 @keyframes roundArrival{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -13,7 +13,7 @@
 
 .announcement-scenes{display:grid;position:relative}
 .announcement-scenes>.announcement{grid-area:1/1;animation:none}
-.announcement-scene-leave-active{position:absolute;inset:0;transition:opacity .3s ease-out}
+.announcement-scenes > .announcement-scene-leave-active{position:absolute;inset:0;transition:opacity .3s ease-out}
 .announcement-scene-leave-active{pointer-events:none}
 .announcement-scene-enter-active{z-index:1}
 
@@ -32,9 +32,9 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  background: linear-gradient(155deg,#17181f 14%,#1c1e2d 100%);
+  background: linear-gradient(155deg,#111113 14%,#19191c 100%);
 }
-.round-opening .topicCards b { background: #252940ed; }
+.round-opening .topicCards b { background: #222226ed; }
 .announcement-shapes {
   position: absolute;
   inset: 0;
@@ -51,7 +51,7 @@
   left: -17%;
   border-radius: 64% 36% 57% 43% / 52% 67% 33% 48%;
   transform: translate(-1%,4%) rotate(-13deg) scale(.97,.90);
-  background: #2e3968;
+  background: #37373d;
   filter: blur(34px);
   opacity: .66;
   animation: morph-indigo 24s ease-in-out infinite alternate;
@@ -63,7 +63,7 @@
   left: 65%;
   border-radius: 39% 61% 47% 53% / 64% 43% 57% 36%;
   transform: translate(1%,-2%) rotate(20deg) scale(.92,.87);
-  background: #313d70;
+  background: #402a5a;
   filter: blur(38px);
   opacity: .48;
   animation: morph-indigo 31s -12s ease-in-out infinite alternate-reverse;
@@ -75,7 +75,7 @@
   left: 33%;
   border-radius: 63% 37% 43% 57% / 62% 46% 54% 38%;
   transform: translate(0,0) rotate(-7deg) scale(1.06,1);
-  background: #3a4273;
+  background: #402a5a;
   filter: blur(41px);
   opacity: .55;
   animation: morph-indigo 27s -7s ease-in-out infinite alternate;

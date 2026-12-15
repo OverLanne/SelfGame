@@ -72,9 +72,9 @@ function signed(value: number) {
 .round-summary-table thead th:first-child { width: 10.5% }
 .round-summary-table thead th:nth-child(2) { width: 31% }
 .round-summary-table thead th:last-child { width: 18%; white-space: nowrap }
-.round-summary-table .result-position { width: 29px; height: 29px; border-color: var(--medal-color, #858898); background: var(--medal-bg, transparent); color: var(--medal-color, #a9acbb); font-weight: 660 }
+.round-summary-table .result-position { width: 29px; height: 29px; border-color: var(--medal-color, #83838e); background: var(--medal-bg, transparent); color: var(--medal-color, #aaaab4); font-weight: 660 }
 .gold { --medal-color: #e6c975; --medal-bg: #2c261a }
-.silver { --medal-color: #d2d9eb; --medal-bg: #242836 }
+.silver { --medal-color: #ede2ff; --medal-bg: #222226 }
 .bronze { --medal-color: #e5ae8e; --medal-bg: #30251f }
 .round-score strong { display: inline-block; padding: 4px 9px; text-align: right }
 :is(.gold,.silver,.bronze) .round-score strong { min-width: 60px; background: var(--medal-bg); color: var(--medal-color); border-radius: 6px }
@@ -82,10 +82,10 @@ function signed(value: number) {
 .round-player-name svg { flex: none; color: var(--medal-color) }
 .round-summary-table .final-change { gap: 11px }
 .round-change-values { display: contents }
-.final-change:not(.positive,.negative) { color: #adb0bd }
+.final-change:not(.positive,.negative) { color: #aaaab4 }
 .final-change b { min-width: 39px; text-align: right }
 .final-change progress { color: inherit; accent-color: currentColor; flex: 1; width: 0; max-width: 190px; min-width: 0 }
-.final-change small { order: 1; flex: 0 0 77px; white-space: nowrap; color: #aeb0bf; font-size: 12px }
+.final-change small { order: 1; flex: 0 0 77px; white-space: nowrap; color: #aaaab4; font-size: 12px }
 @media(max-width: 620px) {
   .round-results { padding: 10px }
   .round-summary-table { table-layout: fixed }

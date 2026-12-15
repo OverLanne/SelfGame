@@ -293,9 +293,9 @@ function progress() {
 </template>
 
 <style scoped>
-.remote-playback { display:grid; gap:7px; padding:9px 12px; color:#c5c7d6; background:#171821; font-size:12px; }
+.remote-playback { display:grid; gap:7px; padding:9px 12px; color:#c0c0c8; background:#111113; font-size:12px; }
 .remote-playback div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 10px; }
 .remote-playback span:last-child { font-variant-numeric:tabular-nums; }
-.remote-playback progress { width:100%; height:5px; accent-color:#aab4fa; }
+.remote-playback progress { width:100%; height:5px; accent-color:#d9c3f9; }
 .remote-playback button { justify-self:start; }
 </style>

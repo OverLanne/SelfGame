@@ -82,13 +82,13 @@ function change(i: number, delta: number) {
 .warmup-settings .toggle-row input {width:38px!important;height:22px;margin:0}
 .warmup-settings .toggle-row input::after {width:15px;height:15px;top:2px;left:3px}
 .warmup-settings .toggle-row input:checked::after {left:18px}
-.warmup-settings .toggle-row input:checked {background:#5155a9;border-color:#767bc9}
+.warmup-settings .toggle-row input:checked {background:#66408c;border-color:#b479ef}
 .warmup-setting-topic,.warmup-setting-topic select {color:inherit}
-.warmup-settings select,.warmup-detail-link,.warmup-setting-step button {background-color:#25252d;border-color:#41414b}
+.warmup-settings select,.warmup-detail-link,.warmup-setting-step button {background-color:#1d1d21;border-color:#37373d}
 .warmup-setting-row.total {border-top:1px solid var(--line)}
 .warmup-setting-tabs {display:flex;border-bottom:1px solid var(--line);margin-bottom:12px}
 .warmup-setting-tabs button {flex:1;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px;color:var(--secondary)}
-.warmup-setting-tabs button[aria-selected=true] {color:inherit;border-color:#9298ff}
+.warmup-setting-tabs button[aria-selected=true] {color:inherit;border-color:#d9c3f9}
 .warmup-setting-topic {display:grid;gap:6px;margin:9px 0 16px}
 .warmup-settings .warmup-setting-topic select {width:100%;margin:0}
 .warmup-settings p {margin:6px 0;font-size:13px}

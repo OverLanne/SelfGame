@@ -1176,7 +1176,7 @@ async function copyInvite() {
 </script>
 
 <template>
-  <header class="app-header"><strong class="brand"><img src="/icon-packs.png" alt="">Своя игра</strong><nav v-if="snapshot?.role === 'host' && !playStage" class="mode-control" aria-label="Раздел приложения">
+  <header class="app-header"><strong class="brand"><span class="moon-mark" aria-hidden="true"></span>Своя игра</strong><nav v-if="snapshot?.role === 'host' && !playStage" class="mode-control" aria-label="Раздел приложения">
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav><small v-if="room || snapshot?.role === 'player'" class="header-context player-room-id">Комната <strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
@@ -1211,7 +1211,7 @@ async function copyInvite() {
       @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="uploadPack($event.dataTransfer?.files[0])">
       <div class="panel-head"><h1>{{ uploadProgress === undefined ? 'Игровой пак' : 'Готовим игру' }}</h1><small v-if="uploadProgress !== undefined" class="upload-filename">{{ uploadName }}</small></div>
       <div v-if="uploadProgress === undefined" class="upload-drop" :class="{ dragging }">
-        <img src="/icon-packs.png" alt=""><h2>Загрузите пак для игры</h2>
+        <UiIcon name="upload"/><h2>Загрузите пак для игры</h2>
         <p>Перетащите ZIP из конструктора или выберите его на устройстве.</p>
         <button class="primary" :disabled="busy" @click="packInput?.click()">Выбрать архив…</button>
       </div>

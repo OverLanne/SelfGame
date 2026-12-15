@@ -206,9 +206,9 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
   gap: 3px;
   margin-top: 8px;
   padding: 8px 10px;
-  border-inline-start: 3px solid #929fe8;
+  border-inline-start: 3px solid #c69aee;
   border-radius: 0 6px 6px 0;
-  background: #252837;
+  background: #222226;
 }
 .final-player-answer small { color: var(--secondary); }
 .final-player-answer strong { font-size: 19px; line-height: 1.25; overflow-wrap: anywhere; white-space: pre-wrap; }
