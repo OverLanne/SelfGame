@@ -431,7 +431,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         </Transition>
       </div>
       <section v-if="display && game.paused" class="game-board display-pause-board"><div class="game-panel-head"><h2>Игровое поле</h2></div><div class="display-paused">
-        <div class="display-pause-grid" aria-hidden="true"><i v-for="n in 20" :key="n"/></div>
+        <div class="display-pause-grid" aria-hidden="true"><i v-for="n in (game.roundQuestions ?? 20)" :key="n"/></div>
         <div class="panel display-pause-card"><span class="pause-symbol"><UiIcon name="pause"/></span><h2>Игра на паузе</h2><small>Ожидаем продолжения игры</small></div></div>
       </section>
       <section v-else-if="game.paused && !game.question && !['field','building','waiting'].includes(game.phase)" class="game-board">
@@ -449,7 +449,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         <template v-else><div v-if="playerBoard" class="player-field-head">
           <small class="player-kicker" role="status">{{ playerBoardTitle }}</small><h2>Игровое поле</h2><p>{{ playerBoardHint }}</p>
         </div>
-        <div v-else class="game-panel-head"><h2>Игровое поле</h2><small v-if="!display">{{ game.phase === 'building' ? 'Открываем игровое поле' : game.phase === 'waiting' ? 'Ожидаем разрешения ведущего' : (game.played ?? 0) + ' / 20 сыграно' }}</small><small v-else-if="game.phase !== 'building'">{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small></div>
+        <div v-else class="game-panel-head"><h2>Игровое поле</h2><small v-if="!display">{{ game.phase === 'building' ? 'Открываем игровое поле' : game.phase === 'waiting' ? 'Ожидаем разрешения ведущего' : (game.played ?? 0) + ' / ' + (game.roundQuestions ?? 20) + ' сыграно' }}</small><small v-else-if="game.phase !== 'building'">{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small></div>
         <div v-for="(row, i) in game.rows" :key="row.name" class="game-row" :style="{ '--row-index': i }">
           <strong>{{ row.name }}</strong>
           <button v-for="(cell, j) in row.cells" :key="j" :style="{ '--column-index': j }" :class="{spent:cell.used}" :disabled="!connected || game.paused || !game.canChoose || cell.used"
@@ -458,7 +458,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         </template>
       </div>
       <article v-else-if="game.event" class="live-question special-event" :class="{ 'host-event': host }">
-        <div class="game-panel-head"><h2>Особое событие</h2><small>{{ game.played ?? 0 }} / 20 сыграно</small></div>
+        <div class="game-panel-head"><h2>Особое событие</h2><small>{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small></div>
         <div class="question-meta"><span>{{ game.event.topic }}　/　{{ game.event.points }} очков</span><span v-if="game.phase === 'cat' && host">Передаёт <b>{{ game.chooser ? playerName(game.chooser) : snapshot.hostName }}</b></span><span v-else-if="clock">До конца торгов　<b>{{ clock }}</b></span></div>
         <div v-if="game.phase === 'auction' && remaining !== null" class="timer-track auction-timer" :class="{ expired: timerExpired }" role="progressbar" aria-label="До конца торгов" :aria-valuenow="Math.round(auctionProgress)"><i :style="{width:auctionProgress+'%'}"></i></div>
         <h3>{{ game.phase === 'cat' ? 'Кот в мешке' : 'Аукцион' }}</h3>

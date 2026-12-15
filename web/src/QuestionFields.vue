@@ -38,12 +38,12 @@ async function collapse() {
       </div>
     </div>
     <div class="field-actions" :class="{ paired: !expanded }">
+      <slot v-if="expanded" name="media-heading"/>
+      <slot/>
       <div v-if="!expanded" class="attachment-line">
         <button ref="trigger" type="button" class="attach-media" :aria-label="action + ' ' + label"
           aria-expanded="false" @click="expand">{{ explanation.trim() ? action : '+ ' + action }}</button>
       </div>
-      <slot v-if="expanded" name="media-heading"/>
-      <slot/>
     </div>
   </div>
 </template>

@@ -132,12 +132,22 @@ impl Board {
         Self::prepare_questions(&mut pack);
         let round_count = pack.rounds.len();
         let mut topics: Vec<_> = pack.active_topics().cloned().collect();
-        topics.sort_by_cached_key(|_| Uuid::new_v4());
+        let capacity = round_count * pack.topics_per_round;
+        if pack.topic_mode == TopicMode::SharedPool
+            && topics.len() > capacity
+            && topics.iter().any(|topic| topic.favorite)
+        {
+            // Keep the reserve, but draw ordinary topics only for the unclaimed seats.
+            topics.sort_by_cached_key(|topic| (!topic.favorite, Uuid::new_v4()));
+            topics[..capacity].sort_by_cached_key(|_| Uuid::new_v4());
+        } else {
+            topics.sort_by_cached_key(|_| Uuid::new_v4());
+        }
         let mut rounds = Vec::with_capacity(round_count);
         let mut reserve = Vec::new();
         for (index, round) in pack.rounds.iter().copied().enumerate() {
             let mut rows = Vec::new();
-            for _ in 0..4 {
+            for _ in 0..pack.topics_per_round {
                 let position = topics
                     .iter()
                     .position(|topic| {
@@ -221,6 +231,7 @@ impl Board {
             .collect();
         self.warmup_candidates = pack
             .active_topics()
+            .filter(|t| pack.topic_mode != TopicMode::SharedPool || !t.favorite)
             .chain(pack.warmup.topics.iter().filter(|t| !t.hidden))
             .filter(|t| !t.name.trim().is_empty())
             .filter_map(|t| {
@@ -1185,7 +1196,14 @@ impl Game {
                         .cats
                         .saturating_add(settings.auctions)
                         .saturating_add(settings.risk_free)
-                        > (self.board.rounds.len() - usize::from(self.board.warmup)) * 20
+                        > self
+                            .board
+                            .rounds
+                            .iter()
+                            .skip(usize::from(self.board.warmup))
+                            .flatten()
+                            .map(|row| row.cells.len())
+                            .sum::<usize>()
                     || settings
                         .first
                         .as_ref()
@@ -1718,15 +1736,12 @@ mod tests {
         )
     }
 
-    #[test]
-    fn warmup_draw_restores_cards_and_preserves_round_prices() {
-        use crate::pack::{Topic, Warmup};
-        let mut draft = Draft::new("Пак".into());
-        draft.rounds.truncate(1);
-        let topic = |round_id| Topic {
+    fn topic(round_id: Option<Uuid>) -> crate::pack::Topic {
+        crate::pack::Topic {
             quiz_count: 0,
             hidden: false,
             single_answer: false,
+            favorite: false,
             id: Uuid::new_v4(),
             name: "Тема".into(),
             round_id,
@@ -1741,7 +1756,102 @@ mod tests {
                     })
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn favorites_are_guaranteed_in_rounds_skip_warmup_and_keep_final_reserve() {
+        let mut pack = Draft::new("Пул".into());
+        pack.topic_mode = TopicMode::SharedPool;
+        for n in 0..20 {
+            let mut item = topic(None);
+            item.name = format!("Тема {n}");
+            item.favorite = n < 13;
+            item.hidden = n == 0;
+            item.questions.push(question());
+            pack.topics.push(item);
+        }
+        assert!(pack.ready());
+        for _ in 0..12 {
+            let board = Board::from_pack(pack.clone());
+            let names: HashSet<_> = board.rounds.iter().flatten().map(|row| &row.name).collect();
+            assert_eq!(names.len(), 12);
+            assert!(!names.contains(&pack.topics[0].name));
+            assert!(!board.warmup_candidates.is_empty());
+            for item in &pack.topics[1..13] {
+                assert!(names.contains(&item.name));
+                assert!(board.warmup_candidates.iter().all(|t| t.id != item.id));
+                assert!(
+                    board
+                        .reserve
+                        .iter()
+                        .any(|(name, cards)| name == &item.name && cards.len() >= FINAL_RESERVE)
+                );
+            }
+        }
+        pack.topics[0].hidden = false;
+        assert!(!pack.ready());
+        pack.topics_per_round = 6;
+        assert!(pack.ready());
+        let board = Board::from_pack(pack.clone());
+        assert!(board.rounds.iter().all(|rows| rows.len() == 6));
+        pack.topics_per_round = 2;
+        assert!(!pack.ready());
+        for t in pack.topics.iter_mut().skip(6) {
+            t.favorite = false;
+        }
+        assert!(pack.ready());
+        assert!(
+            Board::from_pack(pack)
+                .rounds
+                .iter()
+                .all(|rows| rows.len() == 2)
+        );
+    }
+
+    #[test]
+    fn playable_zip_skips_attachments_outside_the_active_rounds() {
+        let mut pack = Draft::new("Игра".into());
+        pack.rounds.truncate(1);
+        pack.topics_per_round = 2;
+        for name in ["Кино", "Музыка"] {
+            let mut t = topic(Some(pack.rounds[0]));
+            t.name = name.into();
+            pack.topics.push(t);
+        }
+        let hidden = Uuid::new_v4();
+        pack.hidden_rounds.push(hidden);
+        for round in [Some(hidden), None] {
+            let mut unused = topic(round);
+            unused.questions[0].prompt_photo = Some("absent".into());
+            pack.topics.push(unused);
+        }
+        assert!(pack.ready());
+        let folder = tempfile::tempdir().unwrap();
+        let file = crate::archive::encode(pack, folder.path(), &|| Ok(())).unwrap();
+        let imported =
+            crate::archive::decode_with_progress(file, folder.path(), true, &|| Ok(()), |_, _| {
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(imported.topics.len(), 2);
+        let mut game = Game::new(Board::from_pack(imported));
+        let now = Instant::now();
+        let events = |cats| {
+            Action::Settings(Settings {
+                cats,
+                ..Settings::default()
+            })
         };
+        assert!(command(&mut game, events(11), None, &[], &[], now).is_err());
+        command(&mut game, events(10), None, &[], &[], now).unwrap();
+    }
+
+    #[test]
+    fn warmup_draw_restores_cards_and_preserves_round_prices() {
+        use crate::pack::Warmup;
+        let mut draft = Draft::new("Пак".into());
+        draft.rounds.truncate(1);
         draft.topics = (0..4).map(|_| topic(Some(draft.rounds[0]))).collect();
         let chosen = topic(None);
         let selected = chosen.id;

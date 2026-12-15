@@ -341,3 +341,82 @@ test('В скрытой вкладке таймер не перерисовыв�
     await browser.close()
   }
 })
+
+test('Шесть тем и 30 ячеек доступны на коротком экране телефона', { timeout: 15000 }, async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ ...devices['Pixel 7'], viewport: { width: 320, height: 568 } })
+  page.setDefaultTimeout(4000)
+  const rows = Array.from({ length: 6 }, (_, i) => ({
+    name: i < 2 ? 'Классическая музыка ' + i : 'Тема ' + i,
+    cells: Array.from({ length: 5 }, (_, j) => ({ points: (j + 1) * 2000, used: false })),
+  }))
+  const snapshot = {
+    roomId: 'abcd', role: 'player', revision: 1, playerId: 'one', packName: 'Пак',
+    players: [{ id: 'one', name: 'Игрок', connected: true, seat: 0 }],
+    game: {
+      phase: 'field', phaseId: 'field', remainingMs: null, canChoose: true, chooser: 'one',
+      settings: {}, scores: { one: 0 }, round: 20, rounds: 20, participants: ['one'],
+      rows, roundQuestions: 30, roundTopics: 6,
+    },
+  }
+  await page.route('http://localhost/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/v1/rooms/abcd/state') return route.fulfill({ json: snapshot })
+    return serveAsset(route, path === '/join/abcd' ? '/index.html' : path)
+  })
+  await page.routeWebSocket('**/live?*', socket =>
+    socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: snapshot })))
+  await page.goto('http://localhost/join/abcd')
+  const cells = page.locator('.game-row button:enabled')
+  await cells.nth(29).waitFor()
+  for (const [width, height] of [[320, 568], [375, 812], [412, 839]]) {
+    await page.setViewportSize({ width, height })
+    assert.equal(await cells.evaluateAll(buttons => buttons.every(button => {
+      const box = button.getBoundingClientRect()
+      return box.bottom <= innerHeight && box.right <= innerWidth && button.scrollWidth <= button.clientWidth
+    })), true, width + ' × ' + height)
+  }
+})
+
+test('Лобби приостанавливает смену тем в фоне и восстанавливает ровно один таймер', { timeout: 15000 }, async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage(devices['Pixel 7'])
+  page.setDefaultTimeout(4000)
+  await page.addInitScript(() => {
+    const timers = new Set()
+    const start = window.setInterval.bind(window)
+    const stop = window.clearInterval.bind(window)
+    window.setInterval = (fn, delay, ...args) => {
+      const id = start(fn, delay, ...args)
+      if (delay === 2000) timers.add(id)
+      return id
+    }
+    window.clearInterval = id => { timers.delete(id); stop(id) }
+    window.themeTimers = async hidden => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise(requestAnimationFrame)
+      return timers.size
+    }
+  })
+  const snapshot = {
+    roomId: 'abcd', role: 'player', revision: 1, playerId: 'one', packName: 'Пак',
+    packTopics: ['Кино', 'Музыка'], hostName: 'Ведущий', game: null,
+    players: [{ id: 'one', name: 'Игрок', connected: true, seat: 0 }],
+  }
+  await page.route('http://localhost/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/v1/rooms/abcd/state') return route.fulfill({ json: snapshot })
+    return serveAsset(route, path === '/join/abcd' ? '/index.html' : path)
+  })
+  await page.routeWebSocket('**/live?*', socket =>
+    socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: snapshot })))
+  await page.goto('http://localhost/join/abcd')
+  await page.locator('.player-lobby-theme').waitFor()
+  for (let i = 0; i < 3; i++) {
+    assert.equal(await page.evaluate(() => window.themeTimers(true)), 0)
+    assert.equal(await page.evaluate(() => window.themeTimers(false)), 1)
+  }
+})

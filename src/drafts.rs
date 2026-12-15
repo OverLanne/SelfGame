@@ -132,8 +132,12 @@ fn load(db: &Connection, id: Uuid) -> Result<Draft, ApiError> {
 
 fn view(draft: Draft) -> Value {
     let progress = draft.progress();
+    view_with_progress(draft, progress)
+}
+
+fn view_with_progress(draft: Draft, progress: crate::pack::Progress) -> Value {
     let themes_ready = draft.themes_ready();
-    let ready = draft.ready();
+    let ready = draft.ready_with_progress(&progress, themes_ready);
     let quotas: Vec<_> = (0..draft.rounds.len())
         .map(|index| draft.quota(index))
         .collect();
@@ -330,6 +334,7 @@ enum Edit {
         topic_id: Uuid,
         hidden: bool,
         single_answer: bool,
+        favorite: Option<bool>,
         quiz_count: usize,
     },
     HideTopic {
@@ -345,6 +350,7 @@ enum Edit {
     },
     SetRounds {
         count: usize,
+        topics_per_round: Option<usize>,
         #[serde(default)]
         confirm: bool,
     },
@@ -439,7 +445,17 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             draft.warmup = warmup;
         }
         Edit::SetInfo { title } => draft.title = trim_limit(title, 120)?,
-        Edit::SetRounds { count, confirm } => {
+        Edit::SetRounds {
+            count,
+            topics_per_round,
+            confirm,
+        } => {
+            if let Some(size) = topics_per_round {
+                if !crate::pack::TOPIC_RANGE.contains(&size) {
+                    return Err(invalid());
+                }
+                draft.topics_per_round = size;
+            }
             if !(1..=20).contains(&count) {
                 return Err(invalid());
             }
@@ -456,6 +472,28 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             let restore = count
                 .saturating_sub(draft.rounds.len())
                 .min(draft.hidden_rounds.len());
+            // Hidden rounds may have released their pool slots to newly added topics.
+            // Keep the visible order and let the editor place only conflicting returns.
+            if restore > 0 {
+                let mut occupied: std::collections::HashSet<_> = draft
+                    .topics
+                    .iter()
+                    .filter(|t| {
+                        !t.round_id
+                            .is_some_and(|id| draft.hidden_rounds.contains(&id))
+                    })
+                    .filter_map(|t| t.pool_slot)
+                    .collect();
+                for topic in &mut draft.topics {
+                    if topic
+                        .round_id
+                        .is_some_and(|id| draft.hidden_rounds[..restore].contains(&id))
+                        && topic.pool_slot.is_some_and(|slot| !occupied.insert(slot))
+                    {
+                        topic.pool_slot = None;
+                    }
+                }
+            }
             draft.rounds.extend(draft.hidden_rounds.drain(..restore));
             draft.rounds.resize_with(count, Uuid::new_v4);
         }
@@ -463,6 +501,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             topic_id,
             hidden,
             single_answer,
+            favorite,
             quiz_count,
         } => {
             if quiz_count == 1 || quiz_count > 100 {
@@ -474,6 +513,11 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .find(|t| t.id == topic_id)
                 .ok_or_else(missing)?;
             topic.hidden = hidden;
+            if draft.topic_mode == TopicMode::SharedPool
+                && let Some(value) = favorite
+            {
+                topic.favorite = value;
+            }
             topic.single_answer = single_answer;
             topic.quiz_count = quiz_count;
         }
@@ -519,6 +563,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 if let Some(single_answer) = single_answer {
                     topic.single_answer = single_answer;
                 }
+                if name.is_empty() {
+                    topic.favorite = false;
+                }
                 topic.name = name;
                 if round_id.is_some() || draft.topic_mode == TopicMode::PerRound {
                     topic.round_id = round_id;
@@ -531,6 +578,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     quiz_count: 0,
                     hidden: false,
                     single_answer: single_answer.unwrap_or(false),
+                    favorite: false,
                     id: topic_id,
                     round_id,
                     round_slot: if pooled { None } else { slot },
@@ -598,7 +646,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                         && (pooled || t.round_id == topic.round_id)
                 })
                 .count();
-            let minimum = if pooled { draft.rounds.len() * 4 } else { 4 };
+            let minimum = draft.topics_per_round * if pooled { draft.rounds.len() } else { 1 };
             if group <= minimum || !topic.name.is_empty() || !confirm {
                 return Err(invalid());
             }
@@ -849,6 +897,12 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             draft.cursor = question_id;
         }
     }
+    if !draft.favorites_fit() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "FAVORITE_LIMIT",
+        ));
+    }
     if !draft.warmup.topics.is_empty() && !draft.warmup.valid(&draft.topics, &draft.rounds) {
         return Err(invalid());
     }
@@ -914,11 +968,12 @@ async fn update(
                 }
             }
             draft.revision += 1;
+            let summary = Summary::of(&draft);
             tx.execute(
                 "UPDATE drafts SET body=?, summary=?, updated_at=unixepoch() WHERE id=?",
                 params![
                     serde_json::to_string(&draft).map_err(database)?,
-                    serde_json::to_string(&Summary::of(&draft)).map_err(database)?,
+                    serde_json::to_string(&summary).map_err(database)?,
                     id.to_string()
                 ],
             )
@@ -935,7 +990,7 @@ async fn update(
                 ).map_err(database)?;
             }
             tx.commit().map_err(database)?;
-            Ok(Json(view(draft)))
+            Ok(Json(view_with_progress(draft, summary.progress)))
         })
         .await
 }
@@ -1120,6 +1175,75 @@ async fn preview_photo(
 mod tests {
     use super::*;
 
+    #[test]
+    fn round_size_limits_and_existing_favorites_are_enforced() {
+        let mut draft = Draft::new("Пул".into());
+        let resize = |size| Edit::SetRounds {
+            count: 1,
+            topics_per_round: Some(size),
+            confirm: true,
+        };
+        for size in [0, 1, 7, 200] {
+            assert!(edit(&mut draft, resize(size)).is_err());
+        }
+        edit(&mut draft, resize(2)).unwrap();
+        draft.topic_mode = TopicMode::SharedPool;
+        for i in 0..3 {
+            let mut topic = recording_draft().0.topics.remove(0);
+            topic.name = format!("Тема {i}");
+            topic.round_id = None;
+            let topic_id = topic.id;
+            draft.topics.push(topic);
+            let mark = || Edit::SetTopicRules {
+                topic_id,
+                hidden: false,
+                single_answer: false,
+                favorite: Some(true),
+                quiz_count: 0,
+            };
+            if i == 2 {
+                assert!(edit(&mut draft.clone(), mark()).is_err());
+                edit(&mut draft, resize(6)).unwrap();
+            }
+            edit(&mut draft, mark()).unwrap();
+        }
+        assert!(edit(&mut draft, resize(2)).is_err());
+    }
+
+    #[test]
+    fn restoring_a_round_after_reusing_a_pool_slot_keeps_zip_importable() {
+        let (mut draft, _) = recording_draft();
+        draft.topic_mode = TopicMode::SharedPool;
+        draft.topics[0].round_id = Some(draft.rounds[2]);
+        draft.topics[0].pool_slot = Some(0);
+        draft.topics[0].questions.clear();
+        let resize = |count| Edit::SetRounds {
+            count,
+            topics_per_round: None,
+            confirm: true,
+        };
+        edit(&mut draft, resize(2)).unwrap();
+        edit(
+            &mut draft,
+            Edit::UpsertTopic(TopicEdit {
+                topic_id: Uuid::new_v4(),
+                name: "Новая".into(),
+                slot: Some(0),
+                round_id: None,
+                single_answer: None,
+            }),
+        )
+        .unwrap();
+        edit(&mut draft, resize(3)).unwrap();
+        assert_eq!(draft.topics[1].pool_slot, Some(0));
+        let folder = tempfile::tempdir().unwrap();
+        let file = archive::encode(draft, folder.path(), &|| Ok(())).unwrap();
+        let restored =
+            archive::decode_with_progress(file, folder.path(), false, &|| Ok(()), |_, _| Ok(()))
+                .unwrap();
+        assert_eq!(restored.topics.len(), 2);
+    }
+
     fn recording_draft() -> (Draft, Uuid) {
         let mut draft = Draft::new("Пак".into());
         let question_id = Uuid::new_v4();
@@ -1127,6 +1251,7 @@ mod tests {
             quiz_count: 0,
             hidden: false,
             single_answer: false,
+            favorite: false,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),

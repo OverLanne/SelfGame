@@ -275,6 +275,7 @@ async function exitNameConflict(mode: 'name' | 'code') {
 }
 const recoveryFeedback = ref('')
 let recoveryCopyTimer: number | undefined
+const pageVisible = ref(!document.hidden)
 const topicIndex = ref(0)
 const visibleTheme = computed(() => snapshot.value?.packTopics?.[topicIndex.value % (snapshot.value.packTopics?.length || 1)])
 const playerToastPlacement = computed(() => snapshot.value?.role === 'player' && snapshot.value.game ? 'top' : undefined)
@@ -359,7 +360,7 @@ const starting = ref(false)
 const startPlayerIndex = ref(0)
 const startPlayers = computed(() => snapshot.value?.players.filter(player => player.connected) ?? [])
 const startPlayersLabel = computed(() => startPlayers.value[startPlayerIndex.value - 1]?.name ?? 'Игроков · ' + startPlayers.value.length)
-watch(() => startConfirmation.value && screen.value === 'game' && startPlayers.value.length > 0, (open, _, onCleanup) => {
+watch(() => pageVisible.value && startConfirmation.value && screen.value === 'game' && startPlayers.value.length > 0, (open, _, onCleanup) => {
   startPlayerIndex.value = 0
   if (!open) return
   const interval = window.setInterval(() => {
@@ -775,6 +776,7 @@ async function refreshInvitation() {
 }
 
 function suspendConnection() {
+  pageVisible.value = false
   pageActive = false
   stopRecoveryCheck()
   cancelRetry()
@@ -792,6 +794,7 @@ function suspendConnection() {
 
 function syncVisibility() {
   if (!pageActive) return
+  pageVisible.value = !document.hidden
   if (document.hidden) {
     stableSince = undefined
     cancelRetry()
@@ -899,10 +902,11 @@ async function initializeSession() {
   }
 }
 
-watch(() => waitingStage.value ? snapshot.value?.packTopics?.length ?? 0 : 0, (count, _, onCleanup) => {
+watch(() => pageVisible.value && waitingStage.value && !startConfirmation.value && snapshot.value?.role !== 'display'
+  ? snapshot.value?.packTopics?.length ?? 0 : 0, (count, _, onCleanup) => {
   if (count < 2) return
   const interval = window.setInterval(() => {
-    if (!document.hidden) topicIndex.value = (topicIndex.value + 1) % count
+    topicIndex.value = (topicIndex.value + 1) % count
   }, 2000)
   onCleanup(() => window.clearInterval(interval))
 }, { immediate: true })

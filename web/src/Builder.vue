@@ -4,7 +4,7 @@ import ArchiveProgress from './ArchiveProgress.vue'
 import { archiveTimeoutMs, exportZip, importZip, type ArchiveJob, type SaveHandle } from './archiveTransfer'
 import { optionLabel, quantity } from './gameLabels'
 import QuizOptions from './QuizOptions.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import MediaView from './MediaView.vue'
 import PlayerQuestionPreview from './PlayerQuestionPreview.vue'
 import HostQuestionMedia from './HostQuestionMedia.vue'
@@ -31,13 +31,24 @@ const archiveInput = ref<HTMLInputElement>()
 const duration = ref<number>()
 const videoTypes = 'video/mp4,video/webm,video/x-matroska,video/matroska,.mp4,.webm,.mkv'
 const fileTypes = 'image/png,image/jpeg,image/gif,image/webp,audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg,' + videoTypes
-const draft = ref<DraftView>()
+// Draft snapshots are replaced after each server edit. Local form fields have their own refs.
+const draft = shallowRef<DraftView>()
 const step = ref(0)
 const error = ref('')
 const saving = ref(false)
 const round = ref(0)
 const title = ref('')
 const roundCount = ref(3)
+const topicsPerRound = ref(4)
+const roundsChanged = computed(() => roundCount.value !== draft.value?.draft.rounds.length
+  || topicsPerRound.value !== draft.value?.draft.topicsPerRound)
+function updateRounds() {
+  if (!Number.isInteger(roundCount.value) || roundCount.value < 1 || roundCount.value > 20) {
+    error.value = 'Введите количество раундов от 1 до 20.'
+    return false
+  }
+  return patch('setRounds', { count: roundCount.value, topicsPerRound: topicsPerRound.value })
+}
 const customRounds = ref(false)
 const topicId = ref('')
 const slotIndex = ref(0)
@@ -79,7 +90,7 @@ const availableTopics = computed(() => draft.value?.draft.topics.filter(item =>
 const activeTopics = computed(() => availableTopics.value.filter(item => !item.hidden))
 const topics = computed(() => availableTopics.value.filter(item =>
   draft.value?.draft.topicMode === 'sharedPool' || item.roundId === draft.value?.draft.rounds[round.value]))
-const minimumTopics = computed(() => draft.value?.draft.topicMode === 'sharedPool' ? draft.value.draft.rounds.length * 4 : 4)
+const minimumTopics = computed(() => topicsPerRound.value * (draft.value?.draft.topicMode === 'sharedPool' ? draft.value.draft.rounds.length : 1))
 const topicSlots = computed(() => {
   const pooled = draft.value?.draft.topicMode === 'sharedPool'
   const ordered = new Map<number, Topic>()
@@ -334,7 +345,7 @@ type Side = 'prompt' | 'answer'
 const ranges = ref({ prompt: { from: '', to: '' }, answer: { from: '', to: '' } })
 const sideLabel = { prompt: 'Фрагмент вопроса', answer: 'Фрагмент ответа' }
 const conflict = ref(false)
-const compared = ref<DraftView>()
+const compared = shallowRef<DraftView>()
 const autosaveFailed = ref(false)
 const exportOpen = ref(false)
 const exportName = ref('')
@@ -352,6 +363,7 @@ function useServerVersion() {
   topicEdits.value.clear()
   draft.value = compared.value
   title.value = draft.value.draft.title
+  topicsPerRound.value = draft.value.draft.topicsPerRound
   roundCount.value = draft.value.draft.rounds.length
   customRounds.value = ![3, 4, 5].includes(roundCount.value)
   round.value = Math.max(0, Math.min(round.value, roundCount.value - 1))
@@ -545,6 +557,7 @@ async function open(id?: string, imported?: DraftView) {
     draft.value = imported ?? (id ? await api<DraftView>('/drafts/' + id) : await api<DraftView>('/drafts', {}))
     topicSave = Promise.resolve(true)
     title.value = draft.value.draft.title
+    topicsPerRound.value = draft.value.draft.topicsPerRound
     roundCount.value = draft.value.draft.rounds.length
     customRounds.value = ![3, 4, 5].includes(roundCount.value)
     round.value = 0
@@ -595,6 +608,8 @@ async function applyPatch(target: string, type: string, payload: object) {
       if (await askConfirmation(options)) {
         return await applyPatch(target, type, { ...payload, confirm: true })
       }
+    } else if (code === 'FAVORITE_LIMIT') {
+      error.value = 'Для избранных тем не хватает мест. Снимите лишние отметки в настройках тем или увеличьте число раундов либо тем в раунде.'
     } else if (code === 'REVISION_CONFLICT') {
       compared.value = undefined
       conflict.value = true
@@ -658,12 +673,11 @@ function scheduleSave() {
 
 async function saveRounds() {
   if (!draft.value) return false
-  if (!title.value.trim() || !Number.isInteger(roundCount.value) || roundCount.value < 1 || roundCount.value > 20) {
-    error.value = 'Введите название и количество раундов от 1 до 20.'
+  if (!title.value.trim()) {
+    error.value = 'Введите название пака.'
     return false
   }
-  if (roundCount.value !== draft.value.draft.rounds.length &&
-      !await patch('setRounds', { count: roundCount.value })) return false
+  if (roundsChanged.value && !await updateRounds()) return false
   if (title.value.trim() !== draft.value.draft.title && !await patch('setInfo', { title: title.value })) return false
   round.value = Math.min(round.value, roundCount.value - 1)
   return true
@@ -704,18 +718,22 @@ async function chooseRound(index: number) {
 }
 
 interface TopicEdit { topicId: string; roundId: string | null; slot: number; name: string }
-const singleAnswerHint = 'Только первый подавший сигнал может ответить. После оценки вопрос закрывается, даже если ответ неверный.'
-const rules = ref<{ topicId: string; name: string; hidden: boolean; singleAnswer: boolean; quiz: boolean; count: number }>()
+const rules = ref<{ topicId: string; name: string; hidden: boolean; singleAnswer: boolean; favorite: boolean; quiz: boolean; count: number }>()
+const favoriteCount = computed(() => activeTopics.value.filter(t => t.favorite).length)
+const otherFavorites = computed(() => activeTopics.value.filter(t => t.favorite && t.id !== rules.value?.topicId).length)
+const favoriteFull = computed(() => pooled.value && otherFavorites.value >= minimumTopics.value)
+const favoriteConflict = computed(() => favoriteFull.value && rules.value?.favorite && !rules.value.hidden)
+const selectedFavorites = computed(() => otherFavorites.value + Number(!!rules.value?.favorite && !rules.value.hidden && !favoriteConflict.value))
 async function openRules(slot: number) {
   if (!await flushTopicNames()) return
   const item = topicSlots.value[slot]
   if (item) rules.value = { topicId: item.id, name: item.name, hidden: !!item.hidden,
-    singleAnswer: !!item.singleAnswer, quiz: !!item.quizCount, count: item.quizCount || 4 }
+    favorite: !!item.favorite, singleAnswer: !!item.singleAnswer, quiz: !!item.quizCount, count: item.quizCount || 4 }
 }
 async function saveRules() {
   const r = rules.value
-  if (!r || saving.value || r.quiz && (!Number.isInteger(r.count) || r.count < 2 || r.count > 100)) return
-  if (await patch('setTopicRules', {topicId: r.topicId, hidden: r.hidden, singleAnswer: r.singleAnswer, quizCount: r.quiz ? r.count : 0})) rules.value = undefined
+  if (!r || saving.value || favoriteConflict.value || r.quiz && (!Number.isInteger(r.count) || r.count < 2 || r.count > 100)) return
+  if (await patch('setTopicRules', {topicId: r.topicId, hidden: r.hidden, singleAnswer: r.singleAnswer, favorite: pooled.value ? r.favorite : undefined, quizCount: r.quiz ? r.count : 0})) rules.value = undefined
 }
 const topicEdits = ref(new Map<number, TopicEdit>())
 let topicTimer: number | undefined
@@ -809,7 +827,7 @@ async function removeQuestion() {
 const roundCards = computed(() => (draft.value?.draft.rounds ?? []).map(id => {
   const items = availableTopics.value.filter(t => t.roundId === id)
   const names = items.filter(t => !t.hidden && t.name.trim()).map(t => t.name.trim())
-  const total = Math.max(4, items.length)
+  const total = Math.max(topicsPerRound.value, items.length)
   return { id, names, total, named: names.length }
 }))
 const roundQuestionProgress = computed(() => roundCards.value.map(card => {
@@ -1055,8 +1073,8 @@ async function writeArchive() {
     if (!await saveQuestion()) return clearArchive()
     if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
         !await patch('setInfo', { title: title.value })) return clearArchive()
-    if (step.value === 0 && roundCount.value !== draft.value.draft.rounds.length &&
-        !await patch('setRounds', { count: roundCount.value })) return clearArchive()
+    if (step.value === 0 && roundsChanged.value &&
+        !await updateRounds()) return clearArchive()
     await draftEdits
     signal.throwIfAborted()
     if (target !== path.value) return clearArchive()
@@ -1116,7 +1134,7 @@ function importArchive(event: Event) {
 async function close() {
   if (!draft.value) return
   if (step.value === 0 && (title.value.trim() !== draft.value.draft.title ||
-      roundCount.value !== draft.value.draft.rounds.length) && !await saveRounds()) return
+      roundsChanged.value) && !await saveRounds()) return
   if (step.value === 1 && !await flushTopicNames()) return
   if (step.value === 2 && !await saveQuestion()) return
   draft.value = undefined
@@ -1177,19 +1195,26 @@ async function close() {
     <form v-if="step === 0" class="edit" @submit.prevent="go(1)">
       <label>Название пака<input v-model="title" required maxlength="120" placeholder="Вечер викторин"></label>
       <div><label>Количество раундов</label><div class="round-options" aria-label="Количество раундов">
-        <button v-for="n in [3, 4, 5]" :key="n" type="button" :class="{ current: !customRounds && n === roundCount }"
+        <button v-for="n in [3, 4, 5]" :key="n" type="button" :disabled="saving" :class="{ current: !customRounds && n === roundCount }"
           :aria-pressed="!customRounds && n === roundCount" @click="roundCount = n; customRounds = false">
-          <strong>{{ n }}</strong><small>{{ n * 4 }} тем · {{ n * 20 }} вопросов</small>
+          <strong>{{ n }}</strong><small>{{ topicLabel(n * topicsPerRound) }} · {{ questionLabel(n * topicsPerRound * 5) }}</small>
         </button>
-        <button type="button" :class="{ current: customRounds }" :aria-pressed="customRounds" @click="customRounds = true">
+        <button type="button" :disabled="saving" :class="{ current: customRounds }" :aria-pressed="customRounds" @click="customRounds = true">
           <strong>Своё</strong><small>От 1 до 20 раундов</small>
         </button>
       </div></div>
-      <label v-if="customRounds">Число раундов<input v-model.number="roundCount" type="number" required min="1" max="20"></label>
+      <label v-if="customRounds">Число раундов<input v-model.number="roundCount" :disabled="saving" type="number" required min="1" max="20"></label>
+      <div class="round-size">
+        <div><strong id="round-size-label">Тем в раунде</strong><small>По 5 вопросов в теме · {{ questionLabel(topicsPerRound * 5) }} за раунд</small></div>
+        <div class="segmented" role="group" aria-labelledby="round-size-label">
+          <button v-for="size in [2, 3, 4, 5, 6]" :key="size" type="button" :aria-pressed="topicsPerRound === size"
+            :disabled="saving" @click="topicsPerRound = size">{{ size }}</button>
+        </div>
+      </div>
       <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
     </form>
     <div v-else-if="step === 1" class="edit">
-      <p class="muted">{{ pooled ? 'Введите ' + minimumTopics + ' уникальных названий. Каждый раунд получит по 4 темы без повторов.' : 'Введите по четыре темы для каждого раунда.' }}</p>
+      <p class="muted">{{ pooled ? 'Введите не менее ' + minimumTopics + ' уникальных названий. Тем в каждом раунде — ' + topicsPerRound + ', без повторов.' : 'Минимум тем в каждом раунде — ' + topicsPerRound + '.' }}</p>
       <div class="topic-layout topic-editor-layout">
         <nav v-if="!pooled" class="rounds" aria-label="Раунды">
           <button v-for="(card, i) in roundCards" :key="card.id" :class="{ current: i === round }" @click="chooseRound(i)">
@@ -1199,9 +1224,10 @@ async function close() {
         </nav>
         <section class="builder-panel topic-panel" :key="round + draft.draft.topicMode">
           <div class="section-heading"><h2>{{ pooled ? 'Общий пул · ' + topics.filter(t => !t.hidden && t.name.trim()).length + ' из ' + topicSlots.length : 'Раунд ' + (round + 1) }}</h2><button v-if="pooled" @click="pasteOpen = true">Вставить список…</button></div>
+          <small v-if="pooled" class="favorite-count">Избранное · {{ favoriteCount }} из {{ minimumTopics }}</small>
           <div class="topic-grid" :class="{ pool: pooled }">
             <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot">
-              <label :for="'topic-field-' + slot">Тема {{ slot + 1 }}</label>
+              <label :for="'topic-field-' + slot">Тема {{ slot + 1 }} <span v-if="pooled && item?.favorite && !item.hidden" class="favorite-star" title="Избранное" aria-label="Избранное">★</span></label>
               <div class="topic-input topic-controls" :class="{ 'topic-hidden':item?.hidden }">
                 <button v-if="item && (topicEdits.get(slot)?.name ?? item.name).trim()" type="button" class="topic-eye" :title="item.hidden ? 'Показать тему' : 'Скрыть тему'" :aria-label="item.hidden ? 'Показать тему' : 'Скрыть тему'" @click="toggleTopic(item)"><UiIcon :name="item.hidden ? 'eyeOff' : 'eye'"/></button>
                 <input :id="'topic-field-' + slot" :value="topicEdits.get(slot)?.name ?? item?.name ?? ''" maxlength="120" @input="updateTopic($event, slot, item)">
@@ -1234,7 +1260,7 @@ async function close() {
         </div>
         <div v-else class="selection-grid">
           <button v-for="{ item, ready, total, ratio, done } in topicCards" :key="item.id" :class="{ current: item.id === topicId, completed: done, 'inactive-topic': item.hidden }" :title="item.hidden ? 'Открыть скрытую тему для редактирования' : item.name" @click="selectTopic(item.id)">
-            <strong>{{ item.name }}
+            <strong><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★ </span>{{ item.name }}
               <span v-if="item.hidden || done" class="completion-mark"><UiIcon :name="item.hidden ? 'eyeOff' : 'completed'"/></span>
             </strong>
             <small v-if="done" class="completion-label">Готово · {{ ready }} из {{ counted(total, ['вопроса', 'вопросов', 'вопросов']) }}</small>
@@ -1243,7 +1269,7 @@ async function close() {
           </button>
         </div>
         <div class="editor-actions">
-          <small v-if="!draft.themesReady">Для проверки заполните по четыре активные темы на раунд на шаге «Темы».</small>
+          <small v-if="!draft.themesReady">Проверьте названия на шаге «Темы». Минимум активных тем на раунд — {{ topicsPerRound }}.</small>
           <button v-if="selection === questionRoot" :disabled="!draft.themesReady" class="primary" @click="go(3)">Перейти к проверке →</button>
           <button v-else @click="selection = 'round'">← К выбору раунда</button>
         </div>
@@ -1427,14 +1453,38 @@ async function close() {
     <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="saving || changingMedia" @click="changeMedia(mediaSide)"><UiIcon name="trash"/> Удалить</button><button :disabled="saving" @click="closeMedia">Отмена</button><button class="primary" :disabled="saving || !selectedMedia" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
   <UiDialog v-if="active && rules" title="Настройки темы" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
-    <h3 class="rules-topic-name"><small>Тема</small>{{ rules.name }}</h3>
-    <div class="topic-rule-cards">
-      <label><input type="checkbox" v-model="rules.hidden"><b>Скрыть тему</b><small>Пропустить тему при проведении игры</small></label>
-      <label><input type="checkbox" v-model="rules.singleAnswer"><b>Первый отвечающий</b><small>{{ singleAnswerHint }}</small></label>
-      <label><input type="checkbox" v-model="rules.quiz"><b>Викторина</b><small>В каждом вопросе один правильный вариант</small></label>
+    <h3 class="rules-topic-name"><small>{{ pooled ? 'Общий пул' : 'По раундам' }}</small>{{ rules.name }}</h3>
+    <section v-if="pooled" class="topic-draw">
+      <div class="section-heading">
+        <b id="topic-draw-label">Как тема попадёт в раунд</b>
+        <span class="draw-count" aria-live="polite" title="Места в избранном">{{ selectedFavorites }} из {{ minimumTopics }}</span>
+      </div>
+      <div class="segmented" role="group" aria-labelledby="topic-draw-label" aria-describedby="topic-draw-hint">
+        <button type="button" :aria-pressed="!rules.favorite" :disabled="saving" @click="rules.favorite = false">
+          <UiIcon name="shuffle"/>Случайно
+        </button>
+        <button type="button" :aria-pressed="rules.favorite" :disabled="saving || (!rules.favorite && (rules.hidden || favoriteFull))" @click="rules.favorite = true">
+          <UiIcon name="star" class="draw-star"/>Гарантированно
+        </button>
+      </div>
+      <small id="topic-draw-hint" aria-live="polite">
+        <template v-if="rules.hidden">Скрытая тема не участвует в игре и не занимает место в избранном.</template>
+        <template v-else-if="favoriteConflict">Все места заняты. Выберите «Случайно» или освободите место в избранном.</template>
+        <template v-else-if="favoriteFull">Все места в избранном заняты. Снимите отметку с другой темы.</template>
+        <template v-else-if="rules.favorite">В разминке не участвует. В финале действует общий отбор.</template>
+        <template v-else>Тема участвует в жеребьёвке наравне с другими темами пула.</template>
+      </small>
+    </section>
+    <div class="topic-rule-list">
+      <label><UiIcon name="firstPlayer"/><span><b>Первый отвечающий</b><small>После первой оценки вопрос закрывается.</small></span>
+        <input type="checkbox" v-model="rules.singleAnswer"></label>
+      <label><UiIcon name="list"/><span><b>Викторина</b><small>Игроки выбирают ответ из вариантов.</small></span>
+        <input type="checkbox" v-model="rules.quiz"></label>
+      <label v-if="rules.quiz" class="quiz-count">Вариантов на вопрос <input type="number" v-model.number="rules.count" min="2" max="100"></label>
+      <label><UiIcon name="eyeOff"/><span><b>Скрыть тему</b><small>Тема останется только в конструкторе.</small></span>
+        <input type="checkbox" v-model="rules.hidden"></label>
     </div>
-    <label v-if="rules.quiz" class="quiz-count">Вариантов на вопрос <input type="number" v-model.number="rules.count" min="2" max="100"></label>
-    <template #actions><button :disabled="saving" @click="rules = undefined">Отмена</button><button class="primary" :disabled="saving || rules.quiz && (!Number.isInteger(rules.count) || rules.count < 2 || rules.count > 100)" @click="saveRules">Сохранить</button></template>
+    <template #actions><button :disabled="saving" @click="rules = undefined">Отмена</button><button class="primary" :disabled="saving || favoriteConflict || rules.quiz && (!Number.isInteger(rules.count) || rules.count < 2 || rules.count > 100)" @click="saveRules">Сохранить</button></template>
   </UiDialog>
   <UiDialog v-if="active && previewOpen && current" title="Превью вопроса" wide class="builder-preview-dialog" :class="{ 'player-preview-dialog': previewPlayer }" @close="previewOpen = false">
     <template #tools>

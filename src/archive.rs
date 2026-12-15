@@ -207,7 +207,8 @@ pub fn encode(
     // The editor keeps the full draft. A playable ZIP only needs visible topics.
     let draft = !pack.ready();
     if !draft {
-        pack.topics.retain(|topic| !topic.hidden);
+        let playable: HashSet<_> = pack.active_topics().map(|topic| topic.id).collect();
+        pack.topics.retain(|topic| playable.contains(&topic.id));
         pack.warmup.topics.retain(|topic| !topic.hidden);
         if pack
             .warmup
@@ -347,6 +348,9 @@ pub fn decode_with_progress(
     let mut archive = ZipArchive::new(file).map_err(|_| invalid())?;
     let body = entry(&mut archive, "manifest.json", MANIFEST_LIMIT)?;
     let manifest = read(&body, &mut notify)?;
+    if !manifest.pack.favorites_fit() {
+        return Err(invalid());
+    }
     if play && (manifest.draft || !manifest.pack.ready()) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -486,6 +490,7 @@ fn read(
     let mut ids = HashSet::new();
     if manifest.format_version != 1
         || !(1..=20).contains(&pack.rounds.len())
+        || !crate::pack::TOPIC_RANGE.contains(&pack.topics_per_round)
         || pack.title.chars().count() > 120
         || !pack.warmup.valid(&pack.topics, &pack.rounds)
         || pack.topics.len() > 200
@@ -612,10 +617,12 @@ mod tests {
         assets::install(staging, &asset, folder.path(), &check).unwrap();
 
         let mut draft = Draft::new("Медиа".into());
+        draft.topics_per_round = 6;
         draft.topics.push(Topic {
             quiz_count: 0,
             hidden: false,
             single_answer: false,
+            favorite: true,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),
@@ -666,6 +673,8 @@ mod tests {
         let imported = tempfile::tempdir().unwrap();
         let result =
             decode_with_progress(file, imported.path(), false, &check, |_, _| Ok(())).unwrap();
+        assert_eq!(result.topics_per_round, 6);
+        assert!(result.topics[0].favorite);
         let card = &result.topics[0].questions[0];
         assert_eq!(card.cutoff_ms, Some(800));
         assert_eq!(card.clip(true).start_ms, 800);

@@ -103,7 +103,7 @@ function setLimit(unlimited: boolean) {
           </span>
           <input :id="'count-' + field.key" v-model.number="form[field.key]" type="number" min="0"
             :disabled="field.key === 'riskFree' && !form.penalty"
-            :max="game.rounds * 20 - eventFields.reduce((sum, other) => sum + (other.key === field.key ? 0 : form[other.key]), 0)" required>
+            :max="game.rounds * (game.roundQuestions ?? 20) - eventFields.reduce((sum, other) => sum + (other.key === field.key ? 0 : form[other.key]), 0)" required>
         </div>
         <small>Количество событий на всю игру.<template v-if="!form.penalty"> Для вопроса без риска включите штраф в разделе «Ход и правила».</template></small>
       </template>

@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const TOPICS_PER_ROUND: usize = 4;
+pub const TOPIC_RANGE: std::ops::RangeInclusive<usize> = 2..=6;
+fn default_topics_per_round() -> usize {
+    4
+}
 pub const FINAL_RESERVE: usize = 2;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub struct Draft {
     pub revision: u64,
     pub title: String,
     pub rounds: Vec<Uuid>,
+    #[serde(default = "default_topics_per_round")]
+    pub topics_per_round: usize,
     #[serde(default)]
     pub hidden_rounds: Vec<Uuid>,
     pub topic_mode: TopicMode,
@@ -116,6 +121,8 @@ pub struct Topic {
     pub hidden: bool,
     #[serde(default)]
     pub single_answer: bool,
+    #[serde(default)]
+    pub favorite: bool,
     #[serde(default)]
     pub quiz_count: usize,
     #[serde(default)]
@@ -289,6 +296,7 @@ impl Draft {
             revision: 0,
             title,
             hidden_rounds: Vec::new(),
+            topics_per_round: default_topics_per_round(),
             rounds: (0..3).map(|_| Uuid::new_v4()).collect(),
             topic_mode: TopicMode::PerRound,
             topics: Vec::new(),
@@ -305,6 +313,12 @@ impl Draft {
                     .is_some_and(|id| self.hidden_rounds.contains(&id))
                 && (self.topic_mode == TopicMode::SharedPool || t.round_id.is_some())
         })
+    }
+
+    pub fn favorites_fit(&self) -> bool {
+        self.topic_mode != TopicMode::SharedPool
+            || self.active_topics().filter(|topic| topic.favorite).count()
+                <= self.rounds.len() * self.topics_per_round
     }
 
     pub fn pool_quota(&self) -> [usize; 3] {
@@ -333,7 +347,7 @@ impl Draft {
             progress.add_group(
                 self.active_topics(),
                 self.pool_quota(),
-                self.rounds.len() * TOPICS_PER_ROUND,
+                self.rounds.len() * self.topics_per_round,
             );
         } else {
             for (index, round) in self.rounds.iter().enumerate() {
@@ -341,7 +355,7 @@ impl Draft {
                     self.active_topics()
                         .filter(|topic| topic.round_id == Some(*round)),
                     self.quota(index),
-                    TOPICS_PER_ROUND,
+                    self.topics_per_round,
                 );
             }
         }
@@ -349,8 +363,11 @@ impl Draft {
     }
 
     pub fn ready(&self) -> bool {
-        let progress = self.progress();
-        !self.title.trim().is_empty() && self.themes_ready() && progress.ready == progress.required
+        self.ready_with_progress(&self.progress(), self.themes_ready())
+    }
+
+    pub fn ready_with_progress(&self, progress: &Progress, themes_ready: bool) -> bool {
+        !self.title.trim().is_empty() && themes_ready && progress.ready == progress.required
     }
 
     pub fn themes_ready(&self) -> bool {
@@ -362,13 +379,14 @@ impl Draft {
                 && names.len() >= minimum
         }
         if self.topic_mode == TopicMode::SharedPool {
-            complete(self.active_topics(), self.rounds.len() * TOPICS_PER_ROUND)
+            let capacity = self.rounds.len() * self.topics_per_round;
+            self.favorites_fit() && complete(self.active_topics(), capacity)
         } else {
             self.rounds.iter().all(|round| {
                 complete(
                     self.active_topics()
                         .filter(|topic| topic.round_id == Some(*round)),
-                    TOPICS_PER_ROUND,
+                    self.topics_per_round,
                 )
             })
         }
