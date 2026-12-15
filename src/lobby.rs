@@ -709,6 +709,7 @@ impl Lobby {
             return;
         }
         let mut timer_write: Option<tokio::task::JoinHandle<()>> = None;
+        let mut retry_delay = Duration::from_millis(250);
         loop {
             tokio::select! {
                 _ = stopping.changed() => break,
@@ -723,7 +724,17 @@ impl Lobby {
             }
             if advanced || notices_expired {
                 room.revision += 1;
-                let _ = self.commit(room, None, true).await;
+                // Failed commits restore the previous state, which may already be due.
+                // Back off without holding the room mutex or delaying shutdown.
+                if self.commit(room, None, true).await.is_err() {
+                    tokio::select! {
+                        _ = stopping.changed() => break,
+                        _ = tokio::time::sleep(retry_delay) => (),
+                    }
+                    retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
+                } else {
+                    retry_delay = Duration::from_millis(250);
+                }
             } else if now.duration_since(room.last_checkpoint) >= TIMER_CHECKPOINT_INTERVAL
                 && timer_write.as_ref().is_none_or(|task| task.is_finished())
                 && let Some(remaining) = room
@@ -1576,6 +1587,7 @@ async fn socket_loop(
         }
     }
     let mut pending = true;
+    let mut sent_revision = None;
     let mut last_seen = Instant::now();
     let mut messages = RateWindow::new(last_seen);
     let mut heartbeat = tokio::time::interval_at(
@@ -1608,13 +1620,15 @@ async fn socket_loop(
             if let Err(reason) = send_frame(socket, Message::Text(text.into())).await {
                 return reason;
             }
+            sent_revision = Some(view.revision);
             pending = false;
         }
         tokio::select! {
             _ = stopping.changed() => return "server_shutdown",
             change = changes.changed() => {
                 if change.is_err() { return "revision_channel_closed"; }
-                pending = true;
+                // The view may already include a change published while waiting for its lock.
+                pending = Some(*changes.borrow_and_update()) != sent_revision;
             },
             _ = heartbeat.tick() => {
                 if last_seen.elapsed() >= SOCKET_IDLE_TIMEOUT { return "heartbeat_timeout"; }

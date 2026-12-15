@@ -1,6 +1,8 @@
 <script setup lang="ts">
 defineProps<{ name: keyof typeof paths }>()
 const paths = {
+  archive: 'M4 3h16v5H4zM5 8v12h14V8M10 12h4',
+  minimize: 'M5 17h14',
   shield: 'M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6z M8 12l3 3 5-6',
   rounds: 'M5 7h14M5 12h14M5 17h14M7 5v4m5 1v4m5 1v4',
   cat: 'M4 12V5l5 3h6l5-3v7c0 4-3.5 6-8 6s-8-2-8-6Zm5 0h.1m5.9 0h.1M11 15h2',

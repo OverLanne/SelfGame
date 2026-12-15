@@ -432,3 +432,211 @@ test('Конструктор сохраняет названия вместе и
   await host.locator('.selection-grid').waitFor()
   assert.equal(edits.length, 2)
 })
+
+test('Фоновая запись ZIP сохраняет выбранную версию и не блокирует правки', { timeout: 30000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1040, height: 770 } })
+  page.setDefaultTimeout(5000)
+  // Keep the system file dialog out of automation. Use real server bytes and a slow sink.
+  await page.addInitScript(() => {
+    window.showSaveFilePicker = async () => ({
+      createWritable: async () => new WritableStream({
+        start() { window.parts = [] },
+        write(chunk) { window.parts.push(chunk) },
+        close() { return new Promise(resolve => { window.finishFile = resolve }) },
+      }),
+    })
+  })
+  await page.goto(url.href)
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('Конструктор').click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  const steps = page.locator('.wizard-steps button')
+  await steps.first().click()
+  const title = page.getByPlaceholder('Вечер викторин')
+  await title.fill('Исходный пак')
+  await page.locator('.archive-button').click()
+  await button('Сохранить').click()
+  await page.waitForFunction(() => !!window.finishFile)
+  const dialog = page.locator('.archive-modal[open]')
+  assert.equal(await dialog.locator('.archive-stub').innerText(), '99%')
+  await button('Скрыть').click()
+  await page.locator('.archive-circle.visible').waitFor()
+  await page.getByText('Сохраняем архив в фоне').waitFor()
+  await title.fill('Новая версия')
+  await steps.nth(1).click()
+  await page.locator('#topic-field-0').waitFor()
+  await page.locator('.archive-circle').click()
+  await dialog.locator('button:enabled').first().waitFor()
+  await button('Скрыть').click()
+  await page.locator('.archive-circle.visible').waitFor()
+  await page.evaluate(() => window.finishFile())
+  await page.locator('.archive-toast').getByText('Архив сохранён').waitFor()
+  await page.locator('.archive-circle.visible').click()
+  await dialog.getByText('Архив сохранён').waitFor()
+  await button('Готово').click()
+  await steps.first().click()
+  assert.equal(await title.inputValue(), 'Новая версия')
+  const original = await page.evaluate(async () => {
+    const response = await fetch('/api/v1/drafts/import', { method: 'POST', body: new Blob(window.parts) })
+    return (await response.json()).draft.title
+  })
+  assert.equal(original, 'Исходный пак')
+})
+
+test('Фоновый импорт сохраняет открытый редактор, обычное скачивание передаёт ZIP браузеру', { timeout: 25000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(() => { window.showSaveFilePicker = undefined })
+  await page.goto(url.href)
+  const button = name => page.getByRole('button', { name })
+  await button('Конструктор').click()
+  const gate = Promise.withResolvers()
+  await page.route('**/drafts/import', async route => {
+    const response = await route.fetch({ data: await readFile(pack) })
+    assert.equal(response.status(), 201)
+    await gate.promise
+    await route.fulfill({ response })
+  })
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await button('Скрыть').click()
+  await button('Создать пак').click()
+  const name = page.getByPlaceholder('Вечер викторин')
+  await name.fill('Другой пак')
+  gate.resolve()
+  await page.locator('.archive-toast').getByText('Пак добавлен в библиотеку').waitFor()
+  assert.equal(await name.inputValue(), 'Другой пак')
+  await page.locator('.archive-button').click()
+  const downloaded = page.waitForEvent('download')
+  await button('Скачать ZIP').click()
+  const file = await downloaded
+  assert.equal(await file.failure(), null)
+  assert.equal(file.suggestedFilename(), 'Другой пак.zip')
+  await page.getByText('Скачивание передано браузеру').waitFor()
+  await button('Готово').click()
+  await button('К списку паков').click()
+  await page.locator('.draft-library li').nth(1).waitFor()
+})
+
+test('При ошибке экспорта можно повторить, свернуть и отменить без повторного запроса', { timeout: 20000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(() => { window.showSaveFilePicker = undefined })
+  await page.goto(url.href)
+  const button = name => page.getByRole('button', { name })
+  await button('Конструктор').click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  let count = 0
+  const gate = Promise.withResolvers()
+  await page.route('**/exports', async route => {
+    count++
+    if (count === 1) return route.fulfill({ status: 503 })
+    await gate.promise
+    return route.abort()
+  })
+  await page.locator('.archive-button').click()
+  await button('Скачать ZIP').click()
+  const panel = page.locator('.archive-panel')
+  await panel.getByText('Не удалось сохранить архив', { exact: true }).waitFor()
+  await panel.getByRole('button', { name: 'Повторить' }).click()
+  await panel.getByText('Собираем ZIP с вложениями').waitFor()
+  assert.equal(await panel.evaluate(el => el.scrollWidth - el.clientWidth), 0)
+  await button('Скрыть').click()
+  const circle = page.locator('.archive-circle.visible')
+  await circle.waitFor()
+  const toast = await page.locator('.archive-toast').boundingBox()
+  assert.ok(toast.x + toast.width < (await circle.boundingBox()).x)
+  await page.locator('.archive-button').click()
+  await button('Отменить').click()
+  await button('Да, отменить').click()
+  await page.locator('.archive-toast').getByText('Сохранение отменено').waitFor()
+  gate.resolve()
+  await page.locator('.wizard-steps button').first().click()
+  assert.equal(count, 2)
+})
+
+test('Зависшая передача ZIP прерывается по бездействию и допускает повтор', { timeout: 20000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  page.setDefaultTimeout(4000)
+  await page.addInitScript(() => {
+    // Shorten the idle deadline only, leaving the absolute archive limit unchanged.
+    const schedule = window.setTimeout.bind(window)
+    window.setTimeout = (fn, delay, ...args) => schedule(fn, delay === 35000 ? 250 : delay, ...args)
+    const send = window.fetch
+    let downloads = 0
+    window.fetch = (...args) => {
+      if (String(args[0]).endsWith('/exports') && ++downloads === 1) {
+        return Promise.resolve(new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new Uint8Array([80, 75])) },
+          cancel() { window.readerStopped = true },
+        }), { headers: { 'content-length': '512' } }))
+      }
+      return send(...args)
+    }
+    window.showSaveFilePicker = async () => ({
+      createWritable: async () => new WritableStream({
+        abort() { window.writerStopped = true },
+        close() { window.writerClosed = true },
+      }),
+    })
+  })
+  await page.goto(url.href)
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('Конструктор').click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await page.locator('.archive-button').click()
+  await button('Сохранить').click()
+  await page.locator('.archive-panel [role=alert]').waitFor()
+  await page.waitForFunction(() => window.readerStopped && window.writerStopped)
+  assert.equal(await page.evaluate(() => !!window.writerClosed), false)
+  await button('Повторить').click()
+  await page.getByText('Архив сохранён', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.writerClosed), true)
+})
+
+test('Зависшая отправка ZIP останавливается, повтор открывает пак один раз', { timeout: 15000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(4000)
+  await page.addInitScript(() => {
+    const schedule = window.setTimeout.bind(window)
+    window.setTimeout = (fn, delay, ...args) => schedule(fn, delay === 35000 ? 300 : delay, ...args)
+    const send = XMLHttpRequest.prototype.send
+    window.uploadAttempts = 0
+    XMLHttpRequest.prototype.send = function (body) {
+      if (body instanceof File && ++window.uploadAttempts === 1) {
+        // The network stops after the first chunk. No load/error event arrives.
+        this.upload.dispatchEvent(new ProgressEvent('progress', { loaded: 10 }))
+        this.abort = () => {
+          window.uploadAborted = true
+          this.dispatchEvent(new Event('abort'))
+          this.dispatchEvent(new Event('loadend'))
+        }
+        return
+      }
+      return send.call(this, body)
+    }
+  })
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор' }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await page.locator('.archive-panel [role=alert]').waitFor()
+  assert.equal(await page.evaluate(() => window.uploadAborted), true)
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click()
+  await page.locator('.wizard-steps').waitFor()
+  assert.equal(await page.evaluate(() => window.uploadAttempts), 2)
+  assert.equal(await page.locator('.archive-modal').count(), 0)
+})

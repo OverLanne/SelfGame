@@ -87,8 +87,11 @@ const scoreChange = ref(0)
 const scoreNoticeKey = ref(0)
 watch(snapshot, (current, previous) => {
   const id = current?.playerId
-  if (!id || current.role !== 'player' || previous?.playerId !== id || previous.roomId !== current.roomId
-    || !current.game || !previous.game || current.game.phase === 'lobby' || previous.game.phase === 'lobby') return
+  if (!current?.game || current.game.phase === 'lobby' || current.roomId !== previous?.roomId || id !== previous?.playerId) {
+    scoreChange.value = 0
+    return
+  }
+  if (!id || current.role !== 'player' || !previous?.game || previous.game.phase === 'lobby') return
   const delta = (current.game.scores[id] ?? 0) - (previous.game.scores[id] ?? 0)
   if (!delta) return
   scoreChange.value = delta
@@ -689,6 +692,9 @@ function openChannel(view: Snapshot) {
     const incoming = message.payload as Snapshot | undefined
     if (!incoming || incoming.roomId !== view.roomId || incoming.role !== view.role
         || !Number.isSafeInteger(incoming.revision) || incoming.revision <= revision || !Array.isArray(incoming.players)) return
+    // An HTTP upload can publish a newer room state before its queued socket frames.
+    // On a new connection always accept the initial snapshot, including after restart.
+    if (connected.value && incoming.revision <= (snapshot.value?.revision ?? -1)) return
     revision = incoming.revision
     if (!connected.value) {
       diagnostic('socket.synchronized', { revision })
@@ -1077,7 +1083,7 @@ async function uploadPack(file?: File) {
     topicIndex.value = 0
     uploadProgress.value = 100
     if (snapshot.value?.role === 'host' && response.body.roomId === snapshot.value.roomId
-        && response.body.revision >= snapshot.value.revision) snapshot.value = response.body
+        && response.body.revision > snapshot.value.revision) snapshot.value = response.body
     await new Promise(resolve => window.setTimeout(resolve, 220))
   } catch (failure) {
     if (!(failure instanceof DOMException && failure.name === 'AbortError')) {
@@ -1150,13 +1156,14 @@ async function checkPack() {
     const result = await api<{total: number; issues: CheckIssue[]; media: CheckAsset[]}>
       ('/rooms/' + roomView.roomId + '/check?probe=true', {}, 'POST', { signal: controller.signal, timeoutMs: 130000 })
     checkProgress.value = { done: result.total - result.media.length, total: result.total }
-    const queue = [...result.media]
-    await Promise.all(Array.from({length: Math.min(4, queue.length)}, async () => {
-      for (let asset = queue.shift(); asset && !controller.signal.aborted; asset = queue.shift()) {
+    let next = 0
+    await Promise.all(Array.from({length: Math.min(4, result.media.length)}, async () => {
+      while (!controller.signal.aborted && next < result.media.length) {
+        const asset = result.media[next++]
         if (!await probeMedia(asset, mediaPath(roomView, asset.id) + '&preflight=true', controller.signal)) {
           result.issues.push({ id: asset.id, cards: asset.cards, mime: asset.mime, code: 'BROWSER_MEDIA_UNREADABLE' })
         }
-        if (checkProgress.value) checkProgress.value.done++
+        if (checkProgress.value && !controller.signal.aborted) checkProgress.value.done++
       }
     }))
     if (controller.signal.aborted) throw controller.signal.reason

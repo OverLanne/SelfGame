@@ -295,3 +295,49 @@ test('Фрагмент аудио не зацикливает перемотку
     await browser.close()
   }
 })
+
+test('В скрытой вкладке таймер не перерисовывается, при возврате учитывает прошедшее время', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage(devices['Pixel 7'])
+    page.setDefaultTimeout(3000)
+    const snapshot = {
+      roomId: 'abcd', role: 'player', revision: 1, playerId: 'one', packName: 'Тест',
+      players: [{ id: 'one', name: 'Игрок', connected: true, seat: 0 }],
+      game: {
+        phase: 'buzz', phaseId: 'first', remainingMs: 15000, canBuzz: true,
+        settings: { buzz: 15, answer: 10, read: 8 }, scores: { one: 0 }, round: 1, rounds: 1,
+        question: { prompt: 'Пример', points: 100, topic: 'Тема' }, participants: ['one'],
+      },
+    }
+    await page.route('http://localhost/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/rooms/abcd/state') return route.fulfill({ json: snapshot })
+      return serveAsset(route, path === '/join/abcd' ? '/index.html' : path)
+    })
+    await page.routeWebSocket('**/live?*', socket =>
+      socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: snapshot })))
+    await page.goto('http://localhost/join/abcd')
+    await page.locator('.player-signal-button:enabled').waitFor()
+    const progress = await page.evaluate(async () => {
+      const bar = document.querySelector('.player-signal-ring')
+      const read = () => parseFloat(bar.style.getPropertyValue('--remaining'))
+      const visibility = hidden => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      visibility(true)
+      await new Promise(requestAnimationFrame)
+      const start = read()
+      await new Promise(resolve => setTimeout(resolve, 450))
+      const hidden = read()
+      visibility(false)
+      await new Promise(requestAnimationFrame)
+      return { start, hidden, resumed: read() }
+    })
+    assert.equal(progress.hidden, progress.start)
+    assert.ok(progress.resumed < progress.start - 2)
+  } finally {
+    await browser.close()
+  }
+})

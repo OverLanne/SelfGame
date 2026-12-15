@@ -42,10 +42,14 @@ function advanceAnnouncement(event: MouseEvent | KeyboardEvent) {
   emit('command', 'phase.advance')
 }
 onMounted(() => {
+  desktop.addEventListener('change', updateViewport)
+  document.addEventListener('visibilitychange', updateVisibility)
   document.addEventListener('click', advanceAnnouncement)
   document.addEventListener('keydown', advanceAnnouncement)
 })
 onUnmounted(() => {
+  desktop.removeEventListener('change', updateViewport)
+  document.removeEventListener('visibilitychange', updateVisibility)
   document.removeEventListener('click', advanceAnnouncement)
   document.removeEventListener('keydown', advanceAnnouncement)
 })
@@ -114,7 +118,11 @@ const playerView = computed(() => props.snapshot.role === 'player')
 const playerBoard = computed(() => playerView.value && ['building', 'waiting', 'field'].includes(props.game.phase))
 const hostFinalReview = computed(() => host.value && props.game.finalRound?.stage === 'reveal')
 const collapsibleRoster = computed(() => playerBoard.value || (playerView.value && props.game.phase === 'final') || hostFinalReview.value)
-const wideScreen = matchMedia('(min-width: 641px)').matches
+const desktop = matchMedia('(min-width: 641px)')
+const wideScreen = ref(desktop.matches)
+const visible = ref(!document.hidden)
+function updateViewport() { wideScreen.value = desktop.matches }
+function updateVisibility() { visible.value = !document.hidden }
 const now = ref(performance.now())
 const amount = ref<number>()
 const mediaPosition = ref(0)
@@ -332,9 +340,10 @@ const summaryAction = computed(() => {
 const finalIndex = computed(() => finalStage.value ? finalSteps.indexOf(finalStage.value) : -1)
 const points = (id: string) => props.game.scores[id] ?? 0
 const maximumBid = computed(() => props.game.event?.bidLimit ?? 0)
-watch([() => props.game.remainingMs, () => props.game.paused, () => props.receivedAt], ([duration, paused, receivedAt], _, onCleanup) => {
+watch([() => props.game.remainingMs, () => props.game.paused, () => props.receivedAt, visible], ([duration, paused, receivedAt, shown], _, onCleanup) => {
+  if (!shown) return
   now.value = performance.now()
-  if (paused || duration === null || now.value - receivedAt >= duration) return
+  if (paused || duration === null || !Number.isFinite(duration) || now.value - receivedAt >= duration) return
   const tick = window.setInterval(() => {
     now.value = performance.now()
     if (now.value - receivedAt >= duration) window.clearInterval(tick)

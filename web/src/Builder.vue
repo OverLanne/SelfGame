@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import UiToast from './UiToast.vue'
-import { optionLabel } from './gameLabels'
+import ArchiveProgress from './ArchiveProgress.vue'
+import { archiveTimeoutMs, exportZip, importZip, type ArchiveJob, type SaveHandle } from './archiveTransfer'
+import { optionLabel, quantity } from './gameLabels'
 import QuizOptions from './QuizOptions.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaView from './MediaView.vue'
@@ -68,7 +70,7 @@ let timer: number | undefined
 let queue: Promise<boolean> = Promise.resolve(true)
 let draftEdits: Promise<void> = Promise.resolve()
 let topicSave: Promise<boolean> = Promise.resolve(true)
-const archiveTimeoutMs = 17 * 60 * 1000
+
 
 const path = computed(() => '/drafts/' + draft.value?.draftId)
 const availableTopics = computed(() => draft.value?.draft.topics.filter(item =>
@@ -912,82 +914,162 @@ async function removePhoto(side: 'prompt' | 'answer') {
   } finally { removingMedia.value = false }
 }
 
-interface SaveHandle { createWritable(): Promise<WritableStream<Uint8Array<ArrayBuffer>>> }
 const savePicker = (window as Window & { showSaveFilePicker?: (options: object) => Promise<SaveHandle> }).showSaveFilePicker
+const archive = ref<ArchiveJob>()
+const minimized = ref(false)
+const archiveBusy = computed(() => archive.value?.state === 'running')
+const picking = ref(false)
+let operation: AbortController | undefined
+const retryArchive = ref<() => void>()
+let archiveKey = 0
+
+function warnBeforeLeaving(event: BeforeUnloadEvent) {
+  event.preventDefault()
+  event.returnValue = true
+}
+watch(archiveBusy, busy => {
+  if (busy) window.addEventListener('beforeunload', warnBeforeLeaving)
+  else window.removeEventListener('beforeunload', warnBeforeLeaving)
+})
+onBeforeUnmount(() => {
+  operation?.abort()
+  window.removeEventListener('beforeunload', warnBeforeLeaving)
+})
+watch(() => active, visible => { if (!visible && archive.value) minimized.value = true })
+
+function clearArchive() {
+  archive.value = undefined
+  retryArchive.value = undefined
+}
+
+function showExistingArchive() {
+  if (picking.value) return true
+  if (!archiveBusy.value) return false
+  minimized.value = false
+  return true
+}
+
+function startArchive(kind: ArchiveJob['kind'], name: string, total = 0) {
+  operation = new AbortController()
+  archiveKey++
+  minimized.value = !active
+  retryArchive.value = undefined
+  archive.value = { kind, name, stage: 0, state: 'running', summary: '', bytes: 0, total, error: '' }
+  return { job: archive.value, signal: operation.signal }
+}
+
+function archiveFailure(job: ArchiveJob, signal: AbortSignal, failure: unknown) {
+  if (signal.aborted) {
+    job.state = 'cancelled'
+    retryArchive.value = undefined
+    minimized.value = true
+    return
+  }
+  job.state = 'error'
+  if (failure instanceof ApiError && failure.status === 409) {
+    job.error = 'Версия пака изменилась. Проверьте правки и запустите новый экспорт.'
+    retryArchive.value = undefined
+  } else if (failure instanceof ApiError && failure.code === 'REQUEST_TIMEOUT') {
+    job.error = 'Сервер не ответил вовремя. Проверьте подключение и повторите попытку.'
+  } else if (job.kind === 'import' && failure instanceof ApiError && [413, 422].includes(failure.status)) {
+    job.error = failure.status === 413 ? 'Архив слишком большой.' : 'Выберите ZIP пака из конструктора.'
+    retryArchive.value = undefined
+  } else {
+    job.error = job.kind === 'export' ? 'Не удалось сохранить архив. Проверьте доступ к папке и подключение.' : 'Не удалось открыть архив. Проверьте подключение и файл.'
+  }
+}
 
 function saveArchive() {
-  if (!draft.value || (saving.value && step.value !== 1)) return
+  if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
+  clearArchive()
   exportName.value = (title.value.trim() || 'pack') + '.zip'
   exportOpen.value = true
 }
+
 async function writeArchive() {
-  if (!draft.value || (saving.value && step.value !== 1)) return
+  if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
   error.value = ''
   exportOpen.value = false
   const filename = exportName.value.trim() || 'pack.zip'
+  const target = path.value
+  let handle: SaveHandle | undefined
+  picking.value = true
   try {
-    // Request the path while the browser still has the original click.
-    let handle: SaveHandle | undefined
-    try {
-      handle = await savePicker?.call(window, {
+    handle = await savePicker?.call(window, {
       suggestedName: filename,
       types: [{ description: 'Архив пака', accept: { 'application/zip': ['.zip'] } }],
-      })
-    } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'SecurityError')) throw error
-    }
-    if (step.value === 1 && !await flushTopicNames()) return
-    if (!await saveQuestion()) return
-    if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
-        !await patch('setInfo', { title: title.value })) return
-    if (step.value === 0 && roundCount.value !== draft.value.draft.rounds.length &&
-        !await patch('setRounds', { count: roundCount.value })) return
-    saving.value = true
-    const target = path.value
-    const revision = draft.value.revision
-    if (!handle) {
-      const ticket = await api<{ path: string }>(target + '/exports', { revision, filename }, 'POST', { timeoutMs: 135000 })
-      const link = document.createElement('a')
-      link.href = ticket.path
-      link.download = filename
-      link.click()
+    })
+  } catch (failure) {
+    if (failure instanceof DOMException && failure.name === 'AbortError') return
+    if (!(failure instanceof DOMException && failure.name === 'SecurityError')) {
+      error.value = 'Не удалось выбрать место сохранения.'
       return
     }
-    const destination = handle
-    await withRequestDeadline(async signal => {
-      const response = await fetch('/api/v1' + target + '/exports', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision }), signal,
-      })
-      if (!response.ok || !response.body) throw new Error('Export')
-      const writer = await destination.createWritable()
-      if (signal.aborted) {
-        void writer.abort(signal.reason).catch(() => {})
-        throw signal.reason
+  } finally { picking.value = false }
+
+  if (target !== path.value) return
+  const { job, signal } = startArchive('export', handle?.name || filename)
+  try {
+    if (step.value === 1 && !await flushTopicNames()) return clearArchive()
+    if (!await saveQuestion()) return clearArchive()
+    if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
+        !await patch('setInfo', { title: title.value })) return clearArchive()
+    if (step.value === 0 && roundCount.value !== draft.value.draft.rounds.length &&
+        !await patch('setRounds', { count: roundCount.value })) return clearArchive()
+    await draftEdits
+    signal.throwIfAborted()
+    if (target !== path.value) return clearArchive()
+    const revision = draft.value.revision
+    const summary = [
+      quantity(draft.value.draft.rounds.length, 'раунд', 'раунда', 'раундов'),
+      quantity(activeTopics.value.length, 'тема', 'темы', 'тем'),
+      quantity(activeTopics.value.reduce((n, item) => n + item.questions.length, 0), 'вопрос', 'вопроса', 'вопросов'),
+    ].join(' · ')
+    // Do not read mutable editor state after capturing this revision, including on retry.
+    async function runExport(current: ArchiveJob, controller: AbortSignal) {
+      current.summary = summary
+      retryArchive.value = () => {
+        const next = startArchive('export', current.name)
+        void runExport(next.job, next.signal)
       }
-      await response.body.pipeTo(writer, { signal })
-    }, { timeoutMs: archiveTimeoutMs })
-  } catch (failure) {
-    if (!(failure instanceof DOMException && failure.name === 'AbortError')) error.value = 'Не удалось сохранить архив.'
-  } finally { saving.value = false }
+      try {
+        await exportZip(current, target, revision, handle, controller)
+        retryArchive.value = undefined
+      }
+      catch (failure) { archiveFailure(current, controller, failure) }
+    }
+    await runExport(job, signal)
+  } catch (failure) { archiveFailure(job, signal, failure) }
 }
 
-async function importArchive(event: Event) {
+async function readArchive(file: File) {
+  if (showExistingArchive()) return
+  error.value = ''
+  const { job, signal } = startArchive('import', file.name, file.size)
+  retryArchive.value = () => void readArchive(file)
+  try {
+    const imported = await importZip(file, job, signal)
+    signal.throwIfAborted()
+    job.stage = 2
+    job.summary = imported.draft.title
+    retryArchive.value = undefined
+    // A package opened while the upload was minimized must stay in the editor.
+    if (active && !minimized.value && !draft.value && !saving.value) {
+      await open(undefined, imported)
+      clearArchive()
+    } else {
+      rememberDraft(imported.draftId)
+      if (!draft.value) void loadLibrary(0)
+      job.state = 'done'
+    }
+  } catch (failure) { archiveFailure(job, signal, failure) }
+}
+
+function importArchive(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
-  saving.value = true
-  error.value = ''
-  try {
-    const imported = await withRequestDeadline(async signal => {
-      const response = await fetch('/api/v1/drafts/import', { method: 'POST', body: file, signal })
-      if (response.status !== 201) throw new Error('Import')
-      return await response.json() as DraftView
-    }, { timeoutMs: archiveTimeoutMs })
-    await open(undefined, imported)
-  } catch { error.value = 'Не удалось открыть архив. Выберите ZIP пака из конструктора.' }
-  finally { saving.value = false }
+  if (file) void readArchive(file)
 }
 
 async function close() {
@@ -1013,7 +1095,7 @@ async function close() {
     <h1>Конструктор паков</h1>
     <div class="routes">
       <button class="route-create" :disabled="saving" @click="open()"><UiIcon name="plus"/><strong>Создать пак</strong><span>Настроить раунды, темы и вопросы&nbsp;→</span></button>
-      <button :disabled="saving" @click="archiveInput?.click()"><UiIcon name="upload"/><strong>Открыть ZIP</strong><span>Продолжить работу с архивом&nbsp;→</span></button>
+      <button :disabled="saving" @click="showExistingArchive() || archiveInput?.click()"><UiIcon name="upload"/><strong>Открыть ZIP</strong><span>Продолжить работу с архивом&nbsp;→</span></button>
     </div>
     <input ref="archiveInput" type="file" accept=".zip,application/zip" hidden @change="importArchive">
     <div class="section-heading"><h2>{{ showLibrary ? 'Все сохранённые паки' : 'Недавние черновики' }}</h2><button v-if="!showLibrary && visibleLibrary.length" @click="clearRecent">Очистить список</button></div>
@@ -1353,6 +1435,8 @@ async function close() {
     </div>
     <template #actions><button @click="conflict = false">Отмена</button><button v-if="!compared" class="primary" @click="compareVersions">Сравнить версии</button><button v-else class="primary" @click="useServerVersion">Открыть версию сервера</button></template>
   </UiDialog>
+  <ArchiveProgress v-if="archive && active" :key="archiveKey" :job="archive" v-model:minimized="minimized"
+    :retryable="!!retryArchive" @retry="retryArchive?.()" @cancel="operation?.abort()" @close="clearArchive"/>
   <UiDialog v-if="active && exportOpen" :title="savePicker ? 'Сохранить архив' : 'Скачать архив'" @close="exportOpen = false">
     <label>Имя файла<input v-model.trim="exportName"></label>
     <p class="muted">{{ savePicker ? 'Место сохранения выбирается в системном диалоге.' : 'Папку можно выбрать, если включён запрос места сохранения в браузере.' }}</p>
