@@ -8,7 +8,7 @@ const failed = ref(false)
 watch(() => props.src, () => { failed.value = false })
 const kind = computed(() => props.mime?.startsWith('video/') ? 'Видео'
   : props.mime?.startsWith('audio/') ? 'Аудио' : 'Изображение')
-const format = computed(() => props.mime?.split('/')[1]?.toUpperCase())
+const format = computed(() => props.mime === 'video/x-matroska' ? 'MKV' : props.mime?.split('/')[1]?.toUpperCase())
 </script>
 
 <template>

@@ -65,7 +65,7 @@ function stopBoundary() { window.clearTimeout(boundaryTimer) }
 function scheduleBoundary() {
   stopBoundary()
   const el = player.value
-  if (!el || el.paused || el.seeking || !props.cutoffMs) return
+  if (!el || el.paused || el.seeking || !props.cutoffMs || el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return
   const delay = (props.cutoffMs - el.currentTime * 1000) / el.playbackRate
   boundaryTimer = window.setTimeout(progress, Math.max(15, delay))
 }
@@ -121,12 +121,14 @@ function toggleAudio() {
   void play(element)
 }
 function fail() {
+  stopBoundary()
   stopWaiting()
   player.value?.pause()
   failed.value = true
   errorVisible.value = true
 }
 function retry() {
+  stopBoundary()
   releaseWaveform()
   failed.value = false
   errorVisible.value = false
@@ -161,6 +163,8 @@ watch([() => props.src, tag, isImage], () => {
   stopBoundary()
   releaseWaveform()
   stopWaiting()
+  needsGesture.value = false
+  lastBroadcast = undefined
   failed.value = errorVisible.value = completed.value = videoStarted.value = isPlaying.value = false
   position.value = duration.value = 0
   startWaiting()
@@ -228,6 +232,7 @@ function playbackPaused() {
   if (player.value?.readyState) stopWaiting()
 }
 function waitingForPlayback() {
+  window.cancelAnimationFrame(frame)
   stopBoundary()
   if (player.value && !player.value.paused && !props.paused) startWaiting()
 }

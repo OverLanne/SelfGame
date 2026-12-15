@@ -204,6 +204,24 @@ pub fn encode(
     folder: &Path,
     check: &dyn Fn() -> Result<(), ApiError>,
 ) -> Result<File, ApiError> {
+    // The editor keeps the full draft. A playable ZIP only needs visible topics.
+    let draft = !pack.ready();
+    if !draft {
+        pack.topics.retain(|topic| !topic.hidden);
+        pack.warmup.topics.retain(|topic| !topic.hidden);
+        if pack
+            .warmup
+            .selected
+            .is_some_and(|id| !pack.warmup.topics.iter().any(|t| t.id == id))
+        {
+            pack.warmup.selected = None;
+        }
+        pack.cursor = pack.cursor.filter(|id| {
+            pack.topics
+                .iter()
+                .any(|topic| topic.questions.iter().any(|question| question.id == *id))
+        });
+    }
     let mut ids: Vec<_> = pack.photo_ids().into_iter().map(str::to_owned).collect();
     ids.sort_unstable();
     let mut photos = Vec::new();
@@ -299,7 +317,7 @@ pub fn encode(
     check()?;
     let body = serde_json::to_vec(&Manifest {
         format_version: 1,
-        draft: !pack.ready(),
+        draft,
         pack,
         media: photos,
     })
@@ -342,6 +360,7 @@ pub fn decode_with_progress(
     let required = manifest.pack.photo_ids();
     let mut unpacked = body.len();
     let mut staged = Vec::new();
+    let mut types = std::collections::HashMap::new();
     notify(65, None)?;
     for (index, media) in manifest.media.iter().enumerate() {
         if index > 0 {
@@ -360,8 +379,15 @@ pub fn decode_with_progress(
         if !file.is_file() || file.size() > limit as u64 {
             return Err(too_large());
         }
-        let existing =
-            assets::inspect(folder, &media.id, check).is_ok_and(|current| current == *media);
+        // Older exports identified both EBML containers as WebM.
+        let matches_declaration = |actual: &Media| {
+            actual.id == media.id
+                && actual.bytes == media.bytes
+                && (actual.mime == media.mime
+                    || (actual.mime == assets::MATROSKA_MIME && media.mime == "video/webm"))
+        };
+        let existing = assets::inspect(folder, &media.id, check)
+            .is_ok_and(|current| matches_declaration(&current));
         check()?;
         let mut staging = if existing {
             None
@@ -372,22 +398,18 @@ pub fn decode_with_progress(
             Some(file_out) => assets::copy_and_hash(file, file_out.as_file_mut(), limit, check)?,
             None => assets::copy_and_hash(file, std::io::sink(), limit, check)?,
         };
-        if actual != *media {
+        if !matches_declaration(&actual) {
             return Err(invalid());
         }
         unpacked += actual.bytes;
+        types.insert(media.id.as_str(), actual.mime.clone());
         if let Some(staging) = staging {
-            staged.push((staging, media));
+            staged.push((staging, actual));
         }
     }
     if declared != required {
         return Err(invalid());
     }
-    let types = manifest
-        .media
-        .iter()
-        .map(|media| (media.id.as_str(), media.mime.as_str()))
-        .collect::<std::collections::HashMap<_, _>>();
     let mut pack = manifest.pack;
     for card in pack
         .topics
@@ -399,12 +421,12 @@ pub fn decode_with_progress(
             .prompt_photo
             .as_deref()
             .and_then(|id| types.get(id))
-            .map(|mime| (*mime).to_owned());
+            .cloned();
         card.answer_mime = card
             .answer_photo
             .as_deref()
             .and_then(|id| types.get(id))
-            .map(|mime| (*mime).to_owned());
+            .cloned();
     }
     if pack
         .topics
@@ -431,7 +453,7 @@ pub fn decode_with_progress(
         return Err(invalid());
     }
     for (staging, media) in staged {
-        assets::install(staging, media, folder, check)?;
+        assets::install(staging, &media, folder, check)?;
     }
     Ok(pack)
 }

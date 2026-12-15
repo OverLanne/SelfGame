@@ -694,7 +694,7 @@ main.playing-surface:has(.display-round){padding:30px 4vw 36px}
 .topic-input.topic-controls input:not([type="checkbox"]) { padding-right:70px }
 .topic-controls .topic-eye svg { width:16px;height:16px }
 .topic-hidden,.selection-grid .inactive-topic { opacity:.6 }
-.selection-grid .inactive-topic { cursor:default }
+.question-path .hidden-topic-note { display:inline-flex;align-items:center;gap:6px;font-size:13px }
 .topic-progress { display:block;width:100%;height:4px;margin-top:8px;background:#2c2d3b;border:1px solid #404150;border-radius:10px;overflow:hidden }
 .topic-progress i { display:block;height:100%;background:#848eff }
 .topic-progress.empty { border-color:#cc777c;background:transparent }

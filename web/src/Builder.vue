@@ -25,7 +25,8 @@ const libraryError = ref(false)
 let libraryRequest: AbortController | undefined
 const archiveInput = ref<HTMLInputElement>()
 const duration = ref<number>()
-const fileTypes = 'image/png,image/jpeg,image/gif,image/webp,audio/wav,audio/mpeg,audio/ogg,video/mp4,video/webm,.wav,.mp3,.ogg,.mp4,.webm'
+const videoTypes = 'video/mp4,video/webm,video/x-matroska,video/matroska,.mp4,.webm,.mkv'
+const fileTypes = 'image/png,image/jpeg,image/gif,image/webp,audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg,' + videoTypes
 const draft = ref<DraftView>()
 const step = ref(0)
 const error = ref('')
@@ -90,7 +91,9 @@ const topicSlots = computed(() => {
   const count = Math.max(minimumTopics.value, ...Array.from(ordered.keys(), slot => slot + 1))
   return Array.from({ length: count }, (_, slot) => ordered.get(slot))
 })
-const topic = computed(() => activeTopics.value.find(item => item.id === topicId.value))
+const topic = computed(() => availableTopics.value.find(item => item.id === topicId.value))
+const hasHiddenTopics = computed(() => availableTopics.value.some(item => item.hidden && item.name.trim()))
+const canEditQuestions = computed(() => draft.value?.themesReady || hasHiddenTopics.value)
 const canAddOption = computed(() => options.value.length < (topic.value?.quizCount ?? 0))
 function slotsFor(item: Topic) {
   if (!draft.value) return []
@@ -203,7 +206,7 @@ const matrixRows = computed(() => matrixTopics.value.map(item => {
 const reviewAssets = computed(() => {
   if (step.value !== 3 || !draft.value) return null
   const warmup = draft.value.draft.warmup
-  const candidates = warmup?.enabled ? warmup.topics.filter(t => !warmup.selected || t.id === warmup.selected) : []
+  const candidates = warmup?.enabled ? warmup.topics.filter(t => !t.hidden && (!warmup.selected || t.id === warmup.selected)) : []
   return [...new Set([...activeTopics.value, ...candidates].flatMap(item => item.questions.flatMap(question =>
     [question.promptPhoto, question.answerPhoto].filter((id): id is string => !!id))))]
 })
@@ -344,7 +347,7 @@ const mediaKinds = [
   { label: 'Фото', formats: 'Изображение', accept: 'image/png,image/jpeg,image/webp' },
   { label: 'GIF', formats: 'Анимация', accept: 'image/gif' },
   { label: 'Аудио', formats: 'Звуковая запись', accept: 'audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg' },
-  { label: 'Видео', formats: 'Видеозапись', accept: 'video/mp4,video/webm,.mp4,.webm' },
+  { label: 'Видео', formats: 'Видеозапись', accept: videoTypes },
 ]
 const pendingMedia = ref<{ id: string; mime: string; file?: File }>()
 const selectedMedia = computed(() => {
@@ -644,7 +647,7 @@ async function go(target: number) {
   if (step.value === 1 && (!await flushTopicNames() || !await compactTopics())) return
   if (step.value === 0 && target > 0 && !await saveRounds()) return
   if (step.value === 2 && !await saveQuestion()) return
-  if (target >= 2 && !draft.value.themesReady) {
+  if ((target === 2 && !canEditQuestions.value) || (target === 3 && !draft.value.themesReady)) {
     error.value = 'Заполните обязательные темы и проверьте, что названия не повторяются.'
     step.value = 1
     return
@@ -780,19 +783,26 @@ const roundCards = computed(() => (draft.value?.draft.rounds ?? []).map(id => {
 }))
 const roundQuestionProgress = computed(() => roundCards.value.map(card => {
   const items = roundTopics(card.id).filter(t => !t.hidden && t.name.trim())
-  const ratios = items.map(topicProgress)
+  const ratios = items.map(item => topicProgress(item).ratio)
   return { ...card, ready: ratios.filter(n => n === 1).length, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
 }))
+const topicCards = computed(() => topics.value.filter(item => item.name.trim()).map(topicProgress))
 function topicProgress(item: Topic) {
   const cards = slotsFor(item)
-  return cards.length ? cards.filter(s => complete(s.question, item)).length / cards.length : 0
+  const ready = cards.filter(s => complete(s.question, item)).length
+  return { item, ready, total: cards.length, ratio: cards.length ? ready / cards.length : 0 }
 }
 
 function photoPath(id: string) {
   return '/api/v1' + path.value + '/assets/' + id
 }
 
-async function readMedia(file: File) {
+async function readMedia(file: File, isMatroska: boolean) {
+  // Storage validates the container even when this browser cannot preview its tracks.
+  if (isMatroska) {
+    if (file.size > 250 * 1024 * 1024) throw new Error('Media size')
+    return
+  }
   if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
     if (file.size > 8 * 1024 * 1024) throw new Error('Image size')
     const image = new Image()
@@ -837,11 +847,13 @@ async function attachSelectedMedia(event: Event) {
   saving.value = true
   error.value = ''
   try {
-    await readMedia(file)
+    const extension = file.name.split('.').at(-1)?.toLowerCase() ?? ''
+    const isMatroska = extension === 'mkv' || /^(video|application)\/(x-)?matroska$/.test(file.type)
+    await readMedia(file, isMatroska)
     clearPendingMedia()
-    const mime = file.type || ({
+    const mime = isMatroska ? 'video/x-matroska' : file.type || ({
       wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
-    } as Record<string, string>)[file.name.split('.').at(-1)?.toLowerCase() ?? '']
+    } as Record<string, string>)[extension]
     pendingMedia.value = { file, mime, id: URL.createObjectURL(file) }
   } catch {
     error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.'
@@ -992,7 +1004,7 @@ async function close() {
     <nav class="steps wizard-steps" aria-label="Шаги конструктора">
       <button v-for="(label, index) in stages" :key="label" :class="{ current: index === step, done: index < step }"
         :aria-current="index === step ? 'step' : undefined"
-        :disabled="(saving && step !== 1) || (index === 3 && step !== 3 && !(step === 2 && selection === questionRoot)) || (index >= 2 && !draft.themesReady) || (index >= 1 && !title.trim())" @click="go(index)">
+        :disabled="(saving && step !== 1) || (index === 3 && step !== 3 && !(step === 2 && selection === questionRoot)) || (index === 2 && !canEditQuestions) || (index === 3 && !draft.themesReady) || (index >= 1 && !title.trim())" @click="go(index)">
         <span class="step-number">{{ index < step ? '✓' : index + 1 }}</span>{{ label }}
       </button>
     </nav>
@@ -1049,7 +1061,7 @@ async function close() {
       </div>
       <div class="topic-actions" :class="{ 'with-rounds': !pooled }">
         <button class="add-topic" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
-        <button class="primary next-rounds" :disabled="pooled && !enteredThemesReady" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
+        <button class="primary next-rounds" :disabled="pooled && !enteredThemesReady && !hasHiddenTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
       </div>
     </div>
     <div v-else-if="step === 2" class="edit">
@@ -1067,13 +1079,14 @@ async function close() {
           </button>
         </div>
         <div v-else class="selection-grid">
-          <button v-for="item in topics.filter(item => item.name.trim())" :key="item.id" :class="{ current: item.id === topicId, 'inactive-topic': item.hidden }" :aria-disabled="item.hidden || undefined" :title="item.hidden ? 'Тема скрыта и не участвует в игре' : item.name" @click="!item.hidden && selectTopic(item.id)">
-            <strong><UiIcon v-if="item.hidden" name="eyeOff"/> {{ item.name }}</strong><small>{{ slotsFor(item).filter(slot => complete(slot.question, item)).length }} из {{ slotsFor(item).length }} вопросов готовы</small>
-            <span class="topic-progress" :class="{ empty: !topicProgress(item), full: topicProgress(item) === 1 }" aria-hidden="true"><i :style="{ width: topicProgress(item) * 100 + '%' }"/></span>
+          <button v-for="{ item, ready, total, ratio } in topicCards" :key="item.id" :class="{ current: item.id === topicId, 'inactive-topic': item.hidden }" :title="item.hidden ? 'Открыть скрытую тему для редактирования' : item.name" @click="selectTopic(item.id)">
+            <strong><UiIcon v-if="item.hidden" name="eyeOff"/> {{ item.name }}</strong><small>{{ ready }} из {{ total }} вопросов готовы</small>
+            <span class="topic-progress" :class="{ empty: !ratio, full: ratio === 1 }" aria-hidden="true"><i :style="{ width: ratio * 100 + '%' }"/></span>
           </button>
         </div>
         <div class="editor-actions">
-          <button v-if="selection === questionRoot" class="primary" @click="go(3)">Перейти к проверке →</button>
+          <small v-if="!draft.themesReady">Для проверки заполните по четыре активные темы на раунд на шаге «Темы».</small>
+          <button v-if="selection === questionRoot" :disabled="!draft.themesReady" class="primary" @click="go(3)">Перейти к проверке →</button>
           <button v-else @click="selection = 'round'">← К выбору раунда</button>
         </div>
       </template>
@@ -1081,6 +1094,7 @@ async function close() {
         <div class="question-path">
           <template v-if="!pooled"><button @click="openSelection('round')">Раунд {{ currentRound + 1 }}</button><span>/</span></template>
           <button @click="openSelection('topic')">{{ topic?.name }}</button><span>/</span><button @click="difficultyFocus?.focus()">{{ difficultyLabel[current.difficulty] }}</button>
+          <span v-if="topic?.hidden" class="hidden-topic-note"><UiIcon name="eyeOff"/> Тема скрыта · в игру не попадёт</span>
           <small>Карточка {{ slotIndex + 1 }} из {{ slots.length }}</small>
         </div>
         <div class="question-layout">

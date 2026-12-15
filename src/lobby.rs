@@ -705,6 +705,9 @@ impl Lobby {
         let mut clock = tokio::time::interval(Duration::from_millis(50));
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut stopping = self.stopping.subscribe();
+        if *stopping.borrow_and_update() {
+            return;
+        }
         let mut timer_write: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             tokio::select! {

@@ -273,7 +273,6 @@ const recoveryFeedback = ref('')
 let recoveryCopyTimer: number | undefined
 const topicIndex = ref(0)
 const visibleTheme = computed(() => snapshot.value?.packTopics?.[topicIndex.value % (snapshot.value.packTopics?.length || 1)])
-let themeTimer: number | undefined
 const isHost = computed(() => snapshot.value?.role === 'host')
 const playStage = computed(() => screen.value === 'game' && !!snapshot.value?.game && snapshot.value.game.phase !== 'lobby')
 const waitingStage = computed(() => screen.value === 'game' && !playStage.value)
@@ -355,7 +354,7 @@ const starting = ref(false)
 const startPlayerIndex = ref(0)
 const startPlayers = computed(() => snapshot.value?.players.filter(player => player.connected) ?? [])
 const startPlayersLabel = computed(() => startPlayers.value[startPlayerIndex.value - 1]?.name ?? 'Игроков · ' + startPlayers.value.length)
-watch(startConfirmation, (open, _, onCleanup) => {
+watch(() => startConfirmation.value && screen.value === 'game' && startPlayers.value.length > 0, (open, _, onCleanup) => {
   startPlayerIndex.value = 0
   if (!open) return
   const interval = window.setInterval(() => {
@@ -876,20 +875,24 @@ async function initializeSession() {
   }
 }
 
+watch(() => waitingStage.value ? snapshot.value?.packTopics?.length ?? 0 : 0, (count, _, onCleanup) => {
+  if (count < 2) return
+  const interval = window.setInterval(() => {
+    if (!document.hidden) topicIndex.value = (topicIndex.value + 1) % count
+  }, 2000)
+  onCleanup(() => window.clearInterval(interval))
+}, { immediate: true })
+
 onMounted(() => {
   window.addEventListener('pagehide', suspendConnection)
   window.addEventListener('pageshow', resumeConnection)
   window.addEventListener('offline', networkOffline)
   window.addEventListener('online', networkOnline)
   document.addEventListener('visibilitychange', syncVisibility)
-  themeTimer = window.setInterval(() => {
-    if (!document.hidden && waitingStage.value) topicIndex.value++
-  }, 2000)
   void initializeSession()
 })
 
 onUnmounted(() => {
-  clearInterval(themeTimer)
   clearTimeout(recoveryCopyTimer)
   clearTimeout(inviteFeedbackTimer)
   activeUpload?.request?.abort()

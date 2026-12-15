@@ -91,7 +91,7 @@ impl Warmup {
             progress.add_group(
                 self.topics
                     .iter()
-                    .filter(|t| self.selected.is_none_or(|id| t.id == id)),
+                    .filter(|t| !t.hidden && self.selected.is_none_or(|id| t.id == id)),
                 [3, 3, 3],
                 1,
             );
