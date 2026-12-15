@@ -9,6 +9,15 @@ async function serveAsset(route, asset) {
     asset.endsWith('.css') ? 'text/css' : asset.endsWith('.html') ? 'text/html' : 'image/png' })
 }
 
+async function serveHost(page, home) {
+  await page.route('http://localhost/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/v1/host/network') return route.fulfill({ json: { origin: null } })
+    if (path === '/api/v1/host/home') return route.fulfill({ json: home })
+    return serveAsset(route, path === '/' ? '/index.html' : path)
+  })
+}
+
 test('Игрок возвращается в лобби после потери сети при первом входе и при ошибочном offline', { timeout: 30_000 }, async () => {
   const browser = await chromium.launch()
   try {
@@ -98,6 +107,190 @@ test('Первое открытие ведущего из фона работа�
     })
     await page.getByRole('heading', { name: 'Игровой пак', exact: true }).waitFor()
     assert.equal(reads, 1)
+  } finally {
+    await browser.close()
+  }
+})
+
+test('Отказ сервера разблокирует сигнал, повтор состояния не откатывает таймер', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage(devices['Pixel 7'])
+    page.setDefaultTimeout(3000)
+    const game = {
+      phase: 'buzz', phaseId: 'phase', remainingMs: 15000, canBuzz: true,
+      settings: { buzz: 15, answer: 10, read: 8 }, scores: { one: 0 }, round: 1, rounds: 1,
+      question: { prompt: 'Пример', points: 100, topic: 'Тема' }, participants: ['one'],
+    }
+    const snapshot = {
+      roomId: 'abcd', role: 'player', revision: 1, playerId: 'one', game, packName: 'Тест',
+      players: [{ id: 'one', name: 'Игрок', connected: true, seat: 0 }],
+    }
+    await page.route('http://localhost/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/rooms/abcd/state') return route.fulfill({ json: snapshot })
+      return serveAsset(route, path === '/join/abcd' ? '/index.html' : path)
+    })
+    const attempts = []
+    await page.routeWebSocket('**/live?*', socket => {
+      const sync = () => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: snapshot }))
+      socket.onMessage(text => {
+        const message = JSON.parse(text)
+        if (message.type !== 'buzz.press') return
+        attempts.push(message.id)
+        if (attempts.length === 2) return // Lose the response, then retry with the same command ID.
+        game.remainingMs = 0
+        sync()
+        socket.send(JSON.stringify({ v: 1, kind: 'error', code: 'ROOM_STORAGE_UNAVAILABLE', id: message.id }))
+      })
+      sync()
+    })
+    await page.goto('http://localhost/join/abcd')
+    const signal = page.locator('.player-signal-button:enabled')
+    await signal.click()
+    await page.getByText(/Сервер не подтвердил сохранение/).waitFor()
+    await signal.waitFor()
+    await page.keyboard.press('Space')
+    await page.getByText(/Сервер ещё не подтвердил действие/).waitFor({ timeout: 7500 })
+    await signal.click()
+    await signal.waitFor()
+    assert.equal(attempts.length, 3)
+    assert.equal(attempts[2], attempts[1])
+  } finally {
+    await browser.close()
+  }
+})
+
+test('Повторное закрытие комнаты останавливает автоподключение ведущего до ручного повтора', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(3000)
+    const home = {
+      role: 'host', roomId: 'room', hostName: 'Ведущий', players: [], game: null, packName: '', revision: 1,
+    }
+    let sockets = 0
+    const restored = Promise.withResolvers()
+    await serveHost(page, home)
+    await page.routeWebSocket('**/live?*', socket => {
+      sockets++
+      if (sockets <= 2) return socket.close({ code: 4002 })
+      socket.onMessage(text => {
+        if (JSON.parse(text).kind === 'ping') restored.resolve()
+      })
+      socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: home }))
+    })
+    await page.goto('http://localhost/')
+    const retry = page.getByRole('button', { name: 'Повторить подключение' })
+    await retry.waitFor()
+    assert.equal(sockets, 2)
+    await retry.click()
+    await page.locator('.upload-panel').waitFor()
+    await restored.promise
+    assert.equal(sockets, 3)
+  } finally {
+    await browser.close()
+  }
+})
+
+test('Викторина открывает ответ и пояснение ведущему при публикации и после перезагрузки', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(3000)
+    const game = {
+      phase: 'review', phaseId: 'review', remainingMs: null, publicAnswer: false,
+      settings: {}, scores: {}, round: 1, rounds: 1, participants: [],
+      question: {
+        prompt: 'Сколько минут в двух часах?', points: 100, topic: 'Время',
+        options: ['60', '120'], answer: '120', explanation: 'В часе 60 минут.',
+      },
+    }
+    const home = {
+      role: 'host', roomId: 'room', hostName: 'Ведущий', players: [], game, packName: 'Тест', revision: 1,
+    }
+    await serveHost(page, home)
+    let publish
+    await page.routeWebSocket('**/live?*', socket => {
+      publish = () => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: home }))
+      publish()
+    })
+    await page.goto('http://localhost/')
+    const answer = page.locator('.answer-private strong')
+    const note = page.locator('.answer-private .answer-explanation')
+    await page.locator('button.inline-icon:enabled').filter({ hasText: 'Показать ответ' }).waitFor()
+    assert.equal(await answer.innerText(), 'Скрыт')
+    assert.equal(await note.count(), 0)
+    game.publicAnswer = true
+    home.revision++
+    publish()
+    await page.locator('.published-answer').waitFor()
+    assert.equal(await answer.innerText(), '120')
+    assert.equal(await note.innerText(), game.question.explanation)
+    await page.reload()
+    assert.equal(await answer.innerText(), '120')
+    assert.equal(await note.innerText(), game.question.explanation)
+  } finally {
+    await browser.close()
+  }
+})
+
+test('Фрагмент аудио не зацикливает перемотку и запускается после исправления источника', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(3000)
+    const game = {
+      phase: 'review', phaseId: 'review', remainingMs: null, publicAnswer: true,
+      settings: {}, scores: {}, round: 1, rounds: 1, participants: [],
+      question: {
+        prompt: 'Сколько минут в двух часах?', points: 100, topic: 'Время',
+        answer: '120', answerPhoto: 'sample', answerMime: 'audio/wav', answerClip: { startMs: 300, endMs: 900 },
+      },
+    }
+    const home = {
+      role: 'host', roomId: 'room', hostName: 'Ведущий', players: [], game, packName: 'Тест', revision: 1,
+    }
+    // Two seconds of silent 8-bit mono PCM at 8 kHz.
+    const wav = Buffer.alloc(44 + 16000, 128)
+    wav.write('RIFF', 0)
+    wav.writeUInt32LE(wav.length - 8, 4)
+    wav.write('WAVEfmt ', 8)
+    wav.writeUInt32LE(16, 16)
+    wav.writeUInt16LE(1, 20)
+    wav.writeUInt16LE(1, 22)
+    wav.writeUInt32LE(8000, 24)
+    wav.writeUInt32LE(8000, 28)
+    wav.writeUInt16LE(1, 32)
+    wav.writeUInt16LE(8, 34)
+    wav.write('data', 36)
+    wav.writeUInt32LE(wav.length - 44, 40)
+    let seekable = false
+    await page.addInitScript(() => {
+      window.seeks = 0
+      document.addEventListener('seeking', event => {
+        // Bound the test even if the player regresses to a seek loop.
+        if (++window.seeks > 8) event.stopImmediatePropagation()
+      }, true)
+    })
+    await serveHost(page, home)
+    await page.route('**/media/sample?*', route => route.fulfill({
+      body: wav, contentType: 'audio/wav', headers: seekable ? { 'Accept-Ranges': 'bytes' } : {},
+    }))
+    await page.routeWebSocket('**/live?*', socket =>
+      socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: home })))
+    await page.goto('http://localhost/')
+    const retry = page.getByRole('button', { name: 'Повторить', exact: true })
+    await retry.waitFor()
+    assert.ok(await page.evaluate(() => window.seeks <= 2))
+    seekable = true
+    await retry.click()
+    await page.waitForFunction(() => document.querySelector('audio')?.currentTime === 0.3)
+    await page.locator('.host-answer .audio-controls button').click()
+    await page.waitForFunction(() => {
+      const audio = document.querySelector('audio')
+      return audio?.paused && Math.abs(audio.currentTime - 0.9) < 0.01
+    })
   } finally {
     await browser.close()
   }

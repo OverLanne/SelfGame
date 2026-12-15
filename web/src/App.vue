@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UiToast from './UiToast.vue'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import Builder from './Builder.vue'
 import Round from './Round.vue'
 import LobbySettings from './LobbySettings.vue'
@@ -45,6 +45,7 @@ const closingLobby = ref(false)
 async function closeLobby() {
   const target = closeTarget.value
   if (!target || closingLobby.value) return
+  recoveringHost = false
   closingLobby.value = true
   try {
     await api('/rooms/' + target.roomId, { phaseId: target.phaseId }, 'DELETE')
@@ -71,7 +72,7 @@ async function copyDisplayLink() {
   try { await navigator.clipboard.writeText(displayLink.value) }
   catch { document.querySelector<HTMLInputElement>('#display-link')?.select() }
 }
-const snapshot = ref<Snapshot>()
+const snapshot = shallowRef<Snapshot>()
 const ticketOpen = ref(false)
 const invitationText = ref('')
 const invitationError = ref('')
@@ -273,6 +274,7 @@ const recoveryFeedback = ref('')
 let recoveryCopyTimer: number | undefined
 const topicIndex = ref(0)
 const visibleTheme = computed(() => snapshot.value?.packTopics?.[topicIndex.value % (snapshot.value.packTopics?.length || 1)])
+const playerToastPlacement = computed(() => snapshot.value?.role === 'player' && snapshot.value.game ? 'top' : undefined)
 const isHost = computed(() => snapshot.value?.role === 'host')
 const playStage = computed(() => screen.value === 'game' && !!snapshot.value?.game && snapshot.value.game.phase !== 'lobby')
 const waitingStage = computed(() => screen.value === 'game' && !playStage.value)
@@ -433,6 +435,8 @@ const stableConnectionTime = 30000
 const commandTimeout = 6000
 const maxCommands = 16
 let reconnectAttempt = 0
+let recoveringHost = false
+const buzzPhase = ref<string>()
 let channel: WebSocket | undefined
 let retry: number | undefined
 let socketDeadline: number | undefined
@@ -490,6 +494,7 @@ function forgetCommands(phaseId?: string) {
 }
 
 function releaseChannel() {
+  buzzPhase.value = undefined
   channel = undefined
   connected.value = false
   starting.value = false
@@ -515,6 +520,15 @@ function endSession(missing: boolean) {
     displayLinkOpen.value = false
     settingsBox.value = false
     playerToRemove.value = undefined
+    // A stale host/home response must not create a tight HTTP → socket → 4002 loop.
+    if (recoveringHost) {
+      recoveringHost = false
+      needsInitialization = false
+      initializationFailed.value = true
+      error.value = 'Комната снова недоступна. Повторите подключение.'
+      return
+    }
+    recoveringHost = true
     needsInitialization = true
     void initializeSession()
     return
@@ -604,6 +618,7 @@ function finishCommand(message: { id?: string; kind: string; code?: string }) {
   pendingCommands.delete(message.id)
   updateCommandNotice()
   if (command.type === 'room.start') starting.value = false
+  if (message.kind === 'error' && command.type === 'buzz.press' && buzzPhase.value === command.phaseId) buzzPhase.value = undefined
   if (message.kind === 'ack' || message.code === 'SIGNAL_CLOSED') return
   if (message.code === 'STALE_PHASE' && !changesScore(command.type)) return
   const errors: Record<string, string> = {
@@ -658,7 +673,10 @@ function openChannel(view: Snapshot) {
     const now = performance.now()
     if (!document.hidden && connected.value) {
       if (stableSince === undefined || now - lastTraffic >= heartbeatTimeout) stableSince = now
-      if (now - stableSince >= stableConnectionTime) reconnectAttempt = 0
+      if (now - stableSince >= stableConnectionTime) {
+        reconnectAttempt = 0
+        recoveringHost = false
+      }
     }
     resumeGrace = 0
     lastTraffic = now
@@ -670,7 +688,7 @@ function openChannel(view: Snapshot) {
     if (message.kind !== 'snapshot') return
     const incoming = message.payload as Snapshot | undefined
     if (!incoming || incoming.roomId !== view.roomId || incoming.role !== view.role
-        || !Number.isSafeInteger(incoming.revision) || incoming.revision < revision || !Array.isArray(incoming.players)) return
+        || !Number.isSafeInteger(incoming.revision) || incoming.revision <= revision || !Array.isArray(incoming.players)) return
     revision = incoming.revision
     if (!connected.value) {
       diagnostic('socket.synchronized', { revision })
@@ -984,10 +1002,13 @@ function send(type: string, payload: object = {}, phaseId = snapshot.value?.game
   command.timer = window.setTimeout(() => {
     command.timer = undefined
     if (type === 'room.start') starting.value = false
+    if (type === 'buzz.press' && buzzPhase.value === phaseId) buzzPhase.value = undefined
     diagnostic('socket.command_timeout', { type })
     updateCommandNotice()
   }, commandTimeout)
   pendingCommands.set(id, command)
+  if (type === 'buzz.press') buzzPhase.value = phaseId
+  if (previous) updateCommandNotice()
   error.value = ''
   socket.send(JSON.stringify({ id, type, phaseId: command.phaseId, payload }))
   return true
@@ -1180,12 +1201,12 @@ async function copyInvite() {
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
   </nav><small v-if="room || snapshot?.role === 'player'" class="header-context player-room-id">Комната <strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
-  <UiToast v-if="error" :message="error" @close="error = ''"/>
+  <UiToast v-if="error" :placement="playerToastPlacement" :message="error" @close="error = ''"/>
   <UiToast v-if="reconnectExhausted || reconnecting" placement="top" require-action
     :message="reconnectExhausted ? 'Связь с сервером потеряна.' : waitingForNetwork ? 'Ожидаем подключения к сети.' : 'Восстанавливаем связь с сервером…'">
     <button v-if="reconnectExhausted || waitingForNetwork" type="button" class="toast-reconnect" @click="reconnectManually"><UiIcon name="reconnect"/> Повторить подключение</button>
   </UiToast>
-  <UiToast v-if="commandNotice" :message="commandNotice" require-action>
+  <UiToast v-if="commandNotice" :placement="playerToastPlacement" :message="commandNotice" require-action>
     <button type="button" @click="dismissCommandNotice">Проверено</button>
   </UiToast>
   <UiToast v-if="settingsSaveError" :message="settingsSaveError" @close="settingsSaveError = ''"/>
@@ -1204,7 +1225,7 @@ async function copyInvite() {
       <div class="seat-activity" aria-hidden="true"></div>
     </section>
     <Round v-else-if="screen === 'game' && snapshot?.game && snapshot.game.phase !== 'lobby'"
-      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" @command="send" @lobby="returnToLobby">
+      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" :buzz-sent="buzzPhase === snapshot.game.phaseId" @command="send" @lobby="returnToLobby">
       <template #display-link><button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button></template>
     </Round>
     <section v-else-if="screen === 'game' && isHost && (uploadProgress !== undefined || !snapshot?.packName)" class="panel upload-panel"

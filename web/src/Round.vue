@@ -23,7 +23,7 @@ import PlayerRoster from './PlayerRoster.vue'
 import PlayerRoundScreen from './PlayerRoundScreen.vue'
 import { quantity, scoreLabel } from './gameLabels'
 
-const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; receivedAt: number }>()
+const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; buzzSent: boolean; receivedAt: number }>()
 const emit = defineEmits<{ command: [type: string, payload?: object, phaseId?: string]; lobby: [] }>()
 const host = computed(() => props.snapshot.role === 'host')
 const canAdvanceAnnouncement = computed(() => host.value && props.connected && !props.game.paused
@@ -177,7 +177,12 @@ function sharePlayback(asset: string, answer: boolean) {
       emit('command', 'media.playback', { asset, answer, ...state }, phaseId)
   }
 }
-const answerVisible = ref(!props.game.question?.options?.length)
+const promptBroadcast = computed(() => hostPromptMedia.value ? sharePlayback(hostPromptMedia.value, reviewing.value && sharedRecording.value) : undefined)
+const answerBroadcast = computed(() => hostAnswerMedia.value ? sharePlayback(hostAnswerMedia.value.id, true) : undefined)
+const answerVisible = ref(false)
+watch([() => props.game.phaseId, () => props.game.publicAnswer], () => {
+  answerVisible.value = props.game.publicAnswer || !props.game.question?.options?.length
+}, { immediate: true })
 const transferOpen = ref(false)
 const turnRecipient = ref('')
 const participants = computed(() => props.snapshot.players.filter(player => props.game.participants?.includes(player.id) ?? true))
@@ -191,7 +196,6 @@ function transferTurn() {
 const catRecipient = ref('')
 watch(() => props.game.phaseId, () => {
   catRecipient.value = ''
-  answerVisible.value = !props.game.question?.options?.length
   confirmAction.value = null
   transferOpen.value = false
 })
@@ -344,7 +348,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
     <SpecialQuestionToast :game="game" :snapshot="snapshot"/>
   </Teleport>
   <PlayerRoundScreen v-if="playerView && (game.paused || game.event || game.question)" :game="game"
-    :snapshot="snapshot" :connected="connected" :remaining="remaining" @command="(type, payload) => emit('command', type, payload)"/>
+    :snapshot="snapshot" :connected="connected" :remaining="remaining" :buzz-sent="buzzSent" @command="(type, payload) => emit('command', type, payload)"/>
   <section v-else-if="game.paused && playerView" class="panel pause-stage">
     <span class="pause-symbol"><UiIcon name="pause"/></span><h1>Игра на паузе</h1><p>Ведущий приостановил игру.</p>
   </section>
@@ -513,7 +517,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             </section>
             <HostQuestionMedia v-if="host && hostPromptMedia" v-model:reduced="promptReduced"
               :key="playableQuestion ? game.phaseId + ':' + continueRecording : hostPromptMedia" :idle="reviewing && sharedRecording && !continueRecording"
-              :src="mediaPath(snapshot, hostPromptMedia)" :broadcast="sharePlayback(hostPromptMedia, reviewing && sharedRecording)" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
+              :src="mediaPath(snapshot, hostPromptMedia)" :broadcast="promptBroadcast" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
               :caption="reviewing && sharedRecording ? 'Запись вопроса' : playableQuestion ? (promptCutoff ? 'Фрагмент вопроса' : 'Полный вопрос') : undefined"
               :timecode="promptCutoff ? timecode(promptCutoff) : undefined"
               :full-label="reviewing && sharedRecording && !continueRecording ? continueLabel : showingPrompt && promptCutoff ? 'Отключить таймкод' : undefined"
@@ -547,7 +551,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 <button v-if="turnCandidates.length" :disabled="!connected || !canConfirmCat" @click="emit('command','cat.assign',{ player:catRecipient })">Сменить получателя</button>
               </div>
               <HostQuestionMedia v-if="answerVisible && hostAnswerMedia" v-model:reduced="answerReduced"
-                :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" :key="game.phaseId + hostAnswerMedia.id" :src="mediaPath(snapshot, hostAnswerMedia.id)" :broadcast="sharePlayback(hostAnswerMedia.id, true)" :mime="hostAnswerMedia.mime"
+                :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" :key="game.phaseId + hostAnswerMedia.id" :src="mediaPath(snapshot, hostAnswerMedia.id)" :broadcast="answerBroadcast" :mime="hostAnswerMedia.mime"
                 side="ответ" :context="questionInfo" :connected="connected" :paused="game.paused" caption="Медиа ответа" />
             </section>
           </div>

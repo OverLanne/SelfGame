@@ -8,7 +8,7 @@ import PlayerRoster from './PlayerRoster.vue'
 import PlayerSpecialEvent from './PlayerSpecialEvent.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; remaining: number | null }>()
+const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; buzzSent: boolean; remaining: number | null }>()
 const emit = defineEmits<{ command: [type: string, payload?: object] }>()
 const own = computed(() => props.snapshot.players.find(player => player.id === props.snapshot.playerId))
 const participants = computed(() => props.snapshot.players.filter(player => props.game.participants?.includes(player.id) ?? true))
@@ -27,15 +27,13 @@ const video = computed(() => mediaMime.value?.startsWith('video/'))
 const playback = computed(() => reading.value && (audio.value || video.value))
 const duration = ref(0)
 const position = ref(0)
-const sent = ref(false)
-watch(() => props.game.phaseId, () => { sent.value = false })
-watch(() => props.connected, connected => { if (!connected) sent.value = false })
+function resolveMedia(id: string) { return mediaPath(props.snapshot, id) }
 watch(() => props.game.question?.promptPhoto, () => { duration.value = 0; position.value = 0 })
 const mediaTotal = computed(() => Math.min(duration.value * 1000 || Infinity, props.game.question?.cutoffMs || Infinity))
 const timer = computed(() => playback.value ? Number.isFinite(mediaTotal.value) ? Math.max(0, mediaTotal.value - Math.max(position.value * 1000, props.game.question?.promptStartMs ?? 0)) : null : judge.value ? null : props.remaining)
 const total = computed(() => playback.value ? mediaTotal.value - (props.game.question?.promptStartMs ?? 0) : 1000 * (reading.value ? props.game.settings.read : receiving.value ? props.game.settings.buzz : props.game.settings.answer))
 const progress = computed(() => timer.value !== null && total.value > 0 ? Math.min(100, Math.max(0, timer.value / total.value * 100)) : 0)
-const active = computed(() => props.connected && !props.game.paused && receiving.value && props.game.canBuzz && (props.remaining ?? 0) > 0 && !sent.value)
+const active = computed(() => props.connected && !props.game.paused && receiving.value && props.game.canBuzz && (props.remaining ?? 0) > 0 && !props.buzzSent)
 const timerTitle = computed(() => playback.value ? 'Воспроизведение' : reading.value ? 'Чтение вопроса'
   : receiving.value ? 'Приём сигналов' : answering.value && props.game.settings.unlimitedAnswer ? 'Устный ответ без ограничения времени' : judge.value ? 'Ожидание решения' : myAnswer.value ? 'Устный ответ' : 'Время на ответ')
 const buttonLabel = computed(() => judge.value || answering.value && !myAnswer.value ? 'Ожидаем' : answering.value ? 'Ваш ответ' : 'Ответить')
@@ -45,7 +43,7 @@ const hint = computed(() => {
   if (observes.value) return 'Наблюдаете за партией'
   if (playback.value) return audio.value ? 'Слушайте запись у ведущего или на своём устройстве' : 'Смотрите видео у ведущего или на своём устройстве'
   if (reading.value) return 'Ведущий читает вопрос'
-  if (receiving.value) return sent.value ? 'Сигнал отправлен' : active.value ? 'Можно отвечать' : 'Сигнал для вас недоступен'
+  if (receiving.value) return props.buzzSent ? 'Сигнал отправлен' : active.value ? 'Можно отвечать' : 'Сигнал для вас недоступен'
   if (judge.value) return myAnswer.value ? 'Ведущий оценивает ваш ответ' : 'Ведущий оценивает ответ · ' + name(props.game.speaker)
   return myAnswer.value ? 'Вы отвечаете · скажите ответ вслух' : 'Отвечает ' + name(props.game.speaker)
 })
@@ -61,7 +59,6 @@ onMounted(() => window.addEventListener('keydown', handleSpace))
 onUnmounted(() => window.removeEventListener('keydown', handleSpace))
 function buzz() {
   if (!active.value) return
-  sent.value = true
   emit('command', 'buzz.press')
 }
 </script>
@@ -92,7 +89,7 @@ function buzz() {
         </PlayerRoster>
         <div class="player-question-body">
           <PlayerQuestionCard :question="game.question" :published="game.publicAnswer" :reading="reading"
-            :resolve-media="id => mediaPath(snapshot, id)" :position="position"
+            :resolve-media="resolveMedia" :position="position"
             @duration="duration = $event" @position="position = $event">
             <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">
               <strong>{{ name(game.verdict.player) }} · {{ game.verdict.correct ? 'Верно' : 'Неверно' }}</strong><strong>{{ game.verdict.delta > 0 ? '+' : '' }}{{ game.verdict.delta }}</strong>

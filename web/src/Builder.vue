@@ -129,7 +129,10 @@ const matrix = ref(false)
 const matrixRound = ref(0)
 const matrixOnlyIssues = ref(false)
 const recent = ref<string[]>([])
-try { recent.value = JSON.parse(localStorage.getItem('selfgame:recent-drafts') ?? '[]') as string[] } catch {}
+try {
+  const ids: unknown = JSON.parse(localStorage.getItem('selfgame:recent-drafts') ?? '[]')
+  if (Array.isArray(ids)) recent.value = [...new Set(ids.filter(id => typeof id === 'string'))].slice(0, 8)
+} catch {}
 const visibleLibrary = computed(() => showLibrary.value ? library.value : recent.value.flatMap(id => library.value.filter(item => item.id === id)))
 function storeRecent(ids: string[]) {
   recent.value = ids
@@ -211,7 +214,7 @@ const matrixRows = computed(() => reviewRows.value
     item, ready, groups: difficulties.map(difficulty => cells.filter(cell => cell.difficulty === difficulty)),
   })))
 const reviewAssets = computed(() => {
-  if (step.value !== 3 || !draft.value) return null
+  if (!active || step.value !== 3 || !draft.value) return null
   const warmup = draft.value.draft.warmup
   const candidates = warmup?.enabled ? warmup.topics.filter(t => !t.hidden && (!warmup.selected || t.id === warmup.selected)) : []
   return [...new Set([...activeTopics.value, ...candidates].flatMap(item => item.questions.flatMap(question =>
@@ -342,7 +345,15 @@ async function compareVersions() {
 }
 function useServerVersion() {
   if (!compared.value) return
+  window.clearTimeout(timer)
+  window.clearTimeout(topicTimer)
+  topicEdits.value.clear()
   draft.value = compared.value
+  title.value = draft.value.draft.title
+  roundCount.value = draft.value.draft.rounds.length
+  customRounds.value = ![3, 4, 5].includes(roundCount.value)
+  round.value = Math.max(0, Math.min(round.value, roundCount.value - 1))
+  if (step.value === 2 && (!topic.value || !current.value)) selection.value = questionRoot.value
   loadFields()
   conflict.value = false
   compared.value = undefined
@@ -729,9 +740,12 @@ function flushTopicNames(): Promise<boolean> {
   if (!topicEdits.value.size) return topicSave
   const operation = topicSave.then(async () => {
     while (topicEdits.value.size) {
-      for (const [slot, edit] of [...topicEdits.value]) {
-        const savedName = draft.value?.draft.topics.find(topic => topic.id === edit.topicId)?.name ?? ''
-        if (savedName !== edit.name && !await patch('upsertTopic', edit)) return false
+      const edits = [...topicEdits.value]
+      const saved = new Map(draft.value?.draft.topics.map(item => [item.id, item.name]))
+      const topics = edits.map(([, edit]) => edit).filter(edit => (saved.get(edit.topicId) ?? '') !== edit.name)
+      if (topics.length && !await patch('upsertTopics', { topics })) return false
+      // Keep edits typed while this request was in flight.
+      for (const [slot, edit] of edits) {
         if (topicEdits.value.get(slot) === edit) topicEdits.value.delete(slot)
       }
     }

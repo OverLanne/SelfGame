@@ -25,6 +25,7 @@ const player = ref<HTMLMediaElement>()
 const failed = ref(false)
 const errorVisible = ref(false)
 const retryKey = ref(0)
+let correctingSeek = false
 const duration = ref(0)
 const position = ref(0)
 const isPlaying = ref(false)
@@ -44,7 +45,7 @@ function broadcast(playing: boolean) {
 }
 function syncPlayback() {
   const element = player.value
-  if (!props.remote || !element || !element.readyState) return
+  if (failed.value || !props.remote || !element || !element.readyState) return
   const elapsed = props.playback?.playing && !props.paused ? performance.now() - playbackReceivedAt : 0
   const target = Math.min(playableDuration.value, Math.max(start.value, ((props.playback?.positionMs ?? 0) + elapsed) / 1000))
   const playing = !!props.playback?.playing && !props.paused && target < playableDuration.value
@@ -65,7 +66,7 @@ function stopBoundary() { window.clearTimeout(boundaryTimer) }
 function scheduleBoundary() {
   stopBoundary()
   const el = player.value
-  if (!el || el.paused || el.seeking || !props.cutoffMs || el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return
+  if (!el || el.paused || el.seeking || el.playbackRate <= 0 || !props.cutoffMs || el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return
   const delay = (props.cutoffMs - el.currentTime * 1000) / el.playbackRate
   boundaryTimer = window.setTimeout(progress, Math.max(15, delay))
 }
@@ -92,13 +93,17 @@ function releaseWaveform() {
   bars.value = idleBars
 }
 function visualize() {
-  if (!analyser) return
+  if (!analyser || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   const samples = new Uint8Array(analyser.frequencyBinCount)
-  const animate = () => {
+  let lastFrame = -Infinity
+  const animate = (now: number) => {
     if (!analyser || !isPlaying.value) return
-    analyser.getByteFrequencyData(samples)
-    bars.value = idleBars.map((_, index) => 12 + samples[Math.floor(index/idleBars.length*samples.length*.8)]/3)
     frame = window.requestAnimationFrame(animate)
+    if (now - lastFrame < 32) return
+    lastFrame = now
+    analyser.getByteFrequencyData(samples)
+    const next = idleBars.map((_, index) => 12 + samples[Math.floor(index/idleBars.length*samples.length*.8)]/3)
+    if (next.some((value, index) => value !== bars.value[index])) bars.value = next
   }
   window.cancelAnimationFrame(frame)
   frame = window.requestAnimationFrame(animate)
@@ -137,6 +142,7 @@ function retry() {
   isPlaying.value = false
   position.value = duration.value = 0
   needsGesture.value = false
+  correctingSeek = false
   retryKey.value++
   startWaiting()
 }
@@ -164,6 +170,7 @@ watch([() => props.src, tag, isImage], () => {
   releaseWaveform()
   stopWaiting()
   needsGesture.value = false
+  correctingSeek = false
   lastBroadcast = undefined
   failed.value = errorVisible.value = completed.value = videoStarted.value = isPlaying.value = false
   position.value = duration.value = 0
@@ -173,7 +180,7 @@ watch([() => props.src, tag, isImage], () => {
 function ready() {
   const element = player.value
   if (!element) return
-  stopWaiting()
+  if (element.paused) stopWaiting()
   if (Number.isFinite(element.duration)) {
     duration.value = element.duration
     emit('duration', element.duration)
@@ -196,8 +203,9 @@ function finish() {
 
 function playbackStarted() {
   const element = player.value
-  if (props.paused) { element?.pause(); return }
+  if (failed.value || props.paused) { element?.pause(); return }
   if (element && (element.currentTime < start.value || (props.cutoffMs && element.currentTime * 1000 >= props.cutoffMs))) element.currentTime = start.value
+  startWaiting()
   completed.value = false
   isPlaying.value = true
   videoStarted.value = tag.value === 'video'
@@ -239,13 +247,28 @@ function waitingForPlayback() {
 
 function limitSeek() {
   const element = player.value
-  if (element && element.currentTime + 0.001 < start.value && start.value < element.duration) element.currentTime = start.value
-  if (element && props.cutoffMs && element.currentTime * 1000 > props.cutoffMs + 1) {
-    element.currentTime = props.cutoffMs / 1000
-  }
+  if (!element || failed.value) return
+  const target = element.currentTime + 0.001 < start.value && start.value < element.duration
+    ? start.value
+    : props.cutoffMs && element.currentTime * 1000 > props.cutoffMs + 1 ? props.cutoffMs / 1000 : null
+  if (target === null) return
+  // Some streams snap every seek back to zero and fire another seeking event.
+  if (correctingSeek) return
+  correctingSeek = true
+  element.currentTime = target
 }
 
 function onSeeked() {
+  const element = player.value
+  if (!element || element.seeking || failed.value) return
+  if (correctingSeek) {
+    correctingSeek = false
+    if (element.currentTime + 0.001 < start.value ||
+        (props.cutoffMs && element.currentTime * 1000 > props.cutoffMs + 1)) {
+      fail()
+      return
+    }
+  }
   if (lastBroadcast) broadcast(!!player.value && !player.value.paused)
   progress()
 }
