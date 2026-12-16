@@ -32,10 +32,10 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
   <article class="game-board display-stage" :class="{ 'event-option': cat || auction }">
     <div v-if="cat || auction" class="event-heading"><span class="stage-icon"><UiIcon :name="cat ? 'cat' : 'auction'"/></span>
       <div><small>Особое событие</small><h2>{{ cat ? 'Кот в мешке' : 'Аукцион' }}</h2></div>
-      <span v-if="meta" class="q-tag">{{ meta.topic }} · {{ meta.points }} очков</span>
+      <span v-if="meta" class="q-tag">{{ meta.topic }} · {{ meta.points }} очков <b v-if="game.doublePoints" class="double-tag">×2</b></span>
     </div>
     <div v-else class="game-panel-head"><h2>{{ game.publicAnswer ? 'Разбор вопроса' : 'Вопрос' }}</h2>
-      <span v-if="meta" class="q-tag">{{ meta.topic }} · {{ meta.points }} очков</span>
+      <span v-if="meta" class="q-tag">{{ meta.topic }} · {{ meta.points }} очков <b v-if="game.doublePoints" class="double-tag">×2</b></span>
     </div>
     <template v-if="cat">
       <div class="event-ticket"><div class="ticket-stub"><strong>{{ meta?.points }}</strong><small>очков</small></div>

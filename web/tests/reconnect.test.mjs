@@ -342,14 +342,14 @@ test('В скрытой вкладке таймер не перерисовыв�
   }
 })
 
-test('Шесть тем и 30 ячеек доступны на коротком экране телефона', { timeout: 15000 }, async t => {
+for (const size of [3, 4, 5, 6, 7]) test('Шесть тем и ' + (6 * size) + ' ячеек доступны на коротком экране телефона', { timeout: 15000 }, async t => {
   const browser = await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage({ ...devices['Pixel 7'], viewport: { width: 320, height: 568 } })
   page.setDefaultTimeout(4000)
   const rows = Array.from({ length: 6 }, (_, i) => ({
     name: i < 2 ? 'Классическая музыка ' + i : 'Тема ' + i,
-    cells: Array.from({ length: 5 }, (_, j) => ({ points: (j + 1) * 2000, used: false })),
+    cells: Array.from({ length: size }, (_, j) => ({ points: (j + 1) * 2000, used: false })),
   }))
   const snapshot = {
     roomId: 'abcd', role: 'player', revision: 1, playerId: 'one', packName: 'Пак',
@@ -357,7 +357,7 @@ test('Шесть тем и 30 ячеек доступны на коротком 
     game: {
       phase: 'field', phaseId: 'field', remainingMs: null, canChoose: true, chooser: 'one',
       settings: {}, scores: { one: 0 }, round: 20, rounds: 20, participants: ['one'],
-      rows, roundQuestions: 30, roundTopics: 6,
+      rows, roundQuestions: 6 * size, roundTopics: 6,
     },
   }
   await page.route('http://localhost/**', route => {
@@ -369,7 +369,12 @@ test('Шесть тем и 30 ячеек доступны на коротком 
     socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: snapshot })))
   await page.goto('http://localhost/join/abcd')
   const cells = page.locator('.game-row button:enabled')
-  await cells.nth(29).waitFor()
+  await cells.nth(6 * size - 1).waitFor()
+  const status = page.locator('.player-round-meta')
+  await status.locator('.ready').waitFor()
+  assert.equal(await status.locator('strong').innerText(), 'Игрок')
+  assert.equal(await status.locator('small').innerText(), 'Раунд 20 из 20')
+  assert.equal(await status.locator('b').innerText(), '0 очков')
   for (const [width, height] of [[320, 568], [375, 812], [412, 839]]) {
     await page.setViewportSize({ width, height })
     assert.equal(await cells.evaluateAll(buttons => buttons.every(button => {

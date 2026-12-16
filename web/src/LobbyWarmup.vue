@@ -9,6 +9,7 @@ const emit = defineEmits<{ update: [value: WarmupSettings]; details: [] }>()
 const tabs = ['Тема', 'Состав']
 const levels = ['Лёгкие', 'Средние', 'Сложные']
 const tab = ref(0)
+const blocked = ref(0)
 const eligible = computed(() => props.topics.filter(t =>
   (!props.model.topic || t.id === props.model.topic) && t.counts.every((n, i) => n >= props.model.counts[i])))
 const total = computed(() => props.model.counts.reduce((sum, n) => sum + n, 0))
@@ -23,7 +24,12 @@ function select(value: string | null) {
   }
   emit('update', { ...props.model, topic: value, counts })
 }
-function toggle() {
+function toggle(event: Event) {
+  if (!props.model.enabled && !props.topics.length) {
+    (event.target as HTMLInputElement).checked = false
+    blocked.value++
+    return
+  }
   if (!total.value) {
     const source = props.topics.reduce<WarmupTopic | undefined>((best, t) =>
       !best || t.counts.reduce((a,b) => a + Math.min(b,3), 0) > best.counts.reduce((a,b) => a + Math.min(b,3), 0) ? t : best, undefined)
@@ -40,9 +46,10 @@ function change(i: number, delta: number) {
 <template>
   <div class="warmup-settings">
     <label v-if="!detailed" class="warmup-setting-row toggle-row"><b>Провести разминку</b>
-      <input type="checkbox" role="switch" :checked="model.enabled" :disabled="!topics.length" @change="toggle">
+      <input type="checkbox" role="switch" :checked="model.enabled" @change="toggle">
     </label>
-    <p v-if="!model.enabled" class="muted">{{ topics.length ? 'Игра начнётся с раунда 1.' : 'В паке нет свободных вопросов для разминки.' }}</p>
+    <UiToast v-if="blocked" :key="blocked" message="Недостаточно тем для разминки. Добавьте в пак ещё одну открытую тему сверх числа мест в раундах." @close="blocked = 0"/>
+    <p v-if="!model.enabled" class="muted">{{ topics.length ? 'Игра начнётся с раунда 1.' : 'Для разминки нужна отдельная тема вне основных раундов.' }}</p>
     <template v-else>
       <div v-if="detailed" class="warmup-setting-tabs" role="tablist" aria-label="Настройка разминки">
         <button v-for="(label,i) in tabs" :key="label" type="button" role="tab" :aria-selected="tab === i" @click="tab = i">{{ label }}</button>

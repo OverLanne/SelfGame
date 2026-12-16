@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlayerStatus from './PlayerStatus.vue'
 import UiToast from './UiToast.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import Builder from './Builder.vue'
@@ -1311,6 +1312,7 @@ async function copyInvite() {
       </section>
     </div>
     <section v-else-if="snapshot?.role === 'player' && screen === 'game'" class="player-lobby">
+      <PlayerStatus class="player-lobby-status player-identity" :snapshot="snapshot" :connected="connected" lobby/>
       <button v-if="groupedRecovery" type="button" class="recovery-block" title="Скопировать код"
         :aria-label="'Скопировать код восстановления места ' + groupedRecovery" @click="copyRecovery">
         <span>
@@ -1320,9 +1322,8 @@ async function copyInvite() {
       </button>
       <div class="panel player-lobby-card">
         <div class="player-lobby-head">
-          <div class="player-lobby-status" role="status"><span class="player-kicker">{{ snapshot.game?.warmup ? 'Лобби · впереди разминка' : 'Лобби' }}</span><span><i :class="{ ready: connected }" aria-hidden="true"></i>{{ lobbyStatus }}</span></div>
           <div class="player-lobby-title"><h1>{{ snapshot.packName || 'Лобби' }}</h1><small>Ведущий · {{ snapshot.hostName }}</small></div>
-          <div class="player-identity"><strong>{{ ownName }}</strong><small>{{ snapshot.playerId ? snapshot.game?.scores[snapshot.playerId] ?? 0 : 0 }} очков</small></div>
+          <small role="status">{{ lobbyStatus }}{{ snapshot.game?.warmup ? ' · Впереди разминка' : '' }}</small>
         </div>
         <div class="player-lobby-body" :class="{ 'no-theme': !visibleTheme }">
           <div v-if="visibleTheme" class="theme-highlight player-lobby-theme"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>

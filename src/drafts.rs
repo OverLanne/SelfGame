@@ -335,6 +335,7 @@ enum Edit {
         hidden: bool,
         single_answer: bool,
         favorite: Option<bool>,
+        double_points: Option<bool>,
         quiz_count: usize,
     },
     HideTopic {
@@ -355,6 +356,7 @@ enum Edit {
     SetRounds {
         count: usize,
         topics_per_round: Option<usize>,
+        questions_per_topic: Option<usize>,
         #[serde(default)]
         confirm: bool,
     },
@@ -452,8 +454,15 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
         Edit::SetRounds {
             count,
             topics_per_round,
+            questions_per_topic,
             confirm,
         } => {
+            if let Some(size) = questions_per_topic {
+                if !crate::pack::QUESTION_RANGE.contains(&size) {
+                    return Err(invalid());
+                }
+                draft.questions_per_topic = size;
+            }
             if let Some(size) = topics_per_round {
                 if !crate::pack::TOPIC_RANGE.contains(&size) {
                     return Err(invalid());
@@ -506,6 +515,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             hidden,
             single_answer,
             favorite,
+            double_points,
             quiz_count,
         } => {
             if quiz_count == 1 || quiz_count > 100 {
@@ -521,6 +531,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 && let Some(value) = favorite
             {
                 topic.favorite = value;
+            }
+            if let Some(value) = double_points {
+                topic.double_points = value;
             }
             topic.single_answer = single_answer;
             topic.quiz_count = quiz_count;
@@ -583,6 +596,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     hidden: false,
                     single_answer: single_answer.unwrap_or(false),
                     favorite: false,
+                    double_points: false,
                     id: topic_id,
                     round_id,
                     round_slot: if pooled { None } else { slot },
@@ -1229,6 +1243,7 @@ mod tests {
         let resize = |size| Edit::SetRounds {
             count: 1,
             topics_per_round: Some(size),
+            questions_per_topic: None,
             confirm: true,
         };
         for size in [0, 1, 7, 200] {
@@ -1247,6 +1262,7 @@ mod tests {
                 hidden: false,
                 single_answer: false,
                 favorite: Some(true),
+                double_points: None,
                 quiz_count: 0,
             };
             if i == 2 {
@@ -1310,6 +1326,7 @@ mod tests {
         let resize = |count| Edit::SetRounds {
             count,
             topics_per_round: None,
+            questions_per_topic: None,
             confirm: true,
         };
         edit(&mut draft, resize(2)).unwrap();
@@ -1342,6 +1359,7 @@ mod tests {
             hidden: false,
             single_answer: false,
             favorite: false,
+            double_points: false,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),

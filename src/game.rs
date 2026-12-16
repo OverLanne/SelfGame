@@ -101,8 +101,16 @@ impl Board {
             used_ids.insert(cell.question.id);
             used_keys.insert(final_question_key(&cell.question));
         }
+        let warmup = self
+            .warmup
+            .then(|| self.rounds[0][0].name.trim().to_lowercase());
         self.reserve
             .iter()
+            .filter(|(name, _)| {
+                warmup
+                    .as_ref()
+                    .is_none_or(|w| *w != name.trim().to_lowercase())
+            })
             .filter(|(_, cards)| cards.len() >= FINAL_RESERVE)
             .filter_map(|(name, cards)| {
                 let fresh: Vec<_> = cards
@@ -159,7 +167,7 @@ impl Board {
                 let mut cells = Vec::new();
                 for (difficulty, count) in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard]
                     .into_iter()
-                    .zip(field_quota(index, round_count))
+                    .zip(field_quota(index, round_count, pack.questions_per_topic))
                 {
                     for _ in 0..count {
                         let position = topic
@@ -173,6 +181,11 @@ impl Board {
                             event: None,
                         });
                     }
+                }
+                if topic.double_points
+                    && let Some(cell) = cells.iter_mut().min_by_key(|_| Uuid::new_v4())
+                {
+                    cell.event = Some(Event::Double);
                 }
                 reserve.push((
                     topic.name.clone(),
@@ -218,28 +231,23 @@ impl Board {
     }
 
     fn load_warmup_candidates(&mut self, pack: &Draft) {
-        let protected: HashSet<_> = self
+        let occupied: HashSet<_> = self
             .rounds
             .iter()
             .flatten()
-            .flat_map(|row| row.cells.iter().map(|cell| cell.question.id))
-            .chain(
-                self.reserve
-                    .iter()
-                    .flat_map(|(_, bank)| bank.iter().take(FINAL_RESERVE).map(|q| q.id)),
-            )
+            .map(|row| row.name.trim().to_lowercase())
             .collect();
         self.warmup_candidates = pack
             .active_topics()
             .filter(|t| pack.topic_mode != TopicMode::SharedPool || !t.favorite)
             .chain(pack.warmup.topics.iter().filter(|t| !t.hidden))
-            .filter(|t| !t.name.trim().is_empty())
+            .filter(|t| {
+                !t.name.trim().is_empty() && !occupied.contains(&t.name.trim().to_lowercase())
+            })
             .filter_map(|t| {
                 let mut cards: [Vec<Question>; 3] = Default::default();
                 for q in &t.questions {
-                    if !protected.contains(&q.id) {
-                        cards[q.difficulty.index()].push(q.clone());
-                    }
+                    cards[q.difficulty.index()].push(q.clone());
                 }
                 cards
                     .iter()
@@ -252,6 +260,16 @@ impl Board {
                     })
             })
             .collect();
+    }
+
+    fn event_capacity(&self) -> usize {
+        self.rounds
+            .iter()
+            .skip(usize::from(self.warmup))
+            .flatten()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| !matches!(cell.event, Some(Event::Double)))
+            .count()
     }
 
     fn valid_warmup(&self, settings: &WarmupSettings) -> bool {
@@ -323,6 +341,7 @@ enum Phase {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 enum Event {
+    Double,
     RiskFree,
     Cat,
     Auction,
@@ -616,7 +635,7 @@ impl Game {
 
     fn question_price(&self) -> i64 {
         let nominal = self.value(self.selection.1);
-        if self.risk_free() {
+        if self.risk_free() || matches!(self.current().event, Some(Event::Double)) {
             return 2 * nominal;
         }
         self.top_bid.as_ref().map_or(nominal, |(_, amount)| *amount)
@@ -696,6 +715,7 @@ impl Game {
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "explanation": self.public_answer.then(|| &self.current().question.explanation),
                 "points": self.question_price(),
+                "doublePoints": matches!(self.current().event, Some(Event::Double)),
             "promptPhoto": self.current().question.prompt_photo.as_deref(),
             "promptMime": self.current().question.prompt_mime,
             "cutoffMs": self.current().question.clip(false).end_ms,
@@ -710,7 +730,7 @@ impl Game {
             Phase::Cat | Phase::Auction | Phase::Preparing | Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Review
         )).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
-            "points": self.value(self.selection.1),
+            "points": self.question_price(),
             "recipient": if matches!(self.current().event, Some(Event::Cat)) { self.exclusive.as_deref() } else { None },
         }));
         let race = self.race.as_ref();
@@ -763,6 +783,30 @@ impl Game {
             "canBuzz":self.phase == Phase::Buzz && participant.is_some_and(|id| !self.attempted.contains(id)),
             "signalOrder":signal_order,"signalWindow":race.filter(|race| !race.closed && (host || participant.is_some_and(|id| race.eligible.iter().any(|p| p == id)))).map(|race| race.id),"signalMissing":signal_missing
         });
+        // Reveal the result only during the shared, server-timed preparation phase.
+        if self.phase == Phase::Preparing {
+            let kind = match self.current().event {
+                Some(Event::Double) => Some("double"),
+                Some(Event::Cat) if self.exclusive.is_some() => Some("cat"),
+                Some(Event::Auction) => Some("auction"),
+                Some(Event::RiskFree) if self.risk_free() => Some("risk"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                view["specialIntro"] = json!({
+                    "kind": kind, "topic": self.board.rounds[self.round][self.selection.0].name,
+                    "points": self.question_price(), "recipient": self.exclusive,
+                });
+            }
+        }
+        if host && self.phase == Phase::Lobby {
+            view["eventCapacity"] = json!(self.board.event_capacity());
+        }
+        if (visible || self.phase == Phase::Preparing)
+            && matches!(self.current().event, Some(Event::Double))
+        {
+            view["doublePoints"] = json!(true);
+        }
         if !host && player.is_none() {
             view["mediaPlayback"] = json!({
                 "prompt":self.media_playback[0].as_ref().map(|media| media.view(now)),
@@ -855,7 +899,12 @@ impl Game {
                                     (name.to_owned(), cards.into_iter().cloned().collect())
                                 })
                                 .collect();
-                            FinalRound::new(bank, self.participants.clone(), &self.scores)
+                            let played = self
+                                .topic_names()
+                                .into_iter()
+                                .map(|name| name.trim().to_lowercase())
+                                .collect();
+                            FinalRound::new(bank, &played, self.participants.clone(), &self.scores)
                         } else {
                             None
                         };
@@ -1148,6 +1197,9 @@ impl Game {
                 if self.settings.risk_free > 0 && online.is_empty() {
                     return Err("RISK_PLAYER_REQUIRED");
                 }
+                if !self.board.valid_warmup(&self.settings.warmup) {
+                    return Err("INVALID_SETTINGS");
+                }
                 self.board.start_warmup(&self.settings.warmup);
                 self.participants = online.to_vec();
                 self.chooser = self
@@ -1163,6 +1215,7 @@ impl Game {
                     .skip(usize::from(self.board.warmup))
                     .flatten()
                     .flat_map(|row| &mut row.cells)
+                    .filter(|cell| !matches!(cell.event, Some(Event::Double)))
                     .collect::<Vec<_>>();
                 positions.sort_by_cached_key(|_| Uuid::new_v4());
                 for (i, cell) in positions.into_iter().enumerate() {
@@ -1196,14 +1249,7 @@ impl Game {
                         .cats
                         .saturating_add(settings.auctions)
                         .saturating_add(settings.risk_free)
-                        > self
-                            .board
-                            .rounds
-                            .iter()
-                            .skip(usize::from(self.board.warmup))
-                            .flatten()
-                            .map(|row| row.cells.len())
-                            .sum::<usize>()
+                        > self.board.event_capacity()
                     || settings
                         .first
                         .as_ref()
@@ -1401,7 +1447,21 @@ impl Game {
                     0
                 };
                 let delta = self.change_score(&speaker, delta);
-                self.record_journal(json!({"player":speaker,"delta":delta,"reason":match (self.risk_free(), correct) { (true,true) => "Вопрос без риска · верно", (true,false) => "Вопрос без риска · ошибка", (false,true) => "Верный ответ", (false,false) => "Неверный ответ" },"round":self.round_number()}));
+                let reason = if matches!(self.current().event, Some(Event::Double)) {
+                    if correct {
+                        "Вопрос ×2 · верно"
+                    } else {
+                        "Вопрос ×2 · ошибка"
+                    }
+                } else {
+                    match (self.risk_free(), correct) {
+                        (true, true) => "Вопрос без риска · верно",
+                        (true, false) => "Вопрос без риска · ошибка",
+                        (false, true) => "Верный ответ",
+                        (false, false) => "Неверный ответ",
+                    }
+                };
+                self.record_journal(json!({"player":speaker,"delta":delta,"reason":reason,"round":self.round_number()}));
                 self.verdict = Some(json!({"player":speaker,"correct":correct,"delta":delta}));
                 self.attempted.insert(speaker.clone());
                 if correct {
@@ -1563,6 +1623,9 @@ impl Game {
                 self.board.warmup = false;
             }
             self.board.load_warmup_candidates(&pack);
+            if !self.board.valid_warmup(&self.settings.warmup) {
+                self.settings.warmup = WarmupSettings::default();
+            }
         }
         if self.board.rounds.get(self.round).is_none() {
             return Err("live game references a missing round");
@@ -1742,6 +1805,7 @@ mod tests {
             hidden: false,
             single_answer: false,
             favorite: false,
+            double_points: false,
             id: Uuid::new_v4(),
             name: "Тема".into(),
             round_id,
@@ -1853,7 +1917,8 @@ mod tests {
         let mut draft = Draft::new("Пак".into());
         draft.rounds.truncate(1);
         draft.topics = (0..4).map(|_| topic(Some(draft.rounds[0]))).collect();
-        let chosen = topic(None);
+        let mut chosen = topic(None);
+        chosen.name = "Отдельная разминка".into();
         let selected = chosen.id;
         let ids: HashSet<_> = chosen.questions.iter().map(|q| q.id).collect();
         draft.warmup = Warmup {
@@ -1956,6 +2021,7 @@ mod tests {
             ] {
                 let intro = game.view(host, player, now);
                 assert_eq!(intro["riskFree"]["recipient"], "one");
+                assert_eq!(intro["specialIntro"]["kind"], "risk");
                 assert!(intro["question"].is_null());
             }
             if attempt == 0 {
@@ -2216,6 +2282,13 @@ mod tests {
             .is_err()
         );
         assert_eq!(game.deadline, Some(deadline));
+        assert!(game.view(true, None, now).get("specialIntro").is_none());
+        assert!(game.tick(deadline));
+        let view = game.view(false, Some("two"), deadline);
+        assert_eq!(view["specialIntro"]["kind"], "auction");
+        assert_eq!(view["specialIntro"]["recipient"], "two");
+        assert_eq!(view["specialIntro"]["points"], 200);
+        assert!(view["question"].is_null());
     }
 
     #[test]
@@ -2289,7 +2362,15 @@ mod tests {
                 let mut game = Game::new(Board {
                     warmup: false,
                     warmup_candidates: Vec::new(),
-                    rounds: vec![Vec::new()],
+                    rounds: vec![vec![Row {
+                        single_answer: false,
+                        name: "Тема".into(),
+                        cells: vec![Cell {
+                            question: question(),
+                            used: false,
+                            event: None,
+                        }],
+                    }]],
                     reserve: Vec::new(),
                 });
                 game.settings.unlimited_answer = unlimited;
@@ -2579,6 +2660,7 @@ mod tests {
         for (host, player) in roles {
             let view = game.view(host, player, now);
             assert_eq!(view["phase"], "preparing");
+            assert!(view.get("specialIntro").is_none());
             assert!(view["question"].is_null());
         }
         let reveal = now + Duration::from_secs(2);
@@ -2655,6 +2737,8 @@ mod tests {
         );
         let display = game.view(false, None, now);
         assert_eq!(display["displaySelection"]["recipient"], "recipient");
+        assert_eq!(display["specialIntro"]["kind"], "cat");
+        assert_eq!(display["specialIntro"]["recipient"], "recipient");
         assert_eq!(display["displaySelection"]["topic"], "Тема");
         assert!(display["question"].is_null());
         assert!(game.view(false, Some("chooser"), now)["displaySelection"].is_null());
@@ -2740,5 +2824,151 @@ mod tests {
         assert_eq!(summary["roundChanges"]["player"], 150);
         assert_eq!(summary["roundScoreProgress"]["player"]["peak"], 250);
         assert_eq!(summary["roundScoreProgress"]["player"]["lastDelta"], 150);
+    }
+
+    fn pool_with_topics(count: usize) -> Draft {
+        let mut pack = Draft::new("Пул".into());
+        pack.rounds.truncate(1);
+        pack.topic_mode = TopicMode::SharedPool;
+        for i in 0..count {
+            let mut t = topic(None);
+            t.name = format!("Тема {i}");
+            for q in &mut t.questions {
+                q.prompt = q.id.to_string();
+            }
+            pack.topics.push(t);
+        }
+        pack
+    }
+
+    #[test]
+    fn warmup_never_reuses_a_round_or_final_topic() {
+        let settings = WarmupSettings {
+            enabled: true,
+            topic: None,
+            counts: [3, 3, 3],
+        };
+        let full = Board::from_pack(pool_with_topics(4));
+        assert!(!full.valid_warmup(&settings));
+        for count in [5, 6, 9] {
+            for _ in 0..8 {
+                let mut game = Game::new(Board::from_pack(pool_with_topics(count)));
+                assert_eq!(game.board.warmup_candidates.len(), count - 4);
+                game.board.start_warmup(&settings);
+                let warm = game.board.rounds[0][0].name.clone();
+                let names = game
+                    .topic_names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<HashSet<_>>();
+                assert!(!names.contains(&warm));
+                let now = Instant::now();
+                game.round = 1;
+                game.participants = vec!["a".into(), "b".into()];
+                game.set_phase(Phase::RoundSummary, None, now);
+                assert!(game.advance(now));
+                let view = game.final_round.as_ref().unwrap().view(true);
+                let themes = view["themes"].as_array().unwrap();
+                assert_eq!(themes.len(), 3);
+                assert!(!themes.iter().any(|t| t == &warm));
+                assert_eq!(
+                    themes
+                        .iter()
+                        .filter(|t| !names.contains(t.as_str().unwrap()))
+                        .count(),
+                    (count - 5).min(3)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn variable_fields_reserve_one_double_and_keep_it_across_restore() {
+        for size in crate::pack::QUESTION_RANGE {
+            let mut pack = pool_with_topics(4);
+            pack.questions_per_topic = size;
+            pack.topics[0].double_points = true;
+            assert!(pack.ready());
+            let mut game = Game::new(Board::from_pack(pack.clone()));
+            let now = Instant::now();
+            let seats = ["one".to_string()];
+            assert_eq!(game.board.event_capacity(), size * 4 - 1);
+            game.settings.cats = size * 4 - 1;
+            command(&mut game, Action::Start {}, None, &seats, &seats, now).unwrap();
+            let rows = &game.board.rounds[0];
+            assert!(rows.iter().all(|r| r.cells.len() == size));
+            assert_eq!(
+                rows.iter()
+                    .flat_map(|r| &r.cells)
+                    .filter(|c| matches!(c.event, Some(Event::Cat)))
+                    .count(),
+                size * 4 - 1
+            );
+            let row = rows.iter().position(|r| r.name == "Тема 0").unwrap();
+            let col = rows[row]
+                .cells
+                .iter()
+                .position(|c| matches!(c.event, Some(Event::Double)))
+                .unwrap();
+            game.set_phase(Phase::Field, None, now);
+            for (host, player) in [(true, None), (false, None), (false, Some("one"))] {
+                let view = game.view(host, player, now);
+                assert!(view.get("doublePoints").is_none());
+                assert!(view.get("specialIntro").is_none());
+                assert!(view["question"].is_null() && view["displaySelection"].is_null());
+                let cell = &view["rows"][row]["cells"][col];
+                assert_eq!(cell["points"], game.value(col));
+                assert!(cell.get("doublePoints").is_none());
+            }
+            let mut restored: Game =
+                serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+            restored.restore_checkpoint(&pack, None, now).unwrap();
+            assert!(matches!(
+                restored.board.rounds[0][row].cells[col].event,
+                Some(Event::Double)
+            ));
+            command(
+                &mut game,
+                Action::Choose { row, column: col },
+                Some("one"),
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+            for (host, player) in [(true, None), (false, None), (false, Some("one"))] {
+                let view = game.view(host, player, now);
+                assert_eq!(view["phase"], "preparing");
+                assert_eq!(view["specialIntro"]["kind"], "double");
+                assert_eq!(view["specialIntro"]["points"], 2 * game.value(col));
+                assert_eq!(view["doublePoints"], true);
+                assert!(view["question"].is_null());
+            }
+            game.advance(now);
+            for (host, player) in [(true, None), (false, None), (false, Some("one"))] {
+                let v = game.view(host, player, now);
+                assert_eq!(v["question"]["points"], 2 * game.value(col));
+                assert_eq!(v["doublePoints"], true);
+            }
+            for (correct, penalty, mult) in [(true, false, 2), (false, true, -2), (false, false, 0)]
+            {
+                game.settings.penalty = penalty;
+                game.speaker = Some("one".into());
+                game.set_phase(Phase::Answer, None, now);
+                command(
+                    &mut game,
+                    Action::Judge { correct },
+                    None,
+                    &seats,
+                    &seats,
+                    now,
+                )
+                .unwrap();
+                assert_eq!(
+                    game.verdict.as_ref().unwrap()["delta"],
+                    mult * game.value(col)
+                );
+            }
+        }
     }
 }

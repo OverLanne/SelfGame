@@ -21,6 +21,7 @@ export interface Question {
 export interface Topic {
   quizCount?: number
   singleAnswer?: boolean
+  doublePoints?: boolean
   favorite?: boolean
   hidden?: boolean
   id: string
@@ -40,7 +41,7 @@ export interface DraftView {
   ready: boolean
   roundQuotas: number[][]
   poolQuota: number[]
-  draft: { id: string; title: string; rounds: string[]; topicsPerRound: number; hiddenRounds?: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
+  draft: { id: string; title: string; rounds: string[]; topicsPerRound: number; questionsPerTopic: number; hiddenRounds?: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
 }
 export function newId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))

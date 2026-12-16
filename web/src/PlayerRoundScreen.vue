@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import PlayerStatus from './PlayerStatus.vue'
 import PlayerQuestionCard from './PlayerQuestionCard.vue'
 import PlayerIdentity from './PlayerIdentity.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { mediaPath, type GameView, type Snapshot } from './api'
-import { clockLabel, scoreLabel } from './gameLabels'
+import { clockLabel } from './gameLabels'
 import PlayerRoster from './PlayerRoster.vue'
 import PlayerSpecialEvent from './PlayerSpecialEvent.vue'
 import UiIcon from './UiIcon.vue'
@@ -65,10 +66,7 @@ function buzz() {
 
 <template>
   <section class="player-round-screen" :class="{ 'player-event-screen': game.event && !game.paused, 'player-remote': game.question && !game.paused }">
-    <div class="player-round-meta">
-      <div class="player-score"><strong>{{ own?.name }}</strong><small>{{ scoreLabel(game.scores[own?.id ?? ''] ?? 0) }}</small></div>
-      <small>{{ game.round === 0 ? 'Разминка' : 'Раунд ' + game.round + ' из ' + game.rounds }}</small>
-    </div>
+    <PlayerStatus :snapshot="snapshot" :connected="connected"/>
     <div v-if="game.paused" class="player-pause" role="status">
       <div class="player-pause-backdrop" aria-hidden="true"><i v-for="cell in 24" :key="cell"/></div>
       <section class="panel player-pause-card">

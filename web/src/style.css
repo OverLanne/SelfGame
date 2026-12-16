@@ -72,7 +72,7 @@ textarea { width: 100%; min-height: 90px; resize: vertical; }
 .round-columns { grid-template-columns: minmax(120px,1fr) minmax(0,3fr); }
 .round-roster { grid-template-columns: 1fr; }
 .game-board { display: grid; gap: 8px; }
-.game-row { display: grid; grid-template-columns: minmax(80px, 1.4fr) repeat(5,minmax(0,1fr)); align-items: center; gap: 5px; }
+.game-row { display: grid; grid-template-columns: minmax(80px, 1.4fr) repeat(var(--questions,5),minmax(0,1fr)); align-items: center; gap: 5px; }
 .game-row strong { overflow-wrap: anywhere; }
 .game-row button { background: #252b48; border-color: #4c5886; padding-inline: 3px; min-height: 40px; }
 .live-question { background: #1c1d26; padding: 17px; border: 1px solid #3c3d4d; border-radius: 10px; }
@@ -85,7 +85,7 @@ textarea { width: 100%; min-height: 90px; resize: vertical; }
 .buzz:disabled { background: #33343e; border-color: #686e89; }
 .signal-order { margin-top: 14px; padding-top: 10px; border-top: 1px solid #393b4b; }
 .signal-order h3 { margin: 0 0 5px; font-size: 16px; }
-@media(max-width: 640px) { .round-columns { grid-template-columns: 1fr; } .game-row { grid-template-columns: minmax(58px,1.2fr) repeat(5,minmax(0,1fr)); font-size: 13px; } }
+@media(max-width: 640px) { .round-columns { grid-template-columns: 1fr; } .game-row { grid-template-columns: minmax(58px,1.2fr) repeat(var(--questions,5),minmax(0,1fr)); font-size: 13px; } }
 .lobby-settings { padding: 14px 24px; border-top: 1px solid #30303a; }
 .settings-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .settings-columns fieldset { border: 1px solid #383844; border-radius: 8px; min-width: 0; }
@@ -133,7 +133,7 @@ textarea { width: 100%; min-height: 90px; resize: vertical; }
   .round-game .panel-head > * { min-width: 0; }
   .round-game .status { white-space: normal; }
   .round-game .lobby-foot { flex-wrap: wrap; }
-  .game-row { grid-template-columns: minmax(56px,1.2fr) repeat(5,minmax(0,1fr)); }
+  .game-row { grid-template-columns: minmax(56px,1.2fr) repeat(var(--questions,5),minmax(0,1fr)); }
   .app-header { grid-template-columns: minmax(0,1fr) auto; }
   .copy, .lobby-foot { flex-wrap: wrap; }
 }

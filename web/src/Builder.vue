@@ -41,14 +41,16 @@ const round = ref(0)
 const title = ref('')
 const roundCount = ref(3)
 const topicsPerRound = ref(4)
+const questionsPerTopic = ref(5)
 const roundsChanged = computed(() => roundCount.value !== draft.value?.draft.rounds.length
+  || questionsPerTopic.value !== draft.value?.draft.questionsPerTopic
   || topicsPerRound.value !== draft.value?.draft.topicsPerRound)
 function updateRounds() {
   if (!Number.isInteger(roundCount.value) || roundCount.value < 1 || roundCount.value > 20) {
     error.value = 'Введите количество раундов от 1 до 20.'
     return false
   }
-  return patch('setRounds', { count: roundCount.value, topicsPerRound: topicsPerRound.value })
+  return patch('setRounds', { count: roundCount.value, topicsPerRound: topicsPerRound.value, questionsPerTopic: questionsPerTopic.value })
 }
 const customRounds = ref(false)
 const topicId = ref('')
@@ -383,6 +385,7 @@ function useServerVersion() {
   draft.value = compared.value
   title.value = draft.value.draft.title
   topicsPerRound.value = draft.value.draft.topicsPerRound
+  questionsPerTopic.value = draft.value.draft.questionsPerTopic
   roundCount.value = draft.value.draft.rounds.length
   customRounds.value = ![3, 4, 5].includes(roundCount.value)
   round.value = Math.max(0, Math.min(round.value, roundCount.value - 1))
@@ -577,6 +580,7 @@ async function open(id?: string, imported?: DraftView) {
     topicSave = Promise.resolve(true)
     title.value = draft.value.draft.title
     topicsPerRound.value = draft.value.draft.topicsPerRound
+    questionsPerTopic.value = draft.value.draft.questionsPerTopic
     roundCount.value = draft.value.draft.rounds.length
     customRounds.value = ![3, 4, 5].includes(roundCount.value)
     round.value = 0
@@ -737,7 +741,8 @@ async function chooseRound(index: number) {
 }
 
 interface TopicEdit { topicId: string; roundId: string | null; slot: number; name: string }
-const rules = ref<{ topicId: string; name: string; hidden: boolean; singleAnswer: boolean; favorite: boolean; quiz: boolean; count: number }>()
+const specialTab = ref(false)
+const rules = ref<{ doublePoints: boolean; topicId: string; name: string; hidden: boolean; singleAnswer: boolean; favorite: boolean; quiz: boolean; count: number }>()
 const favoriteCount = computed(() => activeTopics.value.filter(t => t.favorite).length)
 const otherFavorites = computed(() => activeTopics.value.filter(t => t.favorite && t.id !== rules.value?.topicId).length)
 const favoriteFull = computed(() => pooled.value && otherFavorites.value >= minimumTopics.value)
@@ -746,13 +751,14 @@ const selectedFavorites = computed(() => otherFavorites.value + Number(!!rules.v
 async function openRules(slot: number) {
   if (!await flushTopicNames()) return
   const item = topicSlots.value[slot]
-  if (item) rules.value = { topicId: item.id, name: item.name, hidden: !!item.hidden,
+  specialTab.value = false
+  if (item) rules.value = { doublePoints: !!item.doublePoints, topicId: item.id, name: item.name, hidden: !!item.hidden,
     favorite: !!item.favorite, singleAnswer: !!item.singleAnswer, quiz: !!item.quizCount, count: item.quizCount || 4 }
 }
 async function saveRules() {
   const r = rules.value
   if (!r || saving.value || favoriteConflict.value || r.quiz && (!Number.isInteger(r.count) || r.count < 2 || r.count > 100)) return
-  if (await patch('setTopicRules', {topicId: r.topicId, hidden: r.hidden, singleAnswer: r.singleAnswer, favorite: pooled.value ? r.favorite : undefined, quizCount: r.quiz ? r.count : 0})) rules.value = undefined
+  if (await patch('setTopicRules', {topicId: r.topicId, hidden: r.hidden, singleAnswer: r.singleAnswer, doublePoints: r.doublePoints, favorite: pooled.value ? r.favorite : undefined, quizCount: r.quiz ? r.count : 0})) rules.value = undefined
 }
 const topicEdits = ref(new Map<number, TopicEdit>())
 let topicTimer: number | undefined
@@ -1250,21 +1256,42 @@ async function close() {
       <div><label>Количество раундов</label><div class="round-options" aria-label="Количество раундов">
         <button v-for="n in [3, 4, 5]" :key="n" type="button" :disabled="saving" :class="{ current: !customRounds && n === roundCount }"
           :aria-pressed="!customRounds && n === roundCount" @click="roundCount = n; customRounds = false">
-          <strong>{{ n }}</strong><small>{{ topicLabel(n * topicsPerRound) }} · {{ questionLabel(n * topicsPerRound * 5) }}</small>
+          <strong>{{ n }}</strong><small>{{ topicLabel(n * topicsPerRound) }} · {{ questionLabel(n * topicsPerRound * questionsPerTopic) }}</small>
         </button>
         <button type="button" :disabled="saving" :class="{ current: customRounds }" :aria-pressed="customRounds" @click="customRounds = true">
           <strong>Своё</strong><small>От 1 до 20 раундов</small>
         </button>
       </div></div>
       <label v-if="customRounds">Число раундов<input v-model.number="roundCount" :disabled="saving" type="number" required min="1" max="20"></label>
-      <div class="round-size">
-        <div><strong id="round-size-label">Тем в раунде</strong><small>По 5 вопросов в теме · {{ questionLabel(topicsPerRound * 5) }} за раунд</small></div>
-        <div class="segmented" role="group" aria-labelledby="round-size-label">
-          <button v-for="size in [2, 3, 4, 5, 6]" :key="size" type="button" :aria-pressed="topicsPerRound === size"
-            :disabled="saving" @click="topicsPerRound = size">{{ size }}</button>
+      <section class="size-ticket">
+        <div class="size-options">
+          <div class="round-size">
+            <strong id="round-size-label"><UiIcon name="list"/>Тем в раунде</strong>
+            <div class="segmented" role="group" aria-labelledby="round-size-label">
+              <button v-for="size in [2, 3, 4, 5, 6]" :key="size" type="button" :aria-pressed="topicsPerRound === size"
+                :disabled="saving" @click="topicsPerRound = size">{{ size }}</button>
+            </div>
+          </div>
+          <div class="round-size">
+            <strong id="question-size-label"><UiIcon name="grid"/>Вопросов в теме</strong>
+            <div class="segmented" role="group" aria-labelledby="question-size-label">
+              <button v-for="size in [3, 4, 5, 6, 7]" :key="size" type="button" :aria-pressed="questionsPerTopic === size"
+                :disabled="saving" @click="questionsPerTopic = size">{{ size }}</button>
+            </div>
+          </div>
         </div>
+        <div class="size-stub" aria-live="polite">
+          <div><strong>Поле раунда</strong><small>{{ topicsPerRound }} × {{ questionsPerTopic }}</small></div>
+          <div class="size-cells" aria-hidden="true" :style="{gridTemplateColumns: 'repeat(' + questionsPerTopic + ',1fr)'}">
+            <i v-for="n in topicsPerRound * questionsPerTopic" :key="n"/>
+          </div>
+          <small>{{ questionLabel(topicsPerRound * questionsPerTopic) }} за раунд</small>
+        </div>
+      </section>
+      <div class="size-footer">
+        <small>Для финала в каждой теме нужны ещё 2 сложных вопроса.</small>
+        <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
       </div>
-      <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
     </form>
     <div v-else-if="step === 1" class="edit">
       <div class="topic-layout topic-editor-layout">
@@ -1522,8 +1549,27 @@ async function close() {
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
     <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="saving || changingMedia" @click="changeMedia(mediaSide)"><UiIcon name="trash"/> Удалить</button><button :disabled="saving" @click="closeMedia">Отмена</button><button class="primary" :disabled="saving || !selectedMedia" @click="saveMedia">Сохранить</button></template>
   </UiDialog>
-  <UiDialog v-if="active && rules" title="Настройки темы" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
+  <UiDialog v-if="active && rules" :title="specialTab ? 'Особые условия' : 'Настройки темы'" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
+    <template v-if="specialTab">
+      <div class="condition-nav">
+        <button type="button" @click="specialTab = false">← Настройки темы</button>
+        <span class="muted">{{ rules.name }}</span>
+      </div>
+      <section class="condition-card">
+        <div class="condition-body">
+          <strong aria-hidden="true">×2</strong>
+          <div>
+            <label><b>Двойная цена</b><input type="checkbox" role="switch" aria-label="Двойная цена" v-model="rules.doublePoints"></label>
+            <p>У одного случайного вопроса цена удвоится. Игроки увидят ×2 только после выбора ячейки.</p>
+          </div>
+        </div>
+        <div class="condition-example"><span>Цена 300</span><b>Верно +600</b><b>Ошибка −600</b></div>
+      </section>
+      <small>Без штрафов за ошибку — 0. Условие действует только в основном раунде и не совмещается с другими событиями.</small>
+    </template>
+    <template v-else>
     <h3 class="rules-topic-name"><small>{{ pooled ? 'Общий пул' : 'По раундам' }}</small>{{ rules.name }}</h3>
+    <button type="button" class="condition-open" @click="specialTab = true">Особые условия <span>{{ rules.doublePoints ? '×2' : 'Нет' }}</span><UiIcon name="arrow"/></button>
     <section v-if="pooled" class="topic-draw">
       <div class="section-heading">
         <b id="topic-draw-label">Как тема попадёт в раунд</b>
@@ -1554,6 +1600,7 @@ async function close() {
       <label><UiIcon name="eyeOff"/><span><b>Скрыть тему</b><small>Тема останется только в конструкторе.</small></span>
         <input type="checkbox" v-model="rules.hidden"></label>
     </div>
+    </template>
     <template #actions><button :disabled="saving" @click="rules = undefined">Отмена</button><button class="primary" :disabled="saving || favoriteConflict || rules.quiz && (!Number.isInteger(rules.count) || rules.count < 2 || rules.count > 100)" @click="saveRules">Сохранить</button></template>
   </UiDialog>
   <UiDialog v-if="active && previewOpen && current" title="Превью вопроса" wide class="builder-preview-dialog" :class="{ 'player-preview-dialog': previewPlayer }" @close="previewOpen = false">

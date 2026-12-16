@@ -490,6 +490,7 @@ fn read(
     let mut ids = HashSet::new();
     if manifest.format_version != 1
         || !(1..=20).contains(&pack.rounds.len())
+        || !crate::pack::QUESTION_RANGE.contains(&pack.questions_per_topic)
         || !crate::pack::TOPIC_RANGE.contains(&pack.topics_per_round)
         || pack.title.chars().count() > 120
         || !pack.warmup.valid(&pack.topics, &pack.rounds)
@@ -618,11 +619,13 @@ mod tests {
 
         let mut draft = Draft::new("Медиа".into());
         draft.topics_per_round = 6;
+        draft.questions_per_topic = 7;
         draft.topics.push(Topic {
             quiz_count: 0,
             hidden: false,
             single_answer: false,
             favorite: true,
+            double_points: true,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
             round_slot: Some(0),
@@ -674,6 +677,8 @@ mod tests {
         let result =
             decode_with_progress(file, imported.path(), false, &check, |_, _| Ok(())).unwrap();
         assert_eq!(result.topics_per_round, 6);
+        assert_eq!(result.questions_per_topic, 7);
+        assert!(result.topics[0].double_points);
         assert!(result.topics[0].favorite);
         let card = &result.topics[0].questions[0];
         assert_eq!(card.cutoff_ms, Some(800));

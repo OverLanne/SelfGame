@@ -5,6 +5,10 @@ pub const TOPIC_RANGE: std::ops::RangeInclusive<usize> = 2..=6;
 fn default_topics_per_round() -> usize {
     4
 }
+pub const QUESTION_RANGE: std::ops::RangeInclusive<usize> = 3..=7;
+fn default_questions_per_topic() -> usize {
+    5
+}
 pub const FINAL_RESERVE: usize = 2;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub struct Draft {
     pub rounds: Vec<Uuid>,
     #[serde(default = "default_topics_per_round")]
     pub topics_per_round: usize,
+    #[serde(default = "default_questions_per_topic")]
+    pub questions_per_topic: usize,
     #[serde(default)]
     pub hidden_rounds: Vec<Uuid>,
     pub topic_mode: TopicMode,
@@ -121,6 +127,8 @@ pub struct Topic {
     pub hidden: bool,
     #[serde(default)]
     pub single_answer: bool,
+    #[serde(default)]
+    pub double_points: bool,
     #[serde(default)]
     pub favorite: bool,
     #[serde(default)]
@@ -254,18 +262,19 @@ pub struct Progress {
     pub required: usize,
 }
 
-pub fn field_quota(index: usize, rounds: usize) -> [usize; 3] {
-    if rounds == 1 {
-        return [1, 3, 1];
-    }
+pub fn field_quota(index: usize, rounds: usize, size: usize) -> [usize; 3] {
     let position = index * 3;
     let last = rounds - 1;
+    let major = size.div_ceil(2);
     if position < last {
-        [3, 2, 0]
+        [major, size - major, 0]
     } else if position > last * 2 {
-        [0, 2, 3]
+        [0, size - major, major]
     } else {
-        [1, 3, 1]
+        // Keep each quota monotone when a pack grows by one question.
+        let easy = 1 + usize::from(size >= 7);
+        let hard = 1 + usize::from(size >= 6);
+        [easy, size - easy - hard, hard]
     }
 }
 
@@ -297,6 +306,7 @@ impl Draft {
             title,
             hidden_rounds: Vec::new(),
             topics_per_round: default_topics_per_round(),
+            questions_per_topic: default_questions_per_topic(),
             rounds: (0..3).map(|_| Uuid::new_v4()).collect(),
             topic_mode: TopicMode::PerRound,
             topics: Vec::new(),
@@ -324,7 +334,7 @@ impl Draft {
     pub fn pool_quota(&self) -> [usize; 3] {
         let mut max = [0; 3];
         for round in 0..self.rounds.len() {
-            for (index, count) in field_quota(round, self.rounds.len())
+            for (index, count) in field_quota(round, self.rounds.len(), self.questions_per_topic)
                 .into_iter()
                 .enumerate()
             {
@@ -335,7 +345,11 @@ impl Draft {
     }
 
     pub fn quota(&self, round: usize) -> [usize; 3] {
-        bank_quota(field_quota(round, self.rounds.len()))
+        bank_quota(field_quota(
+            round,
+            self.rounds.len(),
+            self.questions_per_topic,
+        ))
     }
 
     pub fn progress(&self) -> Progress {
@@ -427,12 +441,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn field_sizes_preserve_existing_difficulty_slots() {
+        for rounds in 1..=20 {
+            for index in 0..rounds {
+                let mut last = [0; 3];
+                for size in QUESTION_RANGE {
+                    let quota = field_quota(index, rounds, size);
+                    assert_eq!(quota.iter().sum::<usize>(), size);
+                    assert!(quota.into_iter().zip(last).all(|(n, old)| n >= old));
+                    last = quota;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn standard_pack_includes_final_reserve() {
         let mut draft = Draft::new("Пак".into());
-        assert_eq!(field_quota(0, 3), [3, 2, 0]);
-        assert_eq!(field_quota(1, 3), [1, 3, 1]);
-        assert_eq!(field_quota(2, 3), [0, 2, 3]);
-        assert_eq!(field_quota(0, 1), [1, 3, 1]);
+        assert_eq!(field_quota(0, 3, 5), [3, 2, 0]);
+        assert_eq!(field_quota(1, 3, 5), [1, 3, 1]);
+        assert_eq!(field_quota(2, 3, 5), [0, 2, 3]);
+        assert_eq!(field_quota(0, 1, 5), [1, 3, 1]);
         assert_eq!(
             draft.progress(),
             Progress {

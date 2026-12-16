@@ -47,13 +47,18 @@ impl FinalRound {
 
     pub fn new(
         mut themes: Vec<(String, Vec<Question>)>,
+        played: &HashSet<String>,
         mut participants: Vec<String>,
         scores: &HashMap<String, i64>,
     ) -> Option<Self> {
-        themes.sort_by_cached_key(|_| Uuid::new_v4());
+        themes.sort_by_cached_key(|(name, _)| {
+            (played.contains(&name.trim().to_lowercase()), Uuid::new_v4())
+        });
         let mut seen = HashSet::new();
         themes.retain(|(name, cards)| !cards.is_empty() && seen.insert(name.trim().to_lowercase()));
         themes.truncate((participants.len() + 1).min(5));
+        // Do not reveal the priority group by its position in the list.
+        themes.sort_by_cached_key(|_| Uuid::new_v4());
         if themes.is_empty() || participants.is_empty() {
             return None;
         }

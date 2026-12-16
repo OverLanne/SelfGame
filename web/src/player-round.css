@@ -294,7 +294,6 @@
   .phone-layout .player-pause{grid-template-columns:minmax(0,1fr);width:100%;min-height:min(320px,65dvh);padding:12px}
   .phone-layout .player-pause-card{width:100%;max-width:350px;min-width:0;overflow-wrap:anywhere}
   .phone-layout .player-remote{min-height:0}
-  .phone-layout .player-round-meta,.phone-layout .player-score{min-width:0;overflow-wrap:anywhere}
 }
 
 .signal-shortcut{display:none}
@@ -349,3 +348,17 @@
 .player-question-card h1, .player-event-head h1 { text-wrap:balance; }
 .player-question-card .answer-explanation { margin:0 auto 14px; }
 .player-question-card .verdict { justify-content:center; }
+
+.phone-layout .player-game:has(>.special-intro){align-self:stretch;display:flex;flex-direction:column}
+.phone-layout .player-game>.special-intro{margin-block:auto}
+
+@media (max-width: 700px) {
+  .phone-layout.player-start-surface:has(.player-round-meta) { padding-top: 14px; padding-inline: 14px; }
+  .phone-layout > :is(.player-lobby,.player-announcement,.player-game,.player-round-screen):has(> .player-round-meta):not(:has(.player-question-dock)) {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+  }
+  .phone-layout .player-round-meta + * { margin-top: auto; }
+  .phone-layout :is(.player-lobby,.player-announcement,.player-game,.player-round-screen):not(:has(.player-question-dock)) > :last-child { margin-bottom: auto; }
+}

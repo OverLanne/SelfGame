@@ -21,7 +21,7 @@ const isClip = computed(() => !!(props.question.cutoffMs || props.question.promp
 
 <template>
   <article class="player-question-card">
-    <small class="player-kicker">{{ question.topic }} <span v-if="question.topic" aria-hidden="true">/</span> {{ scoreLabel(question.points) }}</small>
+    <small class="player-kicker">{{ question.topic }} <span v-if="question.topic" aria-hidden="true">/</span> {{ scoreLabel(question.points) }} <b v-if="question.doublePoints" class="double-tag">×2</b></small>
     <h1>{{ published && question.answer ? question.answer : question.prompt }}</h1>
     <p v-if="!published && question.promptExplanation" class="answer-explanation">{{ question.promptExplanation }}</p>
     <p v-if="published && question.explanation" class="answer-explanation">{{ question.explanation }}</p>

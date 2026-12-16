@@ -145,8 +145,11 @@ export interface GameView {
   roundTopics?: number
   warmup?: boolean
   roundQuestions?: number
+  eventCapacity?: number
+  doublePoints?: boolean
+  specialIntro?: { kind: 'double' | 'risk' | 'cat' | 'auction'; topic: string; points: number; recipient: string | null }
   rows: { name: string; cells: { used: boolean; points: number; difficulty?: string }[] }[] | null
-  question: { promptExplanation?: string | null; explanation?: string | null; promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
+  question: { doublePoints?: boolean; promptExplanation?: string | null; explanation?: string | null; promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>

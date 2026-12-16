@@ -141,18 +141,10 @@
 .player-lobby-card { width: 100%; border-radius: 15px; }
 .player-lobby-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 4px 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   border-bottom: 1px solid #35353f;
 }
-.player-lobby-status,.player-lobby-status > span { display: flex; align-items: center; line-height: 18px; }
-.player-lobby-status { grid-column: 1 / -1; gap: 12px; font-size: 13px; }
-.player-lobby-status > span:last-child { gap: 6px; font-size: 12px; color: #b9c3bf; }
-.player-lobby-status i { width: 6px; height: 6px; border-radius: 50%; flex: none; background: #898a9c; }
-.player-lobby-status i.ready { background: #97c9a7; }
-.player-identity { display: grid; min-width: 56px; max-width: 150px; text-align: right; overflow-wrap: anywhere; }
-.player-identity small { font-variant-numeric: tabular-nums; }
 .player-lobby-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 22px; }
 .player-lobby-body.no-theme { grid-template-columns: 1fr; }
 .player-lobby .player-lobby-theme {
@@ -249,17 +241,6 @@
 }
 
 .player-announcement,.playing-surface .player-board { width: min(900px, 100%); align-self: center; }
-.player-round-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0 0 12px;
-  font-size: 14px;
-}
-.player-round-meta .player-score { min-width: 0; overflow-wrap: anywhere; }
-.player-round-meta small { color: #bebecb; font-size: inherit; }
-.player-round-meta small:last-child { flex: none; }
 .player-announcement .announcement .round-size { margin: 6px 0 0; }
 .player-announcement .announcement .firstTurn { margin-top: 20px; }
 .player-board .round-columns { grid-template-columns: minmax(0, 200px) minmax(0, 1fr); align-items: start; }
@@ -280,7 +261,7 @@
   letter-spacing: -.05em;
 }
 .player-field-head p { color: #c1c2d1; font-size: 14px; }
-.player-board .game-row { grid-template-columns: minmax(90px, 1.25fr) repeat(5, minmax(0, 1fr)); gap: 5px; }
+.player-board .game-row { grid-template-columns: minmax(90px, 1.25fr) repeat(var(--questions,5), minmax(0, 1fr)); gap: 5px; }
 .player-board .game-row strong { font-size: 14px; }
 .player-board .game-row button {
   min-height: 42px;
@@ -304,7 +285,6 @@
   .player-entry-intro,.player-join-form,.player-lobby-head,.player-lobby-body { padding: 20px; }
   .player-lobby-head { gap: 8px; align-items: start; }
   .player-lobby h1 { margin-top: 0; }
-  .player-identity { max-width: 85px; }
   .player-lobby-body { gap: 12px; }
   .player-lobby .player-lobby-theme strong { font-size: 29px; }
   .player-start-surface > .player-lobby .recovery-block {
@@ -326,9 +306,8 @@
   }
   .player-lobby .player-roster-scroll { max-height: min(172px, 31svh); }
   .player-board .round-columns { gap: 10px; }
-  .player-round-meta { font-size: 13px; }
   .player-board .game-board { padding: 15px; }
-  .player-board .game-row { grid-template-columns: minmax(51px, 1.25fr) repeat(5, minmax(0, 1fr)); gap: 3px; }
+  .player-board .game-row { grid-template-columns: minmax(51px, 1.25fr) repeat(var(--questions,5), minmax(0, 1fr)); gap: 3px; }
   .player-board .game-row strong { font-size: 12px; }
   .player-board .game-row button { font-size: 13px; }
 }
@@ -340,7 +319,7 @@
   .player-board .player-field-head { margin-bottom:2px }
   .player-board .player-field-head h2 { font-size:21px; margin:1px 0 }
   .player-board .player-field-head p { font-size:13px }
-  .player-board .game-row { grid-template-columns:minmax(70px,1.7fr) repeat(5,minmax(0,1fr)) }
+  .player-board .game-row { grid-template-columns:minmax(70px,1.7fr) repeat(var(--questions,5),minmax(0,1fr)) }
   .player-board .game-row strong { line-height:1.15 }
   .player-board .game-row button { padding:5px 0; font-size:clamp(11px,3.5vw,13px) }
 }
