@@ -337,6 +337,8 @@ enum Phase {
     RoundSummary,
     Final,
     Finished,
+    // Before bidding or assigning. Old Preparing checkpoints still open the question directly.
+    Teaser,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -681,7 +683,7 @@ impl Game {
             Phase::Field => "field",
             Phase::Cat => "cat",
             Phase::Auction => "auction",
-            Phase::Preparing => "preparing",
+            Phase::Teaser | Phase::Preparing => "preparing",
             Phase::Reading => "reading",
             Phase::Buzz => "buzz",
             Phase::Answer => "answer",
@@ -715,6 +717,13 @@ impl Game {
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
                 "explanation": self.public_answer.then(|| &self.current().question.explanation),
                 "points": self.question_price(),
+                "specialKind": match self.current().event {
+                    Some(Event::Cat) if self.exclusive.is_some() => Some("cat"),
+                    Some(Event::Auction) => Some("auction"),
+                    Some(Event::Double) => Some("double"),
+                    Some(Event::RiskFree) if self.risk_free() => Some("risk"),
+                    _ => None,
+                },
                 "doublePoints": matches!(self.current().event, Some(Event::Double)),
             "promptPhoto": self.current().question.prompt_photo.as_deref(),
             "promptMime": self.current().question.prompt_mime,
@@ -727,7 +736,7 @@ impl Game {
         });
         // Public metadata for the selected cell. The prompt stays private until reading.
         let display_selection = (!host && player.is_none() && matches!(self.phase,
-            Phase::Cat | Phase::Auction | Phase::Preparing | Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Review
+            Phase::Cat | Phase::Auction | Phase::Teaser | Phase::Preparing | Phase::Reading | Phase::Buzz | Phase::Answer | Phase::Review
         )).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
             "points": self.question_price(),
@@ -784,11 +793,11 @@ impl Game {
             "signalOrder":signal_order,"signalWindow":race.filter(|race| !race.closed && (host || participant.is_some_and(|id| race.eligible.iter().any(|p| p == id)))).map(|race| race.id),"signalMissing":signal_missing
         });
         // Reveal the result only during the shared, server-timed preparation phase.
-        if self.phase == Phase::Preparing {
+        if matches!(self.phase, Phase::Preparing | Phase::Teaser) {
             let kind = match self.current().event {
                 Some(Event::Double) => Some("double"),
-                Some(Event::Cat) if self.exclusive.is_some() => Some("cat"),
-                Some(Event::Auction) => Some("auction"),
+                Some(Event::Cat) if self.phase == Phase::Teaser => Some("cat"),
+                Some(Event::Auction) if self.phase == Phase::Teaser => Some("auction"),
                 Some(Event::RiskFree) if self.risk_free() => Some("risk"),
                 _ => None,
             };
@@ -852,6 +861,25 @@ impl Game {
     fn advance(&mut self, now: Instant) -> bool {
         match self.phase {
             Phase::Round => self.set_phase(Phase::Themes, None, now),
+            Phase::Teaser => match self.current().event {
+                Some(Event::Cat) => self.set_phase(Phase::Cat, None, now),
+                Some(Event::Auction) => {
+                    let nominal = self.value(self.selection.1);
+                    self.auction_limits = self
+                        .participants
+                        .iter()
+                        .map(|id| {
+                            let score = self.scores.get(id).copied().unwrap_or(0);
+                            (
+                                id.clone(),
+                                nominal.max(score).min(SCORE_LIMIT - score.abs()),
+                            )
+                        })
+                        .collect();
+                    self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now);
+                }
+                _ => self.begin_reading(now),
+            },
             Phase::Preparing if self.risk_free() => {
                 self.speaker = self.exclusive.clone();
                 self.begin_answer(now);
@@ -862,7 +890,7 @@ impl Game {
             Phase::Waiting => self.set_phase(Phase::Field, None, now),
             Phase::Auction => {
                 self.exclusive = self.top_bid.as_ref().map(|(id, _)| id.clone());
-                self.prepare_question(now);
+                self.begin_reading(now);
             }
             Phase::Reading if self.exclusive.is_some() => {
                 self.speaker = self.exclusive.clone();
@@ -1274,7 +1302,7 @@ impl Game {
                 }
                 if host {
                     self.exclusive = Some(target);
-                    self.prepare_question(now);
+                    self.begin_reading(now);
                 } else {
                     self.cat_nominee = Some(target);
                 }
@@ -1326,7 +1354,7 @@ impl Game {
                         self.participants.contains(id) && Some(id) != self.chooser.as_ref()
                     }) =>
             {
-                self.prepare_question(now);
+                self.begin_reading(now);
             }
             Action::Choose { row, column }
                 if self.phase == Phase::Field
@@ -1361,21 +1389,10 @@ impl Game {
                             .nth(1)
                             .is_some() =>
                     {
-                        self.set_phase(Phase::Cat, None, now)
+                        self.set_phase(Phase::Teaser, Some(self.settings.prepare * 1000), now)
                     }
                     Some(Event::Auction) => {
-                        let nominal = self.value(column);
-                        self.auction_limits = self
-                            .participants
-                            .iter()
-                            .map(|id| {
-                                (id.clone(), {
-                                    let score = self.scores.get(id).copied().unwrap_or(0);
-                                    nominal.max(score).min(SCORE_LIMIT - score.abs())
-                                })
-                            })
-                            .collect();
-                        self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now)
+                        self.set_phase(Phase::Teaser, Some(self.settings.prepare * 1000), now)
                     }
                     _ => self.prepare_question(now),
                 }
@@ -2252,6 +2269,31 @@ mod tests {
             now,
         )
         .unwrap();
+        for (host, player) in [(true, None), (false, None), (false, Some("one"))] {
+            let view = game.view(host, player, now);
+            assert_eq!(view["specialIntro"]["kind"], "auction");
+            assert_eq!(view["specialIntro"]["points"], 100);
+            assert!(
+                view["auctionResult"].is_null()
+                    && view["event"].is_null()
+                    && view["question"].is_null()
+            );
+        }
+        let opens = game.deadline.unwrap();
+        assert!(!game.tick(opens - Duration::from_millis(1)));
+        assert!(game.tick(opens));
+        assert_eq!(game.view(true, None, opens)["phase"], "auction");
+        assert_eq!(
+            game.deadline,
+            Some(opens + Duration::from_secs(game.settings.buzz))
+        );
+        let mut no_bids: Game =
+            serde_json::from_value(serde_json::to_value(&game).unwrap()).unwrap();
+        no_bids.deadline = game.deadline;
+        assert!(no_bids.tick(no_bids.deadline.unwrap()));
+        assert_eq!(no_bids.view(true, None, opens)["phase"], "reading");
+        assert!(no_bids.tick(no_bids.deadline.unwrap()));
+        assert_eq!(no_bids.view(true, None, opens)["phase"], "buzz");
         game.auction_limits.insert("two".into(), 200);
         for (second, player, amount) in [(8, "one", 100), (15, "two", 200)] {
             let bid_time = now + Duration::from_secs(second);
@@ -2285,10 +2327,13 @@ mod tests {
         assert!(game.view(true, None, now).get("specialIntro").is_none());
         assert!(game.tick(deadline));
         let view = game.view(false, Some("two"), deadline);
-        assert_eq!(view["specialIntro"]["kind"], "auction");
-        assert_eq!(view["specialIntro"]["recipient"], "two");
-        assert_eq!(view["specialIntro"]["points"], 200);
-        assert!(view["question"].is_null());
+        assert_eq!(view["phase"], "reading");
+        assert!(view["specialIntro"].is_null());
+        assert_eq!(view["auctionResult"]["winner"], "two");
+        assert_eq!(view["question"]["points"], 200);
+        assert_eq!(view["question"]["specialKind"], "auction");
+        assert!(game.tick(game.deadline.unwrap()));
+        assert_eq!(game.speaker.as_deref(), Some("two"));
     }
 
     #[test]
@@ -2722,6 +2767,13 @@ mod tests {
             ),
             Ok(true)
         );
+        let intro = game.view(false, None, now);
+        assert_eq!(intro["specialIntro"]["kind"], "cat");
+        assert!(intro["specialIntro"]["recipient"].is_null());
+        assert!(intro["event"].is_null() && intro["question"].is_null());
+        let now = game.deadline.unwrap();
+        assert!(game.tick(now));
+        assert_eq!(game.view(true, None, now)["phase"], "cat");
         assert_eq!(
             command(
                 &mut game,
@@ -2737,10 +2789,11 @@ mod tests {
         );
         let display = game.view(false, None, now);
         assert_eq!(display["displaySelection"]["recipient"], "recipient");
-        assert_eq!(display["specialIntro"]["kind"], "cat");
-        assert_eq!(display["specialIntro"]["recipient"], "recipient");
+        assert!(display["specialIntro"].is_null());
+        assert_eq!(display["phase"], "reading");
+        assert_eq!(display["question"]["specialKind"], "cat");
         assert_eq!(display["displaySelection"]["topic"], "Тема");
-        assert!(display["question"].is_null());
+        assert!(display["question"]["answer"].is_null());
         assert!(game.view(false, Some("chooser"), now)["displaySelection"].is_null());
         let disconnected = now + Duration::from_secs(1);
         game.pause_if_recipient_offline(disconnected, |id| id != "recipient");

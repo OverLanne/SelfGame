@@ -1235,7 +1235,7 @@ async function copyInvite() {
   </UiToast>
   <UiToast v-if="settingsSaveError" :message="settingsSaveError" @close="settingsSaveError = ''"/>
   <UiToast v-if="uploadNotice" :message="uploadNotice" @close="uploadNotice = ''"/>
-  <main :class="{ 'phone-layout': room || snapshot?.role === 'player' || ticketOpen, 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
+  <main :data-special="playStage ? snapshot?.game?.question?.specialKind ?? snapshot?.game?.specialIntro?.kind ?? (snapshot?.game?.event ? snapshot.game.phase : undefined) : undefined" :class="{ 'phone-layout': room || snapshot?.role === 'player' || ticketOpen, 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
     <div v-if="playerSurface || waitingStage || playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '')" class="ambient-shapes" aria-hidden="true"></div>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
     <div v-if="builderOpened" v-show="screen === 'builder' && !!snapshot" class="builder-surface">

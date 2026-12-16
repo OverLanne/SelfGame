@@ -113,6 +113,7 @@ export interface WarmupSettings { enabled: boolean; topic: string | null; counts
 export interface WarmupTopic { id: string; name: string; counts: number[] }
 export interface PlaybackState { playing: boolean; positionMs: number }
 
+export type SpecialKind = 'double' | 'risk' | 'cat' | 'auction'
 export interface GameView {
   mediaPlayback?: { prompt: PlaybackState | null; answer: PlaybackState | null } | null
   auctionResult?: { winner: string | null; points: number } | null
@@ -147,9 +148,9 @@ export interface GameView {
   roundQuestions?: number
   eventCapacity?: number
   doublePoints?: boolean
-  specialIntro?: { kind: 'double' | 'risk' | 'cat' | 'auction'; topic: string; points: number; recipient: string | null }
+  specialIntro?: { kind: SpecialKind; topic: string; points: number; recipient: string | null }
   rows: { name: string; cells: { used: boolean; points: number; difficulty?: string }[] }[] | null
-  question: { doublePoints?: boolean; promptExplanation?: string | null; explanation?: string | null; promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
+  question: { specialKind?: SpecialKind | null; doublePoints?: boolean; promptExplanation?: string | null; explanation?: string | null; promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>

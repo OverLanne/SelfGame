@@ -285,7 +285,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .draft-library li{display:grid;grid-template-columns:minmax(0,1fr) minmax(70px,.4fr) minmax(70px,.36fr) auto}.draft-library li button{grid-column:4}.draft-mini{display:grid}.draft-mini progress{width:min(90px,100%);height:5px;accent-color:var(--accent)}
 @media(max-width:470px){.draft-library li{grid-template-columns:1fr auto}.draft-library li>small,.draft-mini{display:none}.draft-library li button{grid-column:2}}
 .audio-view{padding:12px;background:#141620;border:1px solid #393c59;border-radius:10px;margin-top:8px}.media-view.audio-view audio{display:none}.audio-wave{height:82px;display:flex;align-items:center;justify-content:center;gap:3px;overflow:hidden;margin-bottom:8px}.audio-wave i{background:#565f9f;border-radius:4px;width:min(1.4%,7px);min-width:2px}.audio-wave i.elapsed{background:#8694ff}.audio-controls{display:flex;align-items:center;gap:8px}.audio-controls small{white-space:nowrap}.audio-controls button{width:38px;height:35px;padding:0;flex:none}.audio-controls input{height:16px;padding:0;accent-color:#6576ff;min-width:0}
-.game-board.building .game-row{animation:roundArrival .33s both;animation-delay:calc(var(--row-index)*105ms)}
+
 @media(prefers-reduced-motion:reduce){.game-board.building .game-row{animation:none}}
 .score-modes{margin-bottom:12px}.score-modes button{flex:1}
 .host-round,.display-round{--round-rail:clamp(150px,18vw,220px)}
@@ -676,12 +676,6 @@ main.playing-surface:has(.display-round){padding:30px 4vw 36px}
 .display-round .display-status { align-self: end; margin-bottom: 2px; padding: 8px 11px; background: #222539; border: 1px solid #43496b; border-radius: 8px; font-size: 14px; }
 .display-status::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 9px; border-radius: 50%; background: #a4afff; }
 .display-round .game-row button:disabled:not(.spent) { color:#d0d6ff; background:linear-gradient(160deg,#292d46,#1b1d2b); border-color:#353952; min-height:44px; }
-.display-round .game-board.building,.display-round .game-board.building .game-row { animation:none; }
-@keyframes display-field-appear { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
-@media(prefers-reduced-motion:no-preference){
-  .display-round .building .game-row strong { animation:display-field-appear .38s ease-out both; animation-delay:calc(240ms + var(--row-index)*200ms); }
-  .display-round .building .game-row button { animation:display-field-appear .48s ease-out both; animation-delay:calc(1280ms + (var(--row-index) + var(--column-index))*140ms); }
-}
 @media(max-width:690px){
   .display-round .round-side-panel { order:1; }
   .display-round .round-title { flex-wrap:wrap; }
@@ -953,23 +947,15 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 }
 @media(prefers-reduced-motion:no-preference) {
   .upload-track i { transition:transform .22s ease-out }
-  .pack-ticket-enter-active { animation:roundArrival .2s ease-out }
+  .pack-ticket-enter-active { animation:page-slide .47s ease-out }
   .waiting-surface > .pack-ticket-leave-active:is(.ready,.failed) {
     grid-area:1/1; pointer-events:none; z-index:2;
-    animation:ticket-fade .96s both;
+    animation:page-exit .34s ease-in both;
   }
   .pack-ticket-leave-active:is(.ready,.failed) ~ :is(.upload-panel,.lobby-shell) {
     grid-area:1/1;
-    animation:roundArrival .62s .28s ease-out both,ticket-open .62s .28s ease-out both;
+    animation:page-slide .47s ease-out both;
   }
-  .pack-ticket-leave-active .upload-stub { animation:ticket-tear .74s ease-in-out both }
-  .pack-ticket-leave-active ol { animation:ticket-slide .6s ease-in-out both }
-  .pack-ticket-leave-active :is(.panel-head,.upload-footer) { animation:ticket-head .58s ease-in-out both }
-  @keyframes ticket-fade { 62%,100% { background:transparent; border-color:transparent; box-shadow:none } }
-  @keyframes ticket-tear { 45% { opacity:1 } to { transform:translate(-255px,var(--tear-y)) scale(.34) rotate(var(--tear-angle)); opacity:0 } }
-  @keyframes ticket-slide { to { transform:translateX(96px) scale(.85); opacity:0 } }
-  @keyframes ticket-head { to { transform:translateY(32px); opacity:0 } }
-  @keyframes ticket-open { from { scale:.88; translate:0 17px } to { scale:1; translate:0 } }
 }
 
 .topic-grid:not(.pool) .topic-slot { grid-template-columns:100px minmax(0,1fr) }

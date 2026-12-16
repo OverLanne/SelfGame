@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vCountScore, resultDelay } from './scoreMotion'
 import ConnectionDot from './ConnectionDot.vue'
 import { computed } from 'vue'
 import type { GameView, Player } from './api'
@@ -37,7 +38,7 @@ function signed(value: number) {
         <tr><th scope="col">Место</th><th scope="col">Игрок</th><th scope="col">За раунд</th><th scope="col">Общий счёт</th></tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="row.id" :class="medal[row.rank - 1]">
+        <tr v-for="row in rows" :key="row.id" :style="{ '--delay': resultDelay(row.rank, rows.length) + 'ms' }" :class="medal[row.rank - 1]">
           <td><span class="result-position">{{ row.rank }}</span></td>
           <th scope="row">
             <span class="round-player-name"><ConnectionDot v-if="host" :connected="row.connected"/>{{ row.name }}
@@ -55,7 +56,7 @@ function signed(value: number) {
               <progress :value="Math.max(0, row.score)" :max="Math.max(1, row.peak)" :aria-label="row.name + ': счёт ' + row.score + ', личный максимум ' + row.peak"></progress>
             </div>
           </td>
-          <td class="round-score"><strong>{{ row.score }}</strong></td>
+          <td class="round-score"><strong v-count-score="row.score">{{ row.score }}</strong></td>
         </tr>
       </tbody>
     </table>

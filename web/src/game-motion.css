@@ -1,0 +1,106 @@
+/* Shared by the teaser and the live question, including the player and display. */
+[data-special="double"] { --tone:#bec8ff; --glow:#354278 }
+[data-special="cat"] { --tone:#d6b9ff; --glow:#533775 }
+[data-special="auction"] { --tone:#ffda9a; --glow:#674724 }
+[data-special="risk"] { --tone:#a1e3c5; --glow:#205745 }
+/* Event controls use the same palette as the teaser, even before a first bid. */
+main[data-special="auction"] :is(.top-bid,.player-auction-leader,.display-stage .event-hero) {
+  background:
+    radial-gradient(circle at 95% 120%,transparent 0 60px,#ffda9a19 61px,transparent 62px 84px,#ffda9a12 85px,transparent 86px 108px,#ffda9a0f 109px,transparent 110px),
+    radial-gradient(ellipse at 96% 102%,var(--glow),transparent 72%),
+    linear-gradient(115deg,#201d20,#2c241e);
+  border-color:color-mix(in srgb,var(--tone) 30%,#271e17);
+}
+main[data-special="auction"] :is(.top-bid,.player-auction-leader,.display-stage .event-hero) :is(strong,h3,small) {
+  color:var(--tone);
+}
+main[data-special="cat"] :is(.cat-handoff,.cat-route .person-box) {
+  background:radial-gradient(ellipse at 50% 110%,#53377596,transparent 74%),
+    linear-gradient(110deg,#221e2d,#2d243e 50%,#221e2d);
+  border-color:color-mix(in srgb,var(--tone) 29%,#231d31);
+}
+main[data-special="cat"] :is(.cat-handoff,.cat-route) :is(small,.ui-icon,span[aria-hidden]) { color:var(--tone) }
+main[data-special] :is(.host-question .question-stage,.player-question-card,.display-stage .phase-stage,.display-stage .event-ticket) {
+  background: radial-gradient(ellipse at top right,var(--glow),transparent 63%),
+    radial-gradient(ellipse at bottom left,color-mix(in srgb,var(--glow) 47%,transparent),transparent 60%),#181922;
+  border-color:color-mix(in srgb,var(--tone) 27%,#252533);
+}
+main[data-special] :is(.question-meta,.player-kicker,.q-tag,.linear-timer strong,.phase-timer b,.answer-private strong) { color:var(--tone) }
+main[data-special] .timer-track:not(.expired) i { background:var(--tone) }
+main[data-special] :is(.clock-ring,.player-signal-ring):not(.expired) {
+  background:conic-gradient(var(--tone) var(--remaining),#414253 0);
+}
+.event-mark {
+  display:inline-flex; gap:.3em; align-items:center; vertical-align:middle; white-space:nowrap;
+  margin-left:.4em; font-size:.92em; line-height:1.2; color:var(--tone,#d5d9ff);
+}
+.event-mark:not(.double-tag) { padding-left:.65em; border-left:1px solid currentColor }
+.event-mark svg { width:1.14em; height:1.14em }
+.host-question .question-meta { flex-wrap:wrap; row-gap:5px }
+@keyframes page-slide {
+  from { opacity:0; transform:translateX(min(11vw,150px)) }
+  to { opacity:1; transform:none }
+}
+@keyframes page-exit { to { opacity:0; transform:translateX(max(-11vw,-140px)) } }
+@keyframes cell-arrive {
+  from { opacity:0; transform:translate(12px,16px) scale(.92) }
+  to { opacity:1; transform:none }
+}
+@keyframes reveal-tint {
+  from { opacity:.8; scale:.97; box-shadow:0 0 0 transparent }
+  38% { box-shadow:0 0 34px color-mix(in srgb,var(--glow,#394a85) 50%,transparent) }
+  to { opacity:1; scale:1 }
+}
+@keyframes panel-spring {
+  from { opacity:.1; scale:.91 }
+  66% { opacity:1; scale:1.025 }
+  to { scale:1 }
+}
+@keyframes final-focus { from { opacity:.12; filter:blur(7px); scale:.975 } to { opacity:1; filter:none; scale:1 } }
+@keyframes result-rise { from { opacity:0; transform:translateY(26px) scale(.96) } to { opacity:1; transform:none } }
+@keyframes from-controls { from { opacity:0; transform:translateY(min(22vh,210px)) scale(.54) } to { opacity:1; transform:none } }
+@media (prefers-reduced-motion:no-preference) {
+  .waiting-surface > :is(.upload-panel,.lobby-shell,.round-wrap,.player-lobby,.player-entry,.join-panel) {
+    animation:page-slide .47s cubic-bezier(.22,.75,.18,1) backwards;
+  }
+  .playing-surface .game-board.building .game-row { animation:none }
+  .playing-surface .building .game-row strong { animation:roundArrival .38s ease-out backwards }
+  .playing-surface .game-board:is(.building,.returning) :is(.game-row,.warmup-deck) button {
+    animation:cell-arrive .84s cubic-bezier(.22,.75,.18,1) backwards;
+    animation-delay:calc(.39s + var(--wave,0) * 1.54s);
+  }
+  .playing-surface .game-board.returning :is(.game-row,.warmup-deck) button {
+    animation-duration:.18s;
+    animation-delay:calc(var(--wave,0) * .22s);
+  }
+  .playing-surface :is(.special-intro,.question-preparing,.special-event,.player-event-card,.display-stage,.player-question-card,.host-question) {
+    animation:reveal-tint .6s ease-out backwards;
+  }
+  .playing-surface :is(.decision-rail,.published-answer,.signal-order,.linear-timer,.verdict,.signal-open .player-signal-ring,.phase-foot) {
+    animation:panel-spring .36s ease-out backwards;
+  }
+  .playing-surface .final-scene :is(.final-stage-card,.final-state-panel,.final-result-player,.final-verdict,.final-review-buttons) {
+    animation:final-focus .39s ease-out backwards;
+  }
+  .playing-surface :is(.results .result,.results .result-table tbody tr,.round-summary-table tbody tr) {
+    animation:result-rise .51s var(--delay) ease-out backwards;
+  }
+  :is(.waiting-surface,.playing-surface) dialog[open],.playing-surface :is(.player-pause-card,.host-pause-banner,.display-pause-card) {
+    animation:from-controls .35s cubic-bezier(.22,.75,.18,1) backwards;
+  }
+}
+
+.speaker-toast[data-state="auction"] { --accent-color:#ffda9a; --surface:#372d24 }
+.speaker-toast[data-state="risk"] { --accent-color:#a1e3c5; --surface:#1c332f }
+@media (max-width:700px) {
+  .toast-region-top .speaker-toast:is([data-state="risk"],[data-state="auction"]) {
+    width:100%; min-height:46px; padding:4px 8px;
+  }
+  .toast-region-top .speaker-content { gap:7px }
+  .toast-region-top .speaker-icon { width:26px; height:26px }
+  .toast-region-top .speaker-text small { margin:0; font-size:11px }
+  .toast-region-top .speaker-toast .speaker-text strong {
+    font-size:13px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden;
+  }
+  .toast-region-top .speaker-value { font-size:11px }
+}

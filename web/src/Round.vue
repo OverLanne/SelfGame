@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import EventMark from './EventMark.vue'
 import PlayerStatus from './PlayerStatus.vue'
 import UiToast from './UiToast.vue'
 import SignalOrder from './SignalOrder.vue'
@@ -108,7 +109,7 @@ const displayStatus = computed(() => {
     case 'waiting': return 'Ожидаем разрешения ведущего'
     case 'cat': return 'Выбор получателя'
     case 'auction': return 'Торги открыты'
-    case 'preparing': return game.riskFree ? '' : game.displaySelection?.recipient ? 'Вопрос передан' : 'Подготовка к чтению'
+    case 'preparing': return game.specialIntro || game.riskFree ? '' : game.displaySelection?.recipient ? 'Вопрос передан' : 'Подготовка к чтению'
     case 'field': return 'Выбирает ' + (game.chooser ? playerName(game.chooser) : props.snapshot.hostName)
     case 'reading': return 'Чтение вопроса'
     case 'buzz': return 'Приём сигналов открыт'
@@ -379,7 +380,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         <p class="firstTurn">Ожидаем промежуточных итогов.</p>
       </template>
       <p v-if="game.phase === 'round'" class="firstTurn">Первым выбирает <b>{{ game.chooser ? playerName(game.chooser) : snapshot.hostName }}</b></p>
-      <div v-else-if="game.phase === 'themes'" class="topicCards"><b v-for="(row, i) in game.rows" :key="row.name" :style="{ '--i': i }">{{ row.name }}</b></div>
+      <div v-else-if="game.phase === 'themes'" class="topicCards"><b v-for="(row, i) in game.rows" :key="row.name" :style="{ '--spread': (game.rows?.length ?? 1) === 1 ? 0 : 1 - 2 * i / ((game.rows?.length ?? 1) - 1) }">{{ row.name }}</b></div>
       <p v-if="host && game.phase === 'themes'" class="round-size">{{ roundSizeLabel }}</p>
     </section>
     </Transition></div>
@@ -449,7 +450,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         <span v-if="game.doublePoints" class="double-tag">×2 · Двойная цена</span>
         <QuestionPreparation :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
       </section>
-      <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ building: game.phase === 'building' }">
+      <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ returning: game.phase === 'field' && !!game.played, building: game.phase === 'building' }">
         <WarmupDecks v-if="game.round === 0" :player="playerView" :game="game" :connected="connected" :turn="game.phase === 'field' && !playerView ? 'Выбирает ' + (game.chooser ? playerName(game.chooser) : snapshot.hostName) : playerBoardTitle" @choose="column => emit('command','board.choose',{row:0,column})"/>
         <template v-else><div v-if="playerBoard" class="player-field-head">
           <small class="player-kicker" role="status">{{ playerBoardTitle }}</small><h2>Игровое поле</h2><p>{{ playerBoardHint }}</p>
@@ -457,7 +458,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         <div v-else class="game-panel-head"><h2>Игровое поле</h2><small v-if="!display">{{ game.phase === 'building' ? 'Открываем игровое поле' : game.phase === 'waiting' ? 'Ожидаем разрешения ведущего' : (game.played ?? 0) + ' / ' + (game.roundQuestions ?? 20) + ' сыграно' }}</small><small v-else-if="game.phase !== 'building'">{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small></div>
         <div v-for="(row, i) in game.rows" :key="row.name" class="game-row" :class="{dense: row.cells.length > 5}" :style="{ '--row-index': i, '--questions': row.cells.length }">
           <strong>{{ row.name }}</strong>
-          <button v-for="(cell, j) in row.cells" :key="j" :style="{ '--column-index': j }" :class="{spent:cell.used}" :disabled="!connected || game.paused || !game.canChoose || cell.used"
+          <button v-for="(cell, j) in row.cells" :key="j" :style="{ '--column-index': j, '--wave': (i + j) / Math.max(1, (game.rows?.length ?? 1) + row.cells.length - 2) }" :class="{spent:cell.used}" :disabled="!connected || game.paused || !game.canChoose || cell.used"
             :aria-label="row.name + ', ' + cell.points" @click="emit('command', 'board.choose', { row: i, column: j })">{{ cell.used ? '—' : cell.points }}</button>
         </div>
         </template>
@@ -519,7 +520,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             <section class="question-stage" :class="{ 'media-prompt': host && !!hostPromptMedia }">
               <div class="question-meta">
                 <template v-if="host && game.question.topic"><span>{{ game.question.topic }}</span><span aria-hidden="true">/</span></template>
-                <span>{{ !host && game.question.topic ? game.question.topic + ' / ' : '' }}{{ game.question.points }} очков <b v-if="game.doublePoints" class="double-tag">×2</b></span>
+                <span>{{ !host && game.question.topic ? game.question.topic + ' / ' : '' }}{{ game.question.points }} очков <EventMark :kind="game.question?.specialKind ?? (game.doublePoints ? 'double' : null)"/></span>
               </div>
               <h3>{{ !host && game.publicAnswer && game.question.answer || game.question.prompt }}</h3>
               <p v-if="(host || !game.publicAnswer) && game.question.promptExplanation" class="answer-explanation">{{ game.question.promptExplanation }}</p>
@@ -549,7 +550,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answerVisible ? game.question.answer : 'Скрыт' }}</strong>
                   <p v-if="answerVisible && game.publicAnswer && game.question.explanation" class="answer-explanation">{{ game.question.explanation }}</p>
                 </div>
-                <button v-if="game.phase === 'reading' && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">Открыть приём сигналов</button>
+                <button v-if="game.phase === 'reading' && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">{{ game.readingRecipient ? 'К ответу' : 'Открыть приём сигналов' }}</button>
                 <button v-if="!game.publicAnswer && !game.paused && (reviewing || game.phase === 'answer' && timerExpired)" class="inline-icon" :disabled="!connected" @click="game.verdict?.correct ? emit('command', 'answer.publish') : confirmAction = 'publish'"><UiIcon name="share"/> Показать ответ</button>
                 <span v-if="game.publicAnswer" class="published-answer" role="status">Ответ отображён</span>
                 <button v-if="reviewing && game.publicAnswer && !game.paused" :disabled="!connected" @click="emit('command','phase.advance')">К полю →</button>

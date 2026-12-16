@@ -15,8 +15,14 @@ const titles = { double: 'Двойная цена', risk: 'Вопрос без �
 const detail = computed(() => {
   const { kind, recipient } = props.intro
   if (kind === 'double') return 'Цена вопроса удвоена'
-  if (!recipient) return 'Без ставок · обычный вопрос'
-  if (recipient === props.snapshot.playerId) return kind === 'risk' ? 'Ваш личный вопрос' : 'Отвечаете вы'
+  if (kind === 'auction') return 'Отвечает тот, кто предложит больше очков'
+  if (kind === 'cat') {
+    const chooser = props.snapshot.game?.chooser
+    if (chooser && chooser === props.snapshot.playerId) return 'Вы выбираете, кому передать вопрос'
+    const name = props.snapshot.players.find(p => p.id === chooser)?.name ?? 'Ведущий'
+    return name + ' выбирает, кому передать вопрос'
+  }
+  if (recipient === props.snapshot.playerId) return 'Ваш личный вопрос'
   return 'Отвечает ' + (props.snapshot.players.find(p => p.id === recipient)?.name ?? 'игрок')
 })
 const time = computed(() => Math.max(0, props.remaining ?? props.seconds * 1000))
@@ -28,24 +34,22 @@ const time = computed(() => Math.max(0, props.remaining ?? props.seconds * 1000)
     <div class="intro-mark" aria-hidden="true"><template v-if="intro.kind === 'double'">×2</template>
       <UiIcon v-else :name="intro.kind === 'risk' ? 'shield' : intro.kind"/>
     </div>
-    <div class="intro-topic">{{ intro.topic }} · {{ scoreLabel(intro.points) }}</div>
+    <div class="intro-topic">{{ intro.topic }}<template v-if="intro.kind !== 'auction'"> · {{ scoreLabel(intro.points) }}</template></div>
     <h1>{{ titles[intro.kind] }}</h1>
     <div class="intro-detail">{{ detail }}</div>
-    <div class="intro-prices">
+    <div v-if="intro.kind === 'auction'" class="intro-prices"><span>Стартовая цена</span><strong>{{ scoreLabel(intro.points) }}</strong></div>
+    <div v-else class="intro-prices">
       <b>Верно +{{ intro.points }}</b>
       <b :class="{ loss: penalty && intro.kind !== 'risk' }">{{ intro.kind === 'risk' ? 'Ошибка или пас' : 'Ошибка' }} {{ penalty && intro.kind !== 'risk' ? '−' + intro.points : '0' }}</b>
     </div>
-    <div class="intro-time" aria-hidden="true">До открытия вопроса · {{ Math.ceil(time / 1000) }} с
+    <div class="intro-time" aria-hidden="true">{{ intro.kind === 'auction' ? 'До начала торгов' : intro.kind === 'cat' ? 'До выбора игрока' : 'До открытия вопроса' }} · {{ Math.ceil(time / 1000) }} с
       <div><i :style="{ transform: 'scaleX(' + Math.min(1, time / (seconds * 1000)) + ')' }"/></div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.special-intro{--tone:#bec8ff;--glow:#354278;align-self:center;justify-self:center;width:min(900px,100%);margin:clamp(8px,4vh,44px) auto;padding:clamp(20px,5vh,52px) 16px;overflow-wrap:anywhere}
-.cat{--tone:#d6b9ff;--glow:#533775}
-.auction{--tone:#ffda9a;--glow:#674724}
-.risk{--tone:#a1e3c5;--glow:#205745}
+.special-intro{align-self:center;justify-self:center;width:min(900px,100%);margin:clamp(8px,4vh,44px) auto;padding:clamp(20px,5vh,52px) 16px;overflow-wrap:anywhere}
 .special-intro .announcement-shapes i{background:var(--glow)}
 .intro-mark{margin:0 auto 14px;display:grid;place-items:center;width:60px;aspect-ratio:1;border-radius:16px;background:#11131d66;color:var(--tone);border:1px solid color-mix(in srgb,var(--tone) 45%,transparent);font-size:30px;font-weight:750}
 .intro-mark svg{width:36px;height:36px}
@@ -57,6 +61,6 @@ const time = computed(() => Math.max(0, props.remaining ?? props.seconds * 1000)
 .intro-prices b:first-child{color:#a2e4bb}.loss{color:#ffb3bd}
 .intro-time>div{margin-top:9px;background:#ffffff20;border-radius:4px;overflow:hidden}
 .intro-time i{display:block;transform-origin:left;background:var(--tone);height:4px}
-@media(prefers-reduced-motion:no-preference){.special-intro{animation:roundArrival .25s ease-out both}.intro-time i{transition:transform .1s linear}}
+@media(prefers-reduced-motion:no-preference){.intro-time i{transition:transform .1s linear}}
 @media(max-height:650px){.intro-mark{width:46px;font-size:23px;margin-bottom:6px}.intro-prices,.intro-time{margin-top:10px}.special-intro{margin:6px auto;padding:14px}}
 </style>

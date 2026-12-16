@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import EventMark from './EventMark.vue'
 import { computed } from 'vue'
 import type { GameView } from './api'
 import { scoreLabel } from './gameLabels'
@@ -21,7 +22,7 @@ const isClip = computed(() => !!(props.question.cutoffMs || props.question.promp
 
 <template>
   <article class="player-question-card">
-    <small class="player-kicker">{{ question.topic }} <span v-if="question.topic" aria-hidden="true">/</span> {{ scoreLabel(question.points) }} <b v-if="question.doublePoints" class="double-tag">×2</b></small>
+    <small class="player-kicker">{{ question.topic }} <span v-if="question.topic" aria-hidden="true">/</span> {{ scoreLabel(question.points) }} <EventMark :kind="question?.specialKind ?? (question.doublePoints ? 'double' : null)"/></small>
     <h1>{{ published && question.answer ? question.answer : question.prompt }}</h1>
     <p v-if="!published && question.promptExplanation" class="answer-explanation">{{ question.promptExplanation }}</p>
     <p v-if="published && question.explanation" class="answer-explanation">{{ question.explanation }}</p>

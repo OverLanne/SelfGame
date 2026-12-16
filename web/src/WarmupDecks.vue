@@ -11,7 +11,7 @@ const group = (game: GameView, level: string, index: number) => (game.rows?.[0]?
   <section v-if="game.rows?.[0]" class="warmup-field">
     <div class="warmup-heading"><div><small v-if="player">{{ turn }}</small><h2>{{ game.rows[0].name }}</h2></div><small>100 очков за вопрос</small></div>
     <div class="warmup-decks"><section v-for="(level,d) in levels" :key="level.id" class="warmup-deck" v-show="group(game, level.id, d).length">
-      <h3>{{ level.label }}</h3><div><button v-for="{cell,column} in group(game, level.id, d)" :key="column"
+      <h3>{{ level.label }}</h3><div><button v-for="({cell,column}, i) in group(game, level.id, d)" :style="{ '--wave': (d+i)/4 }" :key="column"
         :aria-label="level.label + ', вопрос №' + (column+1) + (cell.used ? ', сыгран' : ', 100 очков')"
         :class="{spent:cell.used}" :disabled="!connected || game.paused || !game.canChoose || cell.used"
         @click="$emit('choose',column)"><strong>{{ cell.used ? '—' : cell.points }}</strong></button></div>

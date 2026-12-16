@@ -82,7 +82,7 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
       <strong>Исключены</strong><ul><li v-for="item in final.excluded" :key="item.theme">{{ name(item.player) }} <del>{{ item.theme }}</del></li></ul>
     </div>
     <template v-if="final.stage === 'bets' || final.stage === 'answers'">
-      <section class="final-stage-card">
+      <section :key="final.stage" class="final-stage-card">
         <small>{{ final.stage === 'bets' ? 'Тема финала' : 'Сложный вопрос' }}</small>
         <h3>{{ final.stage === 'bets' ? final.themes[0] : final.prompt }}</h3>
         <p v-if="final.stage === 'answers' && final.promptExplanation" class="answer-explanation">{{ final.promptExplanation }}</p>
@@ -178,7 +178,7 @@ watch(() => props.snapshot.game?.phaseId, () => { skipping.value = [] })
         </div>
       </section>
       <div v-if="host || final.revealed" class="final-result-actions">
-        <div v-if="final.revealed" class="final-result-player" :class="{ 'decision-rail': host }">
+        <div v-if="final.revealed" :key="final.revealed.player" class="final-result-player" :class="{ 'decision-rail': host }">
           <div v-if="host" class="decision-player">
             <small>Отвечает</small><strong>{{ name(final.revealed.player) }}</strong>
             <span>Ставка · {{ final.revealed.bet }}</span>

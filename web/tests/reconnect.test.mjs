@@ -425,3 +425,45 @@ test('Лобби приостанавливает смену тем в фоне 
     assert.equal(await page.evaluate(() => window.themeTimers(false)), 1)
   }
 })
+
+test('Заставка, торги и вопрос меняются без повторного показа, счёт на пьедестале останавливается', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'no-preference' })
+  page.setDefaultTimeout(4000)
+  const players = ['Анна', 'Илья', 'Лиза', 'Олег'].map((name, seat) => ({ id: String(seat), seat, name, connected: true }))
+  const base = {
+    settings: { prepare: 3, read: 8, answer: 10, buzz: 10, penalty: true },
+    round: 1, rounds: 1, participants: players.map(p => p.id), chooser: '0',
+    scores: { 0: 1200, 1: 900, 2: 500, 3: -100 },
+  }
+  const home = {
+    role: 'host', roomId: 'room', packName: 'Музыка', hostName: 'Ведущий', players, revision: 1,
+    game: { ...base, phase: 'preparing', phaseId: 'intro', remainingMs: 3000,
+      specialIntro: { kind: 'auction', topic: 'Музыка', points: 100, recipient: null } },
+  }
+  let socket
+  await serveHost(page, home)
+  await page.routeWebSocket('**/live?*', ws => { socket = ws })
+  await page.goto('http://localhost/')
+  await page.locator('.special-intro').getByText('Стартовая цена').waitFor()
+  const show = (phase, data) => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: {
+    ...home, revision: ++home.revision, game: { ...base, phase, phaseId: phase, remainingMs: null, ...data },
+  } }))
+  show('auction', { remainingMs: 10000, event: { topic: 'Музыка', points: 100, bids: [] } })
+  await page.locator('.auction-body').waitFor()
+  assert.equal(await page.locator('.special-intro').count(), 0)
+  show('reading', { remainingMs: 8000, readingRecipient: '0', auctionResult: { winner: '0', points: 600 },
+    question: { prompt: 'Сколько струн у скрипки?', topic: 'Музыка', points: 600, specialKind: 'auction', answer: 'Четыре' } })
+  await page.locator('main[data-special="auction"] .question-meta .event-mark').getByText('Аукцион').waitFor()
+  await page.getByRole('button', { name: 'К ответу', exact: true }).waitFor()
+  show('finished')
+  await page.locator('.podium').waitFor()
+  const totals = () => page.locator('.podium-label b span, .result-table td:last-child b').allTextContents()
+  await page.waitForFunction(() => document.querySelector('.rank-1 .podium-label b span')?.textContent === '1200')
+  assert.deepEqual(await totals(), ['1200', '900', '500', '-100'])
+  assert.equal(await page.locator('main').getAttribute('data-special'), null)
+  show('finished')
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.deepEqual(await totals(), ['1200', '900', '500', '-100'])
+})

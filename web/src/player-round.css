@@ -191,8 +191,8 @@
   overflow: hidden;
 }
 .player-auction-time progress::-webkit-progress-bar { background: #343641; }
-.player-auction-time progress::-webkit-progress-value { background: #7888ff; }
-.player-auction-time progress::-moz-progress-bar { background: #7888ff; }
+.player-auction-time progress::-webkit-progress-value { background: var(--tone, #7888ff); }
+.player-auction-time progress::-moz-progress-bar { background: var(--tone, #7888ff); }
 .player-event-actions,.player-bid-form {
   margin-top: 17px;
   padding-top: 14px;

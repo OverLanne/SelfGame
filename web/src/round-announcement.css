@@ -95,20 +95,21 @@
 }
 
 
-@keyframes introFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .announcement-scenes > .round-opening { animation: introFade .65s ease-in-out both; }
-  .announcement-scenes > .round-opening.announcement-scene-leave-active { animation: none; }
-  .round-opening > :is(small,h1,p), .round-opening .topicCards b {
-    display: block;
-    animation: introFade .68s ease-in-out var(--intro-delay) both;
+
+@media (prefers-reduced-motion:no-preference) {
+  .announcement-scenes .announcement:not(.announcement-scene-leave-active) h1 {
+    animation: title-bloom .74s cubic-bezier(.22,.75,.18,1) both;
   }
-  .round-opening > small { --intro-delay: .18s; }
-  .round-opening > h1 { --intro-delay: .38s; }
-  .round-opening > .round-size { --intro-delay: .52s; }
-  .round-opening > .firstTurn { --intro-delay: .62s; }
-  .round-opening .topicCards b { --intro-delay: calc(.62s + var(--i) * .11s); }
+  .announcement-scenes .topicCards b, .announcement-scenes .firstTurn, .announcement-scenes .round-size {
+    animation: topic-spread .55s .16s cubic-bezier(.22,.75,.18,1) both;
+  }
+}
+@keyframes title-bloom {
+  from { opacity:0; transform:scale(.86) }
+  66% { transform:scale(1.03) }
+  to { opacity:1; transform:none }
+}
+@keyframes topic-spread {
+  from { opacity:0; transform:translateX(calc(var(--spread,0) * min(80px,12vw))) scale(.85) }
+  to { opacity:1; transform:none }
 }
