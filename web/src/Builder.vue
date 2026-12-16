@@ -9,6 +9,7 @@ import MediaView from './MediaView.vue'
 import PlayerQuestionPreview from './PlayerQuestionPreview.vue'
 import HostQuestionMedia from './HostQuestionMedia.vue'
 import QuestionFields from './QuestionFields.vue'
+import { useTopicDrag } from './useTopicDrag'
 import AttachmentTile from './AttachmentTile.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
@@ -84,19 +85,12 @@ let topicSave: Promise<boolean> = Promise.resolve(true)
 
 
 const path = computed(() => '/drafts/' + draft.value?.draftId)
-const availableTopics = computed(() => draft.value?.draft.topics.filter(item =>
-  !draft.value?.draft.hiddenRounds?.includes(item.roundId ?? '') &&
-  (draft.value?.draft.topicMode === 'sharedPool' || item.roundId !== null)) ?? [])
-const activeTopics = computed(() => availableTopics.value.filter(item => !item.hidden))
-const topics = computed(() => availableTopics.value.filter(item =>
-  draft.value?.draft.topicMode === 'sharedPool' || item.roundId === draft.value?.draft.rounds[round.value]))
-const minimumTopics = computed(() => topicsPerRound.value * (draft.value?.draft.topicMode === 'sharedPool' ? draft.value.draft.rounds.length : 1))
-const topicSlots = computed(() => {
-  const pooled = draft.value?.draft.topicMode === 'sharedPool'
+const pooled = computed(() => draft.value?.draft.topicMode === 'sharedPool')
+function orderedSlots(items: Topic[], pool: boolean, minimum = 0) {
   const ordered = new Map<number, Topic>()
   const unplaced: Topic[] = []
-  for (const item of topics.value) {
-    const slot = pooled ? item.poolSlot : item.roundSlot
+  for (const item of items) {
+    const slot = pool ? item.poolSlot : item.roundSlot
     if (slot == null || ordered.has(slot)) unplaced.push(item)
     else ordered.set(slot, item)
   }
@@ -105,9 +99,20 @@ const topicSlots = computed(() => {
     while (ordered.has(next)) next++
     ordered.set(next, item)
   }
-  const count = Math.max(minimumTopics.value, ...Array.from(ordered.keys(), slot => slot + 1))
+  const count = Math.max(minimum, ...Array.from(ordered.keys(), slot => slot + 1))
   return Array.from({ length: count }, (_, slot) => ordered.get(slot))
+}
+const minimumTopics = computed(() => topicsPerRound.value * (pooled.value ? draft.value?.draft.rounds.length ?? 1 : 1))
+const topicGroups = computed(() => {
+  const data = draft.value?.draft
+  if (!data) return []
+  if (pooled.value) return [orderedSlots(data.topics.filter(t => !data.hiddenRounds?.includes(t.roundId ?? '')), true, minimumTopics.value)]
+  return data.rounds.map(id => orderedSlots(data.topics.filter(t => t.roundId === id), false, minimumTopics.value))
 })
+const topicSlots = computed(() => topicGroups.value[pooled.value ? 0 : round.value] ?? [])
+const topics = computed(() => topicSlots.value.filter((t): t is Topic => !!t))
+const availableTopics = computed(() => topicGroups.value.flat().filter((t): t is Topic => !!t))
+const activeTopics = computed(() => availableTopics.value.filter(item => !item.hidden))
 const topic = computed(() => availableTopics.value.find(item => item.id === topicId.value))
 const hasHiddenTopics = computed(() => availableTopics.value.some(item => item.hidden && item.name.trim()))
 const canEditQuestions = computed(() => draft.value?.themesReady || hasHiddenTopics.value)
@@ -134,7 +139,6 @@ const slots = computed(() => topic.value ? slotsFor(topic.value) : [])
 const current = computed(() => slots.value[slotIndex.value])
 const percent = computed(() => draft.value?.progress.required ? Math.floor(100 * draft.value.progress.ready / draft.value.progress.required) : 0)
 
-const pooled = computed(() => draft.value?.draft.topicMode === 'sharedPool')
 const currentRound = computed(() => Math.max(0, draft.value?.draft.rounds.indexOf(topic.value?.roundId ?? '') ?? 0))
 const selection = ref<'round' | 'topic' | null>(null)
 const difficultyFocus = ref<HTMLElement>()
@@ -775,6 +779,24 @@ function flushTopicNames(): Promise<boolean> {
   return operation
 }
 
+const orderingTopics = ref(false)
+const topicDrag = useTopicDrag(() => active && step.value === 1 && !!draft.value, async (from, to) => {
+  if (orderingTopics.value || conflict.value || !draft.value) return false
+  orderingTopics.value = true
+  const group = pooled.value ? null : draft.value.draft.rounds[round.value]
+  try {
+    if (!await flushTopicNames() || saving.value || step.value !== 1 ||
+        group !== (pooled.value ? null : draft.value.draft.rounds[round.value])) return false
+    const slots = topicSlots.value.map(t => t?.id ?? null)
+    if (!slots[from] || to < 0 || to >= slots.length) return false
+    if (topicSlots.value[to]?.name.trim()) slots.splice(to, 0, ...slots.splice(from, 1))
+    else [slots[from], slots[to]] = [slots[to], slots[from]]
+    const operation = patch('reorderTopics', { roundId: group, slots })
+    trackTopicSave(operation)
+    return await operation
+  } finally { orderingTopics.value = false }
+})
+
 async function addTopic() {
   if (!await flushTopicNames() || !draft.value || saving.value) return
   const roundId = draft.value.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : null
@@ -939,8 +961,9 @@ function mediaPositions() {
 }
 
 function animateSwap(before: ReturnType<typeof mediaPositions>) {
+  if (!before.length || !active) return
   const after = mediaPositions()
-  if (!before.length || before.length !== after.length) return
+  if (before.length !== after.length) return
   after.reverse().forEach(({ tile, x, y, width }, i) => {
     const from = before[i]
     if (!width || !from.width) return
@@ -1228,9 +1251,14 @@ async function close() {
             <button @click="pasteOpen = true">Вставить список…</button>
           </div>
           <small v-if="pooled" class="favorite-count">Избранное · {{ favoriteCount }} из {{ minimumTopics }}</small>
-          <div class="topic-grid" :class="{ pool: pooled }">
-            <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot">
-              <label :for="'topic-field-' + slot">Тема {{ slot + 1 }} <span v-if="pooled && item?.favorite && !item.hidden" class="favorite-star" title="Избранное" aria-label="Избранное">★</span></label>
+          <div class="topic-grid" :class="{ pool: pooled }" :inert="orderingTopics">
+            <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot" :data-slot="slot" :data-topic-id="item?.id ?? topicEdits.get(slot)?.topicId">
+              <div class="topic-number">
+                <button type="button" class="topic-grip" :disabled="!(topicEdits.get(slot)?.name ?? item?.name ?? '').trim()"
+                  :aria-label="'Переместить тему ' + (slot + 1)" title="Перетащите тему или используйте стрелки для смены порядка"
+                  @pointerdown="topicDrag.start($event, slot)" @keydown="topicDrag.key($event, slot)"><UiIcon name="grip"/></button>
+                <label :for="'topic-field-' + slot">Тема {{ slot + 1 }} <span v-if="pooled && item?.favorite && !item.hidden" class="favorite-star" title="Избранное" aria-label="Избранное">★</span></label>
+              </div>
               <div class="topic-input topic-controls" :class="{ 'topic-hidden':item?.hidden }">
                 <button v-if="item && (topicEdits.get(slot)?.name ?? item.name).trim()" type="button" class="topic-eye" :title="item.hidden ? 'Показать тему' : 'Скрыть тему'" :aria-label="item.hidden ? 'Показать тему' : 'Скрыть тему'" @click="toggleTopic(item)"><UiIcon :name="item.hidden ? 'eyeOff' : 'eye'"/></button>
                 <input :id="'topic-field-' + slot" :value="topicEdits.get(slot)?.name ?? item?.name ?? ''" maxlength="120" @input="updateTopic($event, slot, item)">
@@ -1306,7 +1334,7 @@ async function close() {
                   <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
                 </template>
                 <AttachmentTile side="prompt" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
-                  :busy="saving || changingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
+                  :busy="!active || saving || changingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
                   :mime="current.question?.promptMime" @remove="changeMedia('prompt')" @open="openMedia('prompt')" />
               </QuestionFields>
             </div>
@@ -1325,7 +1353,7 @@ async function close() {
                 <QuestionFields :key="topicId + slotIndex" v-model="explanation" side="answer" @update:model-value="scheduleSave">
                   <template #media-heading><h3>Медиа правильного ответа</h3></template>
                   <AttachmentTile side="answer" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
-                  :busy="saving || changingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                  :busy="!active || saving || changingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
                     :mime="current.question?.answerMime" :caption="sharedPrompt ? 'Та же запись' : 'Отдельный файл'"
                     :detail="sharedPrompt ? 'С ' + mediaTime(storedClip('answer').startMs) + (storedClip('answer').endMs == null ? ' до конца' : ' по ' + mediaTime(storedClip('answer').endMs!)) : undefined"
                     @remove="changeMedia('answer')" @open="openMedia('answer')" />
@@ -1339,7 +1367,7 @@ async function close() {
                   <textarea id="editor-answer" v-model="answer" maxlength="4000" @input="scheduleSave"></textarea>
                 </template>
                 <AttachmentTile side="answer" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
-                  :busy="saving || changingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
+                  :busy="!active || saving || changingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
                   :mime="current.question?.answerMime" @remove="changeMedia('answer')" @open="openMedia('answer')" />
               </QuestionFields>
             </div>

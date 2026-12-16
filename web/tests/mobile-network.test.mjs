@@ -695,9 +695,50 @@ async function mediaEditor(t, quiz = false) {
   return { page, editor, prompt, answer, uploads, swaps, errors, attach }
 }
 
+async function assertDragIdle(area) {
+  const idle = await area.evaluate(async el => {
+    const request = window.requestAnimationFrame
+    let frames = 0, mutations = 0
+    const observer = new MutationObserver(records => { mutations += records.length })
+    observer.observe(el, { subtree: true, attributes: true, childList: true, characterData: true })
+    window.requestAnimationFrame = callback => { frames++; return request.call(window, callback) }
+    try {
+      for (let i = 0; i < 12; i++) await new Promise(resolve => request.call(window, resolve))
+      const animations = el.getAnimations({ subtree: true }).filter(a => ['media-swap', 'topic-move'].includes(a.id))
+      return { frames, mutations, animations: animations.length }
+    } finally {
+      window.requestAnimationFrame = request
+      observer.disconnect()
+    }
+  })
+  assert.deepEqual(idle, { frames: 0, mutations: 0, animations: 0 })
+}
+
+test('Отмена переноса медиа по Escape и потере фокуса не меняет вложения', async t => {
+  const { page, editor, prompt, answer, swaps, attach } = await mediaEditor(t)
+  const first = await attach(prompt, 'red')
+  const source = await prompt.locator('.attachment-thumb').boundingBox()
+  const target = await answer.locator('.attach-media').first().boundingBox()
+  for (const reason of ['Escape', 'blur', 'visibilitychange']) {
+    await page.mouse.move(source.x + 12, source.y + 12)
+    await page.mouse.down()
+    await page.mouse.move(target.x + 12, target.y + 12, { steps: 5 })
+    await editor.locator('.drop-hint').waitFor()
+    if (reason === 'Escape') await page.keyboard.press('Escape')
+    else await page.evaluate(type => (type === 'blur' ? window : document).dispatchEvent(new Event(type)), reason)
+    await page.mouse.up()
+    await assertDragIdle(editor)
+    assert.equal(swaps.length, 0)
+    assert.equal(await editor.locator('.drop-hint, .moving').count(), 0)
+    assert.equal(await prompt.locator('.attachment-thumb img').getAttribute('src'), first)
+  }
+})
+
 test('Перетаскивание переносит и меняет вложения местами без повторной загрузки', { timeout: 30000 }, async t => {
   const { page, editor, prompt, answer, uploads, swaps, errors, attach } = await mediaEditor(t)
   const first = await attach(prompt, 'red')
+  assert.equal(await prompt.locator('.attachment-drag .attachment-swap').count(), 1)
+  assert.equal(await prompt.locator('.attachment-drag .attachment-remove').count(), 0)
   await prompt.locator('.attachment-thumb').dragTo(page.locator('#editor-prompt'), { steps: 8 })
   assert.equal(await prompt.locator('.attachment-thumb img').getAttribute('src'), first)
   assert.equal(await page.locator('.builder-media-dialog').count(), 0)
@@ -723,10 +764,11 @@ test('Перетаскивание переносит и меняет вложе
   await answer.locator('.attachment-swap').press('Enter')
   await answer.locator('img[src="' + first + '"]').waitFor()
   assert.equal(await active(), 0)
+  await assertDragIdle(editor)
   assert.equal(swaps.length, 11)
   assert.equal(new Set(swaps).size, 11)
   assert.equal(uploads.length, 2)
-  assert.equal(await editor.locator('.drop-hint, .moving, .attachment-settings[style*="transform"]').count(), 0)
+  assert.equal(await editor.locator('.drop-hint, .moving, .attachment-drag[style*="transform"]').count(), 0)
   assert.deepEqual(errors, [])
   await answer.locator('.attachment-settings').click()
   await page.locator('.builder-media-dialog').waitFor()
@@ -754,16 +796,8 @@ test('Викторина на телефоне отменяет жест и ос
   }
   await answer.locator('img[src="' + first + '"]').waitFor()
   assert.equal(await prompt.locator('.attachment-thumb img').getAttribute('src'), second)
-  const changes = await editor.evaluate(async el => {
-    await Promise.all(el.getAnimations({ subtree: true }).filter(a => a.id === 'media-swap').map(a => a.finished))
-    let mutations = 0
-    const observer = new MutationObserver(records => { mutations += records.length })
-    observer.observe(el, { subtree: true, attributes: true, childList: true, characterData: true })
-    for (let i = 0; i < 10; i++) await new Promise(resolve => requestAnimationFrame(resolve))
-    observer.disconnect()
-    return mutations
-  })
-  assert.equal(changes, 0)
+  await editor.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).filter(a => a.id === 'media-swap').map(a => a.finished)))
+  await assertDragIdle(editor)
   assert.equal(swaps.length, 1)
   assert.deepEqual(errors, [])
 })
@@ -965,4 +999,102 @@ test('Поздняя отмена не теряет ответ завершив�
     release()
   }
   await host.locator('.upload-panel .upload-error').waitFor()
+})
+
+test('Перенос тем сохраняет порядок отдельно для раунда и пула, отмена не записывает правку', { timeout: 20000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ hasTouch: true })
+  page.setDefaultTimeout(4000)
+  const moves = []
+  page.on('request', req => {
+    if (req.method() === 'PATCH' && req.postDataJSON().type === 'reorderTopics') moves.push(req.postDataJSON())
+  })
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор' }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  const steps = page.locator('.wizard-steps button')
+  await steps.nth(1).click()
+  const grips = page.locator('.topic-grip')
+  const inputs = page.locator('.topic-slot input')
+  const names = () => inputs.evaluateAll(fields => fields.map(input => input.value))
+  const settled = async () => {
+    await page.locator('.topic-grid').evaluate(async grid => {
+      await Promise.all(grid.getAnimations({ subtree: true }).filter(a => a.id === 'topic-move').map(a => a.finished))
+    })
+  }
+  await grips.first().waitFor()
+  const [a,b,c,d] = await names()
+  await inputs.first().fill(a + '!')
+  await grips.first().dragTo(inputs.nth(2), { steps: 8 })
+  await page.waitForFunction(value => document.querySelector('#topic-field-2').value === value, a + '!')
+  await settled()
+  assert.deepEqual(await names(), [b,c,a + '!',d])
+  await page.locator('.topic-mode').getByText('Общий пул').click()
+  await page.locator('.favorite-count').waitFor()
+  await page.setViewportSize({ width: 390, height: 800 })
+  const before = await names()
+  const client = await page.context().newCDPSession(page)
+  const from = await grips.first().boundingBox()
+  const to = await inputs.nth(1).boundingBox()
+  const touch = (type, box) => client.send('Input.dispatchTouchEvent', {
+    type, touchPoints: box ? [{ x: box.x + 12, y: box.y + 12 }] : [],
+  })
+  for (const stop of ['touchCancel','touchEnd']) {
+    await touch('touchStart', from)
+    await touch('touchMove', to)
+    await page.locator('.topic-target').waitFor()
+    await touch(stop)
+    await page.locator('.topic-moving').waitFor({ state: 'detached' })
+    if (stop === 'touchCancel') assert.equal(moves.length, 1)
+  }
+  await page.waitForFunction(value => document.querySelector('#topic-field-1').value === value, before[0])
+  await settled()
+  assert.deepEqual(await names(), [before[1],before[0],...before.slice(2)])
+  assert.equal(moves.length, 2)
+  await page.locator('.topic-mode').getByText('По раундам').click()
+  await page.locator('.rounds').waitFor()
+  assert.deepEqual(await names(), [b,c,a + '!',d])
+  await page.locator('.add-topic').click()
+  await inputs.nth(4).waitFor()
+  await grips.nth(3).press('ArrowDown')
+  await page.waitForFunction(value => document.querySelector('#topic-field-4').value === value, d)
+  await settled()
+  assert.deepEqual(await names(), [b,c,a + '!', '',d])
+  assert.equal(await grips.nth(4).evaluate(el => el === document.activeElement), true)
+  await grips.nth(4).press('ArrowUp')
+  await page.waitForFunction(value => document.querySelector('#topic-field-3').value === value, d)
+  await settled()
+  const grid = page.locator('.topic-grid')
+  // Repeat before the previous animation finishes. Only the adjacent pair should move.
+  for (let i = 0; i < 8; i++) {
+    await grips.nth(i % 2).press(i % 2 ? 'ArrowUp' : 'ArrowDown')
+    await page.waitForFunction(value => document.querySelector('#topic-field-0').value === value, i % 2 ? b : c)
+    assert.ok(await grid.evaluate(el => el.getAnimations({ subtree: true }).filter(a => a.id === 'topic-move').length) <= 2)
+  }
+  await settled()
+  await assertDragIdle(grid)
+  assert.equal(moves.length, 12)
+  assert.equal(new Set(moves.map(edit => edit.operationId)).size, 12)
+  const writes = moves.length
+  await page.setViewportSize({ width: 390, height: 400 })
+  await grips.first().evaluate(el => el.scrollIntoView({ block: 'center' }))
+  const grip = await grips.first().boundingBox()
+  await page.mouse.move(grip.x + 10, grip.y + 10)
+  await page.mouse.down()
+  const initialY = await page.evaluate(() => scrollY)
+  await page.mouse.move(170, 335, { steps: 4 })
+  await page.waitForFunction(y => scrollY > y && document.querySelector('.topic-grid').getBoundingClientRect().bottom <= innerHeight - 52, initialY)
+  await assertDragIdle(grid)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  assert.equal(await grid.locator('.topic-moving,.topic-target').count(), 0)
+  await assertDragIdle(grid)
+  assert.equal(moves.length, writes)
+  await page.locator('.next-rounds').click()
+  await page.locator('.round-selection button').first().click()
+  await page.locator('.topic-card-name').first().waitFor()
+  assert.equal(await grips.count(), 0)
+  assert.deepEqual(await page.locator('.topic-card-name').allTextContents(), [b,c,a + '!',d])
 })

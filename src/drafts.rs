@@ -341,6 +341,10 @@ enum Edit {
         topic_id: Uuid,
         hidden: bool,
     },
+    ReorderTopics {
+        round_id: Option<Uuid>,
+        slots: Vec<Option<Uuid>>,
+    },
     CompactTopics {
         round_id: Option<Uuid>,
     },
@@ -604,6 +608,50 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .find(|t| t.id == topic_id)
                 .ok_or_else(missing)?
                 .hidden = hidden;
+        }
+        Edit::ReorderTopics { round_id, slots } => {
+            let pooled = draft.topic_mode == TopicMode::SharedPool;
+            if slots.is_empty()
+                || slots.len() > 200
+                || pooled != round_id.is_none()
+                || round_id.is_some_and(|id| !draft.rounds.contains(&id))
+            {
+                return Err(invalid());
+            }
+            let mut positions = HashMap::new();
+            for (index, id) in slots.into_iter().enumerate() {
+                if let Some(id) = id
+                    && positions.insert(id, index).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            // Only accept a full permutation of this group, including hidden topics.
+            let group: Vec<_> = draft
+                .topics
+                .iter_mut()
+                .filter(|t| {
+                    if pooled {
+                        !t.round_id
+                            .is_some_and(|id| draft.hidden_rounds.contains(&id))
+                    } else {
+                        t.round_id == round_id
+                    }
+                })
+                .collect();
+            if group.len() != positions.len()
+                || group.iter().any(|t| !positions.contains_key(&t.id))
+            {
+                return Err(invalid());
+            }
+            for topic in group {
+                let slot = Some(positions[&topic.id]);
+                if pooled {
+                    topic.pool_slot = slot;
+                } else {
+                    topic.round_slot = slot;
+                }
+            }
         }
         Edit::CompactTopics { round_id } => {
             let pooled = draft.topic_mode == TopicMode::SharedPool;
@@ -1208,6 +1256,48 @@ mod tests {
             edit(&mut draft, mark()).unwrap();
         }
         assert!(edit(&mut draft, resize(2)).is_err());
+    }
+
+    #[test]
+    fn reorder_keeps_questions_and_separate_pool_and_round_positions() {
+        let (mut draft, question) = recording_draft();
+        draft.topic_mode = TopicMode::PerRound;
+        let first = draft.topics[0].id;
+        let second = Uuid::new_v4();
+        let round_id = draft.topics[0].round_id;
+        edit(
+            &mut draft,
+            Edit::UpsertTopic(TopicEdit {
+                topic_id: second,
+                name: "Вторая".into(),
+                slot: Some(1),
+                round_id,
+                single_answer: None,
+            }),
+        )
+        .unwrap();
+        draft.topics[1].hidden = true;
+        let order = |round_id, slots| Edit::ReorderTopics { round_id, slots };
+        for bad in [
+            vec![Some(first)],
+            vec![Some(first), Some(first)],
+            vec![Some(second), Some(Uuid::new_v4())],
+        ] {
+            assert!(edit(&mut draft, order(round_id, bad)).is_err());
+            assert_eq!(draft.topics[1].round_slot, Some(1));
+        }
+        edit(
+            &mut draft,
+            order(round_id, vec![Some(second), None, Some(first)]),
+        )
+        .unwrap();
+        draft.topic_mode = TopicMode::SharedPool;
+        edit(&mut draft, order(None, vec![Some(first), Some(second)])).unwrap();
+        assert_eq!(draft.topics[0].round_slot, Some(2));
+        assert_eq!(draft.topics[0].pool_slot, Some(0));
+        assert_eq!(draft.topics[0].questions[0].id, question);
+        assert!(draft.topics[1].hidden);
+        assert_eq!(draft.topics[1].round_slot, Some(0));
     }
 
     #[test]

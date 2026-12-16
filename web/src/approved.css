@@ -926,3 +926,19 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
   @keyframes ticket-head { to { transform:translateY(32px); opacity:0 } }
   @keyframes ticket-open { from { scale:.88; translate:0 17px } to { scale:1; translate:0 } }
 }
+
+.topic-grid:not(.pool) .topic-slot { grid-template-columns:100px minmax(0,1fr) }
+.topic-number { display:flex; align-items:center; gap:3px; white-space:nowrap }
+.topic-number label { margin:0 }
+.topic-number .topic-grip {
+  display:grid; place-items:center; width:26px; height:26px; min-height:0; padding:0;
+  color:var(--secondary); border-color:transparent; background:transparent;
+  touch-action:none; cursor:grab; user-select:none;
+}
+.topic-number .topic-grip:disabled { visibility:hidden }
+.topic-grip .ui-icon { stroke-width:3; pointer-events:none }
+.topic-slot.topic-moving { position:relative; z-index:4; opacity:.72; pointer-events:none; background:var(--surface); border-radius:8px }
+.topic-slot.topic-moving input,.topic-slot.topic-target input { border-color:#98a4ff; background:#272d50 }
+@media(max-width:520px) {
+  .topic-editor-layout .topic-grid.pool,.topic-grid:not(.pool) .topic-slot { grid-template-columns:minmax(0,1fr) }
+}
