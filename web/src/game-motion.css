@@ -41,7 +41,6 @@ main[data-special] :is(.clock-ring,.player-signal-ring):not(.expired) {
   from { opacity:0; transform:translateX(min(11vw,150px)) }
   to { opacity:1; transform:none }
 }
-@keyframes page-exit { to { opacity:0; transform:translateX(max(-11vw,-140px)) } }
 @keyframes cell-arrive {
   from { opacity:0; transform:translate(12px,16px) scale(.92) }
   to { opacity:1; transform:none }
@@ -60,7 +59,8 @@ main[data-special] :is(.clock-ring,.player-signal-ring):not(.expired) {
 @keyframes result-rise { from { opacity:0; transform:translateY(26px) scale(.96) } to { opacity:1; transform:none } }
 @keyframes from-controls { from { opacity:0; transform:translateY(min(22vh,210px)) scale(.54) } to { opacity:1; transform:none } }
 @media (prefers-reduced-motion:no-preference) {
-  .waiting-surface > :is(.upload-panel,.lobby-shell,.round-wrap,.player-lobby,.player-entry,.join-panel) {
+  /* Upload and lobby keep their ticket transition, including after the stub detaches. */
+  .waiting-surface > :is(.round-wrap,.player-lobby,.player-entry,.join-panel) {
     animation:page-slide .47s cubic-bezier(.22,.75,.18,1) backwards;
   }
   .playing-surface .game-board.building .game-row { animation:none }

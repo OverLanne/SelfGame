@@ -905,7 +905,15 @@ test('Ошибка загрузки остаётся на экране посл�
   const { url, cleanup } = await startServer(t)
   const browser = await chromium.launch()
   cleanup.push(() => browser.close())
-  const host = await browser.newPage()
+  const host = await browser.newPage({ reducedMotion: 'no-preference' })
+  await host.addInitScript(() => {
+    window.ticketMotion = []
+    document.addEventListener('animationstart', ({ animationName, target }) => {
+      if (animationName === 'ticket-tear') window.ticketMotion.push(target.closest('.upload-ticket').classList.contains('failed') ? 'failed' : 'ready')
+      if (animationName === 'ticket-open') window.ticketMotion.push(target.matches('.lobby-shell') ? 'lobby' : 'upload')
+      if (animationName === 'page-slide' && target.matches('.upload-panel,.lobby-shell,.upload-ticket')) window.ticketMotion.push('slide')
+    })
+  })
   host.setDefaultTimeout(5000)
   await host.goto(url.href)
   await host.getByRole('heading', { name: 'Игровой пак' }).waitFor()
@@ -914,6 +922,7 @@ test('Ошибка загрузки остаётся на экране посл�
   await input.setInputFiles(broken)
   const inline = host.locator('.upload-panel .upload-error')
   await inline.waitFor()
+  await host.locator('.upload-ticket').waitFor({ state: 'detached' })
   assert.match(await inline.innerText(), /bad\.zip/)
   const toast = host.locator('.ui-toast').filter({ hasText: 'прочитать ZIP' })
   await inline.getByRole('button', { name: 'Скрыть ошибку загрузки' }).click()
@@ -921,15 +930,21 @@ test('Ошибка загрузки остаётся на экране посл�
   assert.equal(await toast.isVisible(), true)
   await input.setInputFiles(broken)
   await inline.waitFor()
+  await host.locator('.upload-ticket').waitFor({ state: 'detached' })
   await toast.getByRole('button', { name: 'Закрыть сообщение' }).click()
   assert.match(await inline.innerText(), /прочитать ZIP/)
   await input.setInputFiles(fileURLToPath(pack))
   await host.locator('.lobby-panel').waitFor()
+  await host.locator('.upload-ticket').waitFor({ state: 'detached' })
   assert.equal(await host.locator('.upload-error').count(), 0)
   await input.setInputFiles(broken)
   await host.locator('.lobby-panel .upload-error').waitFor()
   await host.getByRole('button', { name: 'Скрыть ошибку загрузки' }).click()
   assert.equal(await host.locator('.upload-error').count(), 0)
+  await host.locator('.upload-ticket').waitFor({ state: 'detached' })
+  assert.deepEqual(await host.evaluate(() => window.ticketMotion), [
+    'failed', 'upload', 'failed', 'upload', 'ready', 'lobby', 'failed', 'lobby',
+  ])
 })
 
 test('Билет загрузки можно отменить и повторить импорт без анимации', { timeout: 20000 }, async t => {

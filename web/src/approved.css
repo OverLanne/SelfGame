@@ -947,15 +947,23 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 }
 @media(prefers-reduced-motion:no-preference) {
   .upload-track i { transition:transform .22s ease-out }
-  .pack-ticket-enter-active { animation:page-slide .47s ease-out }
+  .pack-ticket-enter-active { animation:roundArrival .2s ease-out }
   .waiting-surface > .pack-ticket-leave-active:is(.ready,.failed) {
     grid-area:1/1; pointer-events:none; z-index:2;
-    animation:page-exit .34s ease-in both;
+    animation:ticket-fade .96s both;
   }
   .pack-ticket-leave-active:is(.ready,.failed) ~ :is(.upload-panel,.lobby-shell) {
     grid-area:1/1;
-    animation:page-slide .47s ease-out both;
+    animation:roundArrival .62s .28s ease-out both,ticket-open .62s .28s ease-out both;
   }
+  .pack-ticket-leave-active .upload-stub { animation:ticket-tear .74s ease-in-out both }
+  .pack-ticket-leave-active ol { animation:ticket-slide .6s ease-in-out both }
+  .pack-ticket-leave-active :is(.panel-head,.upload-footer) { animation:ticket-head .58s ease-in-out both }
+  @keyframes ticket-fade { 62%,100% { background:transparent; border-color:transparent; box-shadow:none } }
+  @keyframes ticket-tear { 45% { opacity:1 } to { transform:translate(-255px,var(--tear-y)) scale(.34) rotate(var(--tear-angle)); opacity:0 } }
+  @keyframes ticket-slide { to { transform:translateX(96px) scale(.85); opacity:0 } }
+  @keyframes ticket-head { to { transform:translateY(32px); opacity:0 } }
+  @keyframes ticket-open { from { scale:.88; translate:0 17px } to { scale:1; translate:0 } }
 }
 
 .topic-grid:not(.pool) .topic-slot { grid-template-columns:100px minmax(0,1fr) }
