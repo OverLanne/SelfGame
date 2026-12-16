@@ -136,12 +136,27 @@ function slotsFor(item: Topic) {
   })
 }
 const slots = computed(() => topic.value ? slotsFor(topic.value) : [])
+const readyQuestions = computed(() => slots.value.filter(slot => complete(slot.question)).length)
 const current = computed(() => slots.value[slotIndex.value])
 const percent = computed(() => draft.value?.progress.required ? Math.floor(100 * draft.value.progress.ready / draft.value.progress.required) : 0)
 
 const currentRound = computed(() => Math.max(0, draft.value?.draft.rounds.indexOf(topic.value?.roundId ?? '') ?? 0))
 const selection = ref<'round' | 'topic' | null>(null)
 const difficultyFocus = ref<HTMLElement>()
+const questionTopicTitle = ref<HTMLElement>()
+watch(questionTopicTitle, (title, _, onCleanup) => {
+  if (!title) return
+  // Measure the title independently of the panel so resizing cannot change the threshold.
+  const threeColumns = 3 * 47 + 2 * 5
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry && title === questionTopicTitle.value && entry.contentRect.width > 0) {
+      // This is layout-only. Avoid rerendering the entire question editor.
+      difficultyFocus.value?.toggleAttribute('data-wide-topic', entry.contentRect.width > threeColumns)
+    }
+  })
+  observer.observe(title)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const matrix = ref(false)
 const matrixRound = ref(0)
 const matrixOnlyIssues = ref(false)
@@ -1334,7 +1349,11 @@ async function close() {
         </div>
         <div class="question-layout">
           <aside ref="difficultyFocus" tabindex="-1" class="builder-panel">
-            <h2>{{ topic?.name }} · {{ slots.filter(slot => complete(slot.question)).length }} / {{ slots.length }}</h2>
+            <h2 ref="questionTopicTitle">{{ topic?.name }}</h2>
+            <div class="topic-question-count">
+              <span>Готово<span class="count-detail"> вопросов</span></span>
+              <b :class="{ 'is-ready': readyQuestions === slots.length }">{{ readyQuestions }} / {{ slots.length }}</b>
+            </div>
             <div v-for="difficulty in difficulties" :key="difficulty" class="difficulty">
               <small>{{ difficultyLabel[difficulty] }}</small>
               <div class="steps">

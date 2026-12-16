@@ -1171,3 +1171,36 @@ test('Метки тем различают типы, считают вопрос
   }
   assert.deepEqual(requests, [])
 })
+
+test('Панель вопросов меняет ширину только при переходе между тремя и четырьмя колонками', async t => {
+  const { page, errors } = await mediaEditor(t)
+  const panel = page.locator('.question-layout > aside')
+  const changes = await panel.evaluate(async el => {
+    const title = el.querySelector('h2')
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    title.style.width = '151px'
+    await frame()
+    await frame()
+    let writes = 0
+    const observer = new MutationObserver(records => { writes += records.length })
+    observer.observe(el, { attributes: true })
+    const results = []
+    try {
+      for (const width of [110, 151, 151.5, 203, 152, 151]) {
+        title.style.width = width + 'px'
+        await frame()
+        await frame()
+        const columns = getComputedStyle(el.querySelector('.steps')).gridTemplateColumns.split(' ').length
+        results.push([el.offsetWidth, columns, writes])
+      }
+    } finally {
+      observer.disconnect()
+    }
+    return results
+  })
+  assert.deepEqual(changes, [
+    [185, 3, 0], [185, 3, 0], [237, 4, 1], [237, 4, 1], [237, 4, 1], [185, 3, 2],
+  ])
+  await assertDragIdle(panel)
+  assert.deepEqual(errors, [])
+})
