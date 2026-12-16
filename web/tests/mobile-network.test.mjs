@@ -1098,3 +1098,76 @@ test('Перенос тем сохраняет порядок отдельно �
   assert.equal(await grips.count(), 0)
   assert.deepEqual(await page.locator('.topic-card-name').allTextContents(), [b,c,a + '!',d])
 })
+
+test('Метки темы учитывают только медиа в вопросах и обновляются при переносе', async t => {
+  const { page, answer, prompt, attach } = await mediaEditor(t)
+  await attach(answer, 'blue')
+  const list = page.locator('.selection-grid:not(.round-selection)')
+  await page.locator('.back-to-matrix').click()
+  await list.waitFor()
+  assert.equal(await list.locator('.topic-media').count(), 0)
+  await list.locator('button').first().click()
+  await answer.locator('.attachment-swap').click()
+  await prompt.locator('.attachment-thumb').waitFor()
+  await page.locator('.back-to-matrix').click()
+  const photo = list.getByRole('img', { name: 'Фото · 1 вопрос' })
+  await photo.waitFor()
+  await page.locator('.wizard-steps button').nth(1).click()
+  await page.locator('.topic-mode').getByText('Общий пул').click()
+  await page.locator('.favorite-count').waitFor()
+  await page.locator('.wizard-steps button').nth(2).click()
+  await photo.waitFor()
+  await photo.click()
+  await prompt.locator('.attachment-thumb').waitFor()
+  assert.equal(await page.locator('.builder-media-dialog').count(), 0)
+})
+
+test('Метки тем различают типы, считают вопросы и помещаются в карточку', async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  // Simulate media metadata on the imported draft without shipping large recordings.
+  await page.route('**/api/v1/drafts/import', async route => {
+    const response = await route.fetch({ data: await readFile(pack) })
+    const view = await response.json()
+    const [mixed, audio, photos, text] = view.draft.topics
+    mixed.name = 'Назад в 90-е'
+    audio.name = 'Саундтреки'
+    photos.name = 'Города мира'
+    photos.hidden = true
+    text.name = 'Логика'
+    const add = (topic, ...types) => types.forEach((promptMime, i) => {
+      Object.assign(topic.questions[i], { promptPhoto: 'file-' + i, promptMime })
+    })
+    add(mixed, 'image/jpeg', 'audio/wav', 'video/mp4', 'audio/ogg')
+    add(audio, 'audio/mpeg')
+    add(photos, undefined, 'image/png')
+    Object.assign(text.questions[0], { answerPhoto: 'solution', answerMime: 'video/webm' })
+    await route.fulfill({ response, json: view })
+  })
+  const requests = []
+  page.on('request', req => { if (req.url().includes('/drafts/') && req.url().includes('/assets/')) requests.push(req.url()) })
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор' }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await page.locator('.wizard-steps button').nth(2).click()
+  await page.locator('.round-selection button').first().click()
+  const grid = page.locator('.selection-grid:not(.round-selection)')
+  await grid.waitFor()
+  assert.deepEqual(await grid.locator('button').evaluateAll(cards => cards.map(card =>
+    Array.from(card.querySelectorAll('.topic-media span'), mark => mark.title))), [
+    ['Аудио · 2 вопроса', 'Видео · 1 вопрос', 'Фото · 1 вопрос'],
+    ['Аудио · 1 вопрос'], ['Фото · 2 вопроса'], [],
+  ])
+  for (const width of [1180, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    assert.ok(await grid.locator('button').evaluateAll(cards => cards.every(card => {
+      const strip = card.querySelector('.topic-media')
+      return card.scrollWidth <= card.clientWidth && card.scrollHeight <= card.clientHeight &&
+        (!strip || strip.getBoundingClientRect().right <= card.querySelector('strong').getBoundingClientRect().left)
+    })))
+  }
+  assert.deepEqual(requests, [])
+})

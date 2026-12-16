@@ -93,6 +93,19 @@ button:not(:disabled):hover{border-color:#60628b}
 .builder:has(.matrix-review) .builder-head h1{font-size:clamp(24px,4vw,30px)}
 .selection-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .selection-grid button{display:grid;align-content:start;text-align:left;min-height:79px;gap:5px;padding:16px 18px;background:#1b1b20}
+.selection-grid button.with-topic-media { position:relative; padding-left:53px; grid-template-columns:minmax(0,1fr) }
+.topic-media {
+  position:absolute; inset:0 auto 0 0; width:40px;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px;
+  border-right:1px solid #ffffff14; border-radius:7px 0 0 7px; background:#ffffff03;
+}
+.topic-media .ui-icon { display:block; width:16px; height:16px; stroke-width:1.8 }
+.topic-media .audio { color:#c6b2ff }
+.topic-media .video { color:#ffb797 }
+.topic-media .photo { color:#97ceff }
+@media(max-width:960px) {
+  .selection-grid:not(.round-selection):has(.topic-media) { grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)) }
+}
 .round-selection button{grid-template-rows:auto 1fr auto auto;align-content:stretch}
 .selection-grid button.completed { background:#192420; border-color:#365347 }
 .selection-grid button.completed:hover { border-color:#59846c }

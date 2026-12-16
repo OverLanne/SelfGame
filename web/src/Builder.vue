@@ -858,7 +858,22 @@ const roundQuestionProgress = computed(() => roundCards.value.map(card => {
   const ready = ratios.filter(n => n === 1).length
   return { ...card, ready, done: ready === card.total, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
 }))
-const topicCards = computed(() => topics.value.filter(item => item.name.trim()).map(topicProgress))
+const mediaLabels = { audio: 'Аудио', video: 'Видео', photo: 'Фото' }
+function questionMedia(item: Topic) {
+  const counts = { audio: 0, video: 0, photo: 0 }
+  for (const { promptPhoto, promptMime } of item.questions) {
+    if (!promptPhoto) continue
+    // Older packs may omit the MIME type for a photo.
+    const kind = promptMime?.startsWith('audio/') ? 'audio' : promptMime?.startsWith('video/') ? 'video' : 'photo'
+    counts[kind]++
+  }
+  return (['audio', 'video', 'photo'] as const).filter(kind => counts[kind]).map(kind => ({
+    kind, label: mediaLabels[kind] + ' · ' + questionLabel(counts[kind]),
+  }))
+}
+const topicCards = computed(() => topics.value.filter(item => item.name.trim()).map(item => ({
+  ...topicProgress(item), media: questionMedia(item),
+})))
 function topicProgress(item: Topic) {
   const cards = slotsFor(item)
   const ready = cards.filter(s => complete(s.question, item)).length
@@ -1290,7 +1305,12 @@ async function close() {
           </button>
         </div>
         <div v-else class="selection-grid">
-          <button v-for="{ item, ready, total, ratio, done } in topicCards" :key="item.id" :class="{ current: item.id === topicId, completed: done, 'inactive-topic': item.hidden }" :title="item.hidden ? 'Открыть скрытую тему для редактирования' : item.name" @click="selectTopic(item.id)">
+          <button v-for="{ item, ready, total, ratio, done, media } in topicCards" :key="item.id" :class="{ 'with-topic-media': media.length, current: item.id === topicId, completed: done, 'inactive-topic': item.hidden }" :title="item.hidden ? 'Открыть скрытую тему для редактирования' : item.name" @click="selectTopic(item.id)">
+            <span v-if="media.length" class="topic-media">
+              <span v-for="mark in media" :key="mark.kind" :class="mark.kind" role="img" :aria-label="mark.label" :title="mark.label">
+                <UiIcon :name="mark.kind"/>
+              </span>
+            </span>
             <strong><span class="topic-card-name"><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★</span>{{ item.name }}</span>
               <span v-if="item.hidden || done" class="completion-mark"><UiIcon :name="item.hidden ? 'eyeOff' : 'completed'"/></span>
             </strong>
