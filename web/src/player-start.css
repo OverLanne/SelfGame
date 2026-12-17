@@ -38,6 +38,12 @@
   transform: none;
   animation: player-ambient-drift 10s ease-in-out alternate infinite;
 }
+/* Keep the same backdrop through play without compositing a full-screen
+   animated blur behind every frame of the deck. */
+.playing-surface.player-start-surface > .ambient-shapes::before {
+  animation:none;
+  filter:none;
+}
 .player-start-surface > .ambient-shapes::after { content: none; }
 @keyframes player-ambient-drift { to { transform: scale(1.1) translate(2%, 2%); } }
 

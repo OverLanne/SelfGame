@@ -467,3 +467,161 @@ test('Заставка, торги и вопрос меняются без по�
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   assert.deepEqual(await totals(), ['1200', '900', '500', '-100'])
 })
+
+async function openDisplayScenario(t) {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'no-preference' })
+  page.setDefaultTimeout(4000)
+  const players = ['Анна', 'Илья'].map((name, seat) => ({ id: String(seat), seat, name, connected: true }))
+  const base = {
+    settings: { read: 8, answer: 10, buzz: 10, penalty: true }, scores: { 0: 1200, 1: 900 },
+    round: 1, rounds: 1, played: 1, roundQuestions: 20, participants: ['0','1'],
+    boardPosition: { row: 1, column: 2, count: 5 }, remainingMs: 8000,
+  }
+  const question = { topic: 'Музыка', prompt: 'Сколько струн у скрипки?', points: 600 }
+  const snapshot = {
+    roomId: 'abcd', role: 'display', revision: 1, hostName: 'Ведущий', players, packName: 'Тест',
+    game: { ...base, phase: 'auction', phaseId: 'a', event: {
+      topic: question.topic, points: 300, top: ['0',600], bids: [['1',300],['0',600]],
+    } },
+  }
+  let socket
+  await page.route('http://localhost/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/v1/rooms/abcd/state') return route.fulfill({ json: snapshot })
+    return serveAsset(route, path === '/display/abcd' ? '/index.html' : path)
+  })
+  await page.routeWebSocket('**/live?*', ws => { socket = ws })
+  await page.goto('http://localhost/display/abcd')
+  await page.locator('.bid-history .nominated').getByText('Анна').waitFor()
+  const show = (phase, data) => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: {
+    ...snapshot, revision: ++snapshot.revision, game: { ...base, phase, phaseId: String(snapshot.revision), question, ...data },
+  } }))
+  return { page, show, base, question }
+}
+
+test('Общий экран показывает ставку, билет, оба вердикта и раскрывает ответ только после публикации', async t => {
+  const { page, show, base, question } = await openDisplayScenario(t)
+  show('reading', { auctionResult: { winner: '0', points: 600 } })
+  await page.locator('.read-dial').waitFor()
+  await page.locator('.display-deck').evaluate(async deck => {
+    await Promise.all(deck.getAnimations({subtree:true}).map(animation=>animation.finished))
+  })
+  await page.locator('.round-side-panel .round-notes').getByText('Анна · 600 очков').waitFor()
+  // Measure the entire transition, since only the intermediate narrow rail
+  // used to push the deck down, never the final layout.
+  await page.evaluate(() => {
+    window.deckHeights = new Set()
+    const sample = () => {
+      const deck = document.querySelector('.display-deck')
+      if (!deck) return
+      window.deckHeights.add(deck.offsetHeight)
+      requestAnimationFrame(sample)
+    }
+    sample()
+  })
+  const dial = await page.locator('.read-dial .clock-ring').boundingBox()
+  const panel = await page.locator('.answer-rail').boundingBox()
+  // The tick marks extend ten percent beyond the circle on every side.
+  assert.ok(dial.x - dial.width * .1 >= panel.x && dial.x + dial.width * 1.1 <= panel.x + panel.width)
+  assert.ok(dial.y - dial.height * .1 >= panel.y && dial.y + dial.height * 1.1 <= panel.y + panel.height)
+  assert.equal(await page.locator('.deck-layers i').count(),4)
+  assert.equal(await page.locator('.deck-index .current:nth-child(3)').count(),1)
+  show('answer', { speaker:'1', remainingMs:null, settings:{...base.settings, unlimitedAnswer:true} })
+  await page.locator('.answer-ticket .unlimited').waitFor()
+  assert.equal(await page.locator('.meter').count(),0)
+  show('buzz', { verdict:{player:'1',correct:false,delta:-600} })
+  await page.locator('.answer-rail.wrong').waitFor()
+  await page.locator('.answer-rail').waitFor({ state:'detached' })
+  await page.locator('.game-panel-head [role=progressbar]').waitFor()
+  show('answer', { speaker:'0' })
+  await page.locator('.answer-ticket .meter').waitFor()
+  await page.locator('.display-deck').evaluate(async deck => {
+    await Promise.all(deck.getAnimations().map(a=>a.finished))
+  })
+  const verdict = {player:'0',correct:true,delta:600}
+  show('review', { verdict })
+  await page.locator('.answer-rail.right .seal').waitFor()
+  await page.locator('.display-deck').evaluate(async deck => {
+    await Promise.all(deck.getAnimations().map(a=>a.finished))
+  })
+  assert.equal(await page.locator('.solution').count(),0)
+  show('review', { verdict, publicAnswer:true, question:{ ...question, answer:'Четыре' } })
+  await page.locator('.solution').getByText('Четыре').waitFor()
+  assert.equal(await page.locator('.answer-rail').count(),0)
+  assert.equal(await page.evaluate(()=>window.deckHeights.size),1)
+  assert.equal(await page.locator('.round-notes').getByText(question.prompt).count(),1)
+  await page.locator('.deck-flight').waitFor({state:'detached'})
+  const rows = ['Кино','Музыка','Наука','Спорт'].map((name,i) => ({
+    name, cells: [100,200,300,400,500].map((points,j)=>({ points, used:i===1 && j===2 })),
+  }))
+  show('field', { rows, boardPosition:undefined, question:undefined })
+  const spent = page.locator('.spent.just-played')
+  await spent.waitFor()
+  assert.equal(await spent.locator('.spent-price').textContent(), '300')
+  assert.equal(await page.locator('.flight-row .dealt-solution').count(),1)
+  assert.ok(await page.locator('.game-board').evaluate(panel =>
+    panel.getAnimations().some(a=>a.effect.getKeyframes().some(frame=>frame.height))))
+  const mark = await spent.evaluate(async cell => {
+    const stroke = cell.querySelector('path').getAnimations()[0]
+    const delay = stroke.effect.getTiming().delay
+    await Promise.all(cell.getAnimations({subtree:true}).map(animation=>animation.finished))
+    return {delay, color:getComputedStyle(cell).color, price:getComputedStyle(cell.querySelector('.spent-price')).opacity}
+  })
+  assert.ok(mark.delay >= 1240)
+  assert.equal(mark.color, 'rgb(128, 130, 149)')
+  assert.equal(mark.price, '0')
+  assert.equal(await page.locator('.deck-flight').count(),0)
+
+  // Seek across the fan, its handoff to the lid and the teaser reveal.
+  // A detached caption used to remain visible above the live teaser.
+  show('preparing', {question:undefined, remainingMs:3000,
+    specialIntro:{kind:'cat',topic:'Музыка',points:300}})
+  const captions = await page.locator('.deck-flight').evaluate(layer => {
+    const animations = layer.getAnimations({subtree:true})
+    animations.forEach(a=>a.pause())
+    return [800,1060,1100,1300,1530,1720].map(ms=>{
+      animations.forEach(a=>{a.currentTime=ms})
+      return [...layer.querySelectorAll('.flight-caption')].filter(label=>{
+        for(let node=label;node!==layer;node=node.parentElement){
+          if(Number(getComputedStyle(node).opacity)===0) return false
+        }
+        return true
+      }).map(label=>label.firstChild.textContent)
+    })
+  })
+  assert.deepEqual(captions,[['Музыка'],['Музыка'],[],[],[],[]])
+})
+
+test('Тизеры показывают цену поля отдельно от удвоенной награды', async t => {
+  const { page, show } = await openDisplayScenario(t)
+  for (const [kind, title, rule] of [
+    ['double', 'Двойная цена', 'Новая цена · 600 очков'],
+    ['risk', 'Вопрос без риска', /Верно \+600.*Ошибка 0/],
+  ]) {
+    show('preparing', {question:undefined, specialIntro:{kind,topic:'Музыка',points:600,recipient:'1'}})
+    const intro = page.locator('.special-intro')
+    await intro.getByText(title,{exact:true}).waitFor()
+    assert.equal(await intro.locator('b').textContent(),'Музыка · 300 очков')
+    await intro.getByText(rule).waitFor()
+  }
+})
+
+test('Разминка собирает активные колоды по сложности и отмечает выбранную ячейку', async t => {
+  const { page, show, question } = await openDisplayScenario(t)
+  const warm = {round:0, boardPosition:{row:0,column:1,count:2}}
+  const field = used => show('field',{...warm,question:undefined,boardPosition:undefined,
+    rows:[{name:'Музыка',cells:[{difficulty:'easy',points:100,used:false},{difficulty:'hard',points:100,used}]}]})
+  field(false)
+  await page.locator('.warmup-deck:visible').first().waitFor()
+  show('preparing',{...warm,question:undefined,remainingMs:3000})
+  await page.locator('.flight-caption').getByText('100 очков').waitFor()
+  assert.equal(await page.locator('.flight-row').count(),2)
+  assert.match(await page.locator('.flight-caption').textContent(), /Сложные/)
+  show('review',{...warm,publicAnswer:true,question:{...question,points:100,answer:'Четыре'}})
+  await page.locator('.solution').waitFor()
+  field(true)
+  await page.locator('.warmup-deck [data-column="1"].just-played svg').waitFor()
+  assert.equal(await page.locator('.flight-row .dealt-solution').count(),1)
+})

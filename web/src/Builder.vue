@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RoundGrid from './RoundGrid.vue'
 import UiToast from './UiToast.vue'
 import ArchiveProgress from './ArchiveProgress.vue'
 import { archiveTimeoutMs, exportZip, importZip, type ArchiveJob, type SaveHandle } from './archiveTransfer'
@@ -1282,9 +1283,7 @@ async function close() {
         </div>
         <div class="size-stub" aria-live="polite">
           <div><strong>Поле раунда</strong><small>{{ topicsPerRound }} × {{ questionsPerTopic }}</small></div>
-          <div class="size-cells" aria-hidden="true" :style="{gridTemplateColumns: 'repeat(' + questionsPerTopic + ',1fr)'}">
-            <i v-for="n in topicsPerRound * questionsPerTopic" :key="n"/>
-          </div>
+          <RoundGrid :rows="topicsPerRound" :columns="questionsPerTopic"/>
           <small>{{ questionLabel(topicsPerRound * questionsPerTopic) }} за раунд</small>
         </div>
       </section>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import QuestionPreparation from './QuestionPreparation.vue'
+import SpecialIntro from './SpecialIntro.vue'
 import PlayerStatus from './PlayerStatus.vue'
 import PlayerQuestionCard from './PlayerQuestionCard.vue'
 import PlayerIdentity from './PlayerIdentity.vue'
@@ -65,7 +67,7 @@ function buzz() {
 </script>
 
 <template>
-  <section class="player-round-screen" :class="{ 'player-event-screen': game.event && !game.paused, 'player-remote': game.question && !game.paused }">
+  <section class="player-round-screen" :class="{ 'player-event-screen': game.event && !game.paused, 'player-remote': !game.paused }">
     <PlayerStatus :snapshot="snapshot" :connected="connected"/>
     <div v-if="game.paused" class="player-pause" role="status">
       <div class="player-pause-backdrop" aria-hidden="true"><i v-for="cell in 24" :key="cell"/></div>
@@ -75,8 +77,7 @@ function buzz() {
         <small>Пульт откроется автоматически, когда игра продолжится.</small>
       </section>
     </div>
-    <PlayerSpecialEvent v-else-if="game.event" :game="game" :event="game.event" :snapshot="snapshot" :remaining="remaining" :connected="connected" @command="(type, payload) => emit('command', type, payload)"/>
-    <template v-else-if="game.question">
+    <template v-else>
       <div class="player-question-scroll">
         <PlayerRoster class="player-question-roster" :count="String(roster.length)" label="Игроки и очки">
           <ol class="players">
@@ -86,7 +87,12 @@ function buzz() {
           </ol>
         </PlayerRoster>
         <div class="player-question-body">
-          <PlayerQuestionCard :question="game.question" :published="game.publicAnswer" :reading="reading"
+          <div v-if="!game.question" class="deck-opening">
+            <PlayerSpecialEvent v-if="game.event" :game="game" :event="game.event" :snapshot="snapshot" :remaining="remaining" :connected="connected" @command="(type, payload) => emit('command', type, payload)"/>
+            <SpecialIntro v-else-if="game.specialIntro" :intro="game.specialIntro" :snapshot="snapshot" :remaining="remaining" :seconds="game.settings.prepare ?? 2" :penalty="game.settings.penalty"/>
+            <QuestionPreparation v-else :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
+          </div>
+          <PlayerQuestionCard v-else :board-position="game.boardPosition" :question="game.question" :published="game.publicAnswer" :reading="reading"
             :resolve-media="resolveMedia" :position="position"
             @duration="duration = $event" @position="position = $event">
             <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">

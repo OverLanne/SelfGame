@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { GameView } from './api'
-defineProps<{ game: GameView; connected: boolean; turn: string; player: boolean }>()
+defineProps<{ game: GameView; lastColumn?: number; connected: boolean; turn: string; player: boolean }>()
 defineEmits<{ choose: [column: number] }>()
 const levels = [{ id:'easy', label:'Лёгкие' }, { id:'medium', label:'Средние' }, { id:'hard', label:'Сложные' }]
 const group = (game: GameView, level: string, index: number) => (game.rows?.[0]?.cells ?? [])
@@ -13,8 +13,13 @@ const group = (game: GameView, level: string, index: number) => (game.rows?.[0]?
     <div class="warmup-decks"><section v-for="(level,d) in levels" :key="level.id" class="warmup-deck" v-show="group(game, level.id, d).length">
       <h3>{{ level.label }}</h3><div><button v-for="({cell,column}, i) in group(game, level.id, d)" :style="{ '--wave': (d+i)/4 }" :key="column"
         :aria-label="level.label + ', вопрос №' + (column+1) + (cell.used ? ', сыгран' : ', 100 очков')"
-        :class="{spent:cell.used}" :disabled="!connected || game.paused || !game.canChoose || cell.used"
-        @click="$emit('choose',column)"><strong>{{ cell.used ? '—' : cell.points }}</strong></button></div>
+        :data-column="column" :class="{spent:cell.used,'just-played':lastColumn===column}" :disabled="!connected || game.paused || !game.canChoose || cell.used"
+        @click="$emit('choose',column)">
+        <template v-if="cell.used">
+          <span class="spent-price">{{ cell.points }}</span>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path pathLength="1" d="M5 16l7 7L27 8"/></svg>
+        </template>
+        <strong v-else>{{ cell.points }}</strong></button></div>
     </section></div>
     <small>Сыграно {{ game.played ?? 0 }} из {{ game.roundQuestions ?? game.rows[0].cells.length }}</small>
   </section>

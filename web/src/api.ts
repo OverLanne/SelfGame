@@ -133,7 +133,8 @@ export interface GameView {
   settings: { prepare?: number; warmup?: WarmupSettings; finalEnabled?: boolean; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; riskFree: number; penalty: boolean; autoplay: boolean; first: string | null }
   participants?: string[]
   catRecipient?: string | null
-  displaySelection?: { topic: string; points: number; recipient: string | null } | null
+  boardPosition?: { row: number; column: number; count: number }
+  displaySelection?: { sender?: string | null; topic: string; points: number; recipient: string | null } | null
   readingRecipient?: string | null
   scoreLimit?: number
   event: {topic: string; points: number; top: [string, number] | null; bids?: [string,number][]; canBid: boolean; bidLimit: number | null; canAssign: boolean; nominee?: string | null} | null

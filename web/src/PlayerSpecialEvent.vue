@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { GameView, Snapshot } from './api'
 import { clockLabel, scoreLabel } from './gameLabels'
 import UiIcon from './UiIcon.vue'
@@ -31,6 +31,24 @@ const expires = computed(() => props.remaining === null || props.remaining <= 0)
 const bidValid = computed(() => typeof amount.value === 'number' && Number.isSafeInteger(amount.value)
   && amount.value >= minimum.value && limit.value !== null && amount.value <= limit.value)
 watch(() => props.game.phaseId, () => { candidate.value = ''; amount.value = '' })
+// Keep the header and handoff in place as controls give way to the result.
+const eventCard = ref<HTMLElement>()
+watch([canNominate, canBid, expires], async (_, __, cleanup) => {
+  const card = eventCard.value
+  if (!card || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const height = card.getBoundingClientRect().height
+  let active = true
+  let transition: Animation | undefined
+  cleanup(() => {
+    active = false
+    transition?.cancel()
+  })
+  await nextTick()
+  if (!active) return
+  const next = card.getBoundingClientRect().height
+  if (height !== next) transition = card.animate(
+    [{ height: height+'px' }, { height: next+'px' }], { duration: 240, easing: 'ease-in-out' })
+})
 function nominate() {
   if (props.connected && canNominate.value && availableCandidate.value) emit('command', 'cat.assign', { player: candidate.value })
 }
@@ -40,7 +58,7 @@ function placeBid() {
 </script>
 
 <template>
-  <article class="panel player-event-card">
+  <article ref="eventCard" class="panel player-event-card">
     <header class="player-event-head">
       <small class="player-kicker">{{ event.topic }} <span aria-hidden="true">/</span> {{ scoreLabel(event.points) }}</small>
       <h1>{{ cat ? 'Кот в мешке' : 'Аукцион' }}</h1>

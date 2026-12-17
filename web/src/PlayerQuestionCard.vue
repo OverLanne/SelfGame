@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import EventMark from './EventMark.vue'
+import DeckCard from './DeckCard.vue'
 import { computed } from 'vue'
 import type { GameView } from './api'
-import { scoreLabel } from './gameLabels'
-import QuizOptions from './QuizOptions.vue'
 import MediaView from './MediaView.vue'
 
 const props = defineProps<{
   question: NonNullable<GameView['question']>
   published: boolean
   reading: boolean
+  boardPosition?: GameView['boardPosition']
   position?: number
   resolveMedia: (id: string) => string
 }>()
@@ -22,11 +21,7 @@ const isClip = computed(() => !!(props.question.cutoffMs || props.question.promp
 
 <template>
   <article class="player-question-card">
-    <small class="player-kicker">{{ question.topic }} <span v-if="question.topic" aria-hidden="true">/</span> {{ scoreLabel(question.points) }} <EventMark :kind="question?.specialKind ?? (question.doublePoints ? 'double' : null)"/></small>
-    <h1>{{ published && question.answer ? question.answer : question.prompt }}</h1>
-    <p v-if="!published && question.promptExplanation" class="answer-explanation">{{ question.promptExplanation }}</p>
-    <p v-if="published && question.explanation" class="answer-explanation">{{ question.explanation }}</p>
-    <QuizOptions v-if="!published" :options="question.options"/>
+    <DeckCard :question="question" :position="boardPosition" :published="published"/>
     <figure v-if="published ? question.answerPhoto : question.promptPhoto" class="player-question-media"
       :class="{ 'player-question-photo': !published && !audio && !video }">
       <MediaView v-if="published && question.answerPhoto" :key="'answer:' + question.answerPhoto"

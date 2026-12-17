@@ -538,6 +538,9 @@ pub struct Game {
     paused_at: Option<Instant>,
     exclusive: Option<String>,
     cat_nominee: Option<String>,
+    // The next chooser may change as soon as the answer is scored.
+    #[serde(default)]
+    cat_sender: Option<String>,
     top_bid: Option<(String, i64)>,
     auction_limits: HashMap<String, i64>,
     public_answer: bool,
@@ -577,6 +580,7 @@ impl Game {
             paused_at: None,
             exclusive: None,
             cat_nominee: None,
+            cat_sender: None,
             top_bid: None,
             auction_limits: HashMap::new(),
             public_answer: false,
@@ -740,6 +744,7 @@ impl Game {
         )).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
             "points": self.question_price(),
+            "sender": self.cat_sender,
             "recipient": if matches!(self.current().event, Some(Event::Cat)) { self.exclusive.as_deref() } else { None },
         }));
         let race = self.race.as_ref();
@@ -792,6 +797,18 @@ impl Game {
             "canBuzz":self.phase == Phase::Buzz && participant.is_some_and(|id| !self.attempted.contains(id)),
             "signalOrder":signal_order,"signalWindow":race.filter(|race| !race.closed && (host || participant.is_some_and(|id| race.eligible.iter().any(|p| p == id)))).map(|race| race.id),"signalMissing":signal_missing
         });
+        // Prices may change during bidding. Keep the original board position for the deck.
+        if visible
+            || matches!(
+                self.phase,
+                Phase::Teaser | Phase::Preparing | Phase::Cat | Phase::Auction
+            )
+        {
+            view["boardPosition"] = json!({
+                "row": self.selection.0, "column": self.selection.1,
+                "count": self.board.rounds[self.round][self.selection.0].cells.len()
+            });
+        }
         // Reveal the result only during the shared, server-timed preparation phase.
         if matches!(self.phase, Phase::Preparing | Phase::Teaser) {
             let kind = match self.current().event {
@@ -1368,6 +1385,7 @@ impl Game {
                 cell.used = true;
                 let event = cell.event;
                 self.selection = (row, column);
+                self.cat_sender = self.chooser.clone().filter(|_| matches!(event, Some(Event::Cat)));
                 self.buzz_left_ms = None;
                 self.speaker = None;
                 self.exclusive = None;
@@ -2789,6 +2807,7 @@ mod tests {
         );
         let display = game.view(false, None, now);
         assert_eq!(display["displaySelection"]["recipient"], "recipient");
+        assert_eq!(display["displaySelection"]["sender"], seats[0]);
         assert!(display["specialIntro"].is_null());
         assert_eq!(display["phase"], "reading");
         assert_eq!(display["question"]["specialKind"], "cat");
@@ -2967,6 +2986,7 @@ mod tests {
             for (host, player) in [(true, None), (false, None), (false, Some("one"))] {
                 let view = game.view(host, player, now);
                 assert!(view.get("doublePoints").is_none());
+                assert!(view.get("boardPosition").is_none());
                 assert!(view.get("specialIntro").is_none());
                 assert!(view["question"].is_null() && view["displaySelection"].is_null());
                 let cell = &view["rows"][row]["cells"][col];
@@ -2992,6 +3012,10 @@ mod tests {
             for (host, player) in [(true, None), (false, None), (false, Some("one"))] {
                 let view = game.view(host, player, now);
                 assert_eq!(view["phase"], "preparing");
+                assert_eq!(
+                    view["boardPosition"],
+                    json!({"row":row,"column":col,"count":size})
+                );
                 assert_eq!(view["specialIntro"]["kind"], "double");
                 assert_eq!(view["specialIntro"]["points"], 2 * game.value(col));
                 assert_eq!(view["doublePoints"], true);

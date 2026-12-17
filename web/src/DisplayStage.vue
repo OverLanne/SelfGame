@@ -1,69 +1,90 @@
 <script setup lang="ts">
-import EventMark from './EventMark.vue'
-import QuizOptions from './QuizOptions.vue'
-import QuestionPreparation from "./QuestionPreparation.vue"
-import { computed } from 'vue'
+import SignalClock from './SignalClock.vue'
+import { readTiming } from './useDeckMotion'
+import DeckLayers from './DeckLayers.vue'
+import DeckCard from './DeckCard.vue'
+import AnswerRail from './AnswerRail.vue'
+import DeckGlyph from './DeckGlyph.vue'
+import { computed, ref, watch } from 'vue'
 import type { GameView, Snapshot } from './api'
 import { mediaPath } from './api'
 import { clockLabel } from './gameLabels'
-import UiIcon from './UiIcon.vue'
+
 import MediaView from './MediaView.vue'
 
-const props = defineProps<{ game: GameView; snapshot: Snapshot; remaining: number | null }>()
+const props = defineProps<{ closing: boolean; game: GameView; snapshot: Snapshot; remaining: number | null }>()
 const name = (id?: string | null) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
-const recipient = computed(() => props.game.displaySelection?.recipient)
-const cat = computed(() => props.game.phase === 'cat' || !!recipient.value && ['preparing','reading','answer'].includes(props.game.phase) && !props.game.publicAnswer)
+const cat = computed(() => props.game.phase === 'cat')
 const auction = computed(() => props.game.phase === 'auction')
 const meta = computed(() => props.game.question ?? props.game.event ?? props.game.displaySelection)
-const timerLabel = computed(() => ({
-  auction: 'До конца торгов', reading: 'Время на чтение', buzz: 'До конца приёма сигналов', answer: 'Время на ответ',
-} as Record<string,string>)[props.game.phase])
-const duration = computed(() => props.game.phase === 'reading' ? props.game.settings.read :
-  props.game.phase === 'answer' ? props.game.settings.answer : props.game.settings.buzz)
-const timed = computed(() => !props.game.publicAnswer && timerLabel.value &&
-  (props.remaining !== null || props.game.phase === 'answer' && !props.game.settings.unlimitedAnswer))
-const clock = computed(() => clockLabel(Math.ceil((props.remaining ?? 0) / 1000) * 1000))
-const progress = computed(() => Math.min(100,(props.remaining ?? 0) / (duration.value * 10)))
+const timerLabel = 'До конца торгов'
+const timed = computed(() => !props.game.publicAnswer && props.remaining !== null)
+const clock = computed(() => clockLabel(props.remaining ?? 0))
+const progress = computed(() => Math.min(100,(props.remaining ?? 0) / (props.game.settings.buzz * 10)))
+const bids = computed(() => {
+  const event = props.game.event
+  const history = event?.bids ?? (event?.top ? [event.top] : [])
+  return history.slice(-4).map(([id,bid], i, list) => ({
+    id, bid, number: String(history.length - list.length + i + 1).padStart(2, '0'),
+  }))
+})
 const q = computed(() => props.game.question)
 const media = computed(() => props.game.publicAnswer ? q.value?.answerPhoto : q.value?.promptPhoto)
 const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.value?.promptMime)
+const nominees = computed(() => props.snapshot.players.filter(p => p.id !== props.game.chooser &&
+  (props.game.participants?.includes(p.id) ?? true)))
+const missed = ref(false)
+watch([() => props.game.verdict?.player, () => props.game.phase, () => props.game.publicAnswer], (_, __, cleanup) => {
+  const g = props.game
+  missed.value = !!g.verdict && !g.verdict.correct && !g.publicAnswer && ['buzz','review'].includes(g.phase)
+  if (missed.value) {
+    const id = setTimeout(() => { missed.value = false }, 1250)
+    cleanup(() => clearTimeout(id))
+  }
+}, { immediate: true })
+const rail = computed(() => {
+  const g = props.game
+  if (g.publicAnswer) return ''
+  if (g.phase === 'reading' && timed.value) return 'reading'
+  if (g.phase === 'answer') return 'answer'
+  if (g.phase === 'review' && g.verdict?.correct) return 'right'
+  return missed.value ? 'wrong' : ''
+})
 </script>
 
 <template>
   <article class="game-board display-stage" :class="{ 'event-option': cat || auction }">
-    <div v-if="cat || auction" class="event-heading"><span class="stage-icon"><UiIcon :name="cat ? 'cat' : 'auction'"/></span>
-      <div><small>Особое событие</small><h2>{{ cat ? 'Кот в мешке' : 'Аукцион' }}</h2></div>
-      <span v-if="meta" class="q-tag">{{ meta.topic }} · {{ meta.points }} очков <EventMark :kind="game.question?.specialKind ?? (game.doublePoints ? 'double' : null)"/></span>
-    </div>
-    <div v-else class="game-panel-head"><h2>{{ game.publicAnswer ? 'Разбор вопроса' : 'Вопрос' }}</h2>
-      <span v-if="meta" class="q-tag">{{ meta.topic }} · {{ meta.points }} очков <EventMark :kind="game.question?.specialKind ?? (game.doublePoints ? 'double' : null)"/></span>
+    <div class="game-panel-head"><h2>{{ game.publicAnswer ? 'Разбор вопроса' : 'Вопрос' }}</h2>
+      <SignalClock v-if="game.phase === 'buzz' && !game.paused && remaining !== null" :remaining="remaining" :seconds="game.settings.buzz"/>
+      <small>{{ game.played }} / {{ game.roundQuestions }} сыграно</small></div>
+    <div v-if="cat || auction" class="match">
+      <DeckLayers/>
+    <div class="event-heading"><DeckGlyph :kind="game.phase"/>
+      <div><h2>{{ cat ? 'Кот в мешке' : 'Аукцион' }}</h2></div>
+      <span v-if="meta" class="q-tag">{{ meta.topic }} · {{ meta.points }} очков</span>
     </div>
     <template v-if="cat">
-      <div class="event-ticket"><div class="ticket-stub"><strong>{{ meta?.points }}</strong><small>очков</small></div>
-        <div><small>{{ meta?.topic }}</small><h3>{{ q?.prompt || (recipient ? 'Вопрос передан' : 'Кому достанется вопрос?') }}</h3><p v-if="q?.promptExplanation" class="answer-explanation">{{ q.promptExplanation }}</p><QuizOptions :options="q?.options"/></div></div>
-      <div class="cat-route"><div class="person-box"><small>От кого</small><b>{{ game.chooser ? name(game.chooser) : snapshot.hostName }}</b></div>
-        <span aria-hidden="true">→</span><div class="person-box" :class="{ pending: !recipient }"><small>Кому</small><b>{{ recipient ? name(recipient) : 'Ещё не выбран' }}</b></div></div>
+      <div class="cat-route"><div class="person-box"><small>Передаёт</small><b>{{ game.chooser ? name(game.chooser) : snapshot.hostName }}</b><span v-if="game.chooser">{{ game.scores[game.chooser] ?? 0 }} очков</span></div>
+        <span aria-hidden="true">→</span><div class="person-box" :class="{ pending: !game.event?.nominee }"><small>Кому</small><b>{{ game.event?.nominee ? name(game.event.nominee) : 'Выбор…' }}</b><span v-if="game.event?.nominee">{{ game.scores[game.event.nominee] ?? 0 }} очков</span></div></div>
+      <div class="nominees"><b v-for="p in nominees" :key="p.id" :class="{ nominated: p.id===game.event?.nominee }">{{ p.name }} · {{ game.scores[p.id] ?? 0 }}</b></div>
+      <p>{{ game.event?.nominee ? 'Ожидаем подтверждения ведущего' : 'Выбирают получателя вопроса' }}</p>
     </template>
-    <div v-if="timed" class="phase-timer"><div><span>{{ timerLabel }}</span><b>{{ clock }}</b></div>
+    <div v-if="timed && auction" class="phase-timer"><div><span>{{ timerLabel }}</span><b>{{ clock }}</b></div>
       <div class="timer-track" role="progressbar" :aria-label="timerLabel" :aria-valuenow="Math.round(progress)" aria-valuemin="0" aria-valuemax="100"><i :style="{width:progress+'%'}"/></div>
     </div>
     <div v-if="auction && game.event" class="auction-split host-event">
       <div class="event-hero"><small>{{ game.event.top ? 'Текущая ставка' : 'Начальная ставка' }}</small><h3>{{ game.event.top?.[1] ?? game.event.points }} <small>очков</small></h3>
         <p>{{ game.event.top ? 'Лидирует ' + name(game.event.top[0]) : 'Ожидаем первую ставку' }}</p></div>
-      <section class="bid-history"><h4>Ход торгов</h4><ol v-if="game.event.bids?.length || game.event.top">
-        <li v-for="([id,bid],i) in game.event.bids ?? (game.event.top ? [game.event.top] : [])" :key="i"><small>{{ String(i+1).padStart(2,'0') }}</small><span>{{ name(id) }}</span><strong>{{ bid }}</strong></li></ol>
+      <section class="bid-history"><h4>Ход торгов</h4><ol v-if="bids.length">
+        <li v-for="{id,bid,number} in bids" :key="bid" :class="{ nominated: bid===game.event.top?.[1] }"><small>{{ number }}</small><span>{{ name(id) }}</span><strong>{{ bid }}</strong></li></ol>
         <small v-else>Ставок пока нет</small></section>
     </div>
-    <template v-if="!cat && !auction">
-      <div class="phase-stage">
-        <QuestionPreparation v-if="game.phase === 'preparing'" :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
-        <template v-else><small v-if="game.publicAnswer">Правильный ответ</small><h3>{{ game.publicAnswer ? q?.answer : q?.prompt }}</h3>
-          <p v-if="!game.publicAnswer && q?.promptExplanation" class="answer-explanation">{{ q.promptExplanation }}</p>
-          <p v-if="game.publicAnswer && q?.explanation" class="answer-explanation">{{ q.explanation }}</p>
-          <QuizOptions v-if="!game.publicAnswer" :options="q?.options"/></template>
+    </div>
+    <template v-if="q">
+      <div class="display-deck" :style="readTiming(game.settings.read)" :class="rail">
+        <DeckCard :question="q" :position="game.boardPosition" :published="game.publicAnswer && !closing"><DeckLayers/></DeckCard>
+        <Transition name="withdraw" :css="!game.publicAnswer"><AnswerRail v-if="rail || closing" :mode="closing ? 'right' : rail" :game="game" :snapshot="snapshot" :remaining="remaining"/></Transition>
       </div>
-      <div v-if="game.publicAnswer" class="phase-foot"><strong>Вопрос</strong><span>{{ q?.prompt }}</span></div>
-      <div v-else-if="game.phase === 'review'" class="phase-foot"><strong>Ответ скрыт</strong><span>Ожидаем публикации ответа</span></div>
     </template>
     <figure v-if="media" class="display-question-media">
       <MediaView :key="game.phaseId + String(game.publicAnswer) + media"
@@ -83,24 +104,19 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
 .display-question-media figcaption { padding:8px 12px; color:#c8cadd; border-top:1px solid #343544; font-size:13px; }
 .q-tag { display: inline-flex; align-items: center; gap: 9px; color: #c4cbff; font-size: 14px; font-weight: 600; }
 .phase-stage { display: grid; min-height: 228px; align-content: center; justify-items: center; gap: 12px; text-align: center; border: 1px solid #343749; border-radius: 9px; padding: 24px 16px; background: radial-gradient(ellipse at 50% 120%,#292e4c,#1a1b23 76%); }
-.phase-stage h3 { max-width: 23ch; margin: 0; font-size: clamp(26px,3.4vw,46px); line-height: 1.12; letter-spacing: -.035em; }
-.phase-stage p { color: #c0c1ce; }
 .stage-icon { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid #454b6d; border-radius: 9px; color: #c5ccff; background: #292d46; }
 .stage-icon .ui-icon { width: 23px; height: 23px; }
 .phase-timer { margin: 0 0 13px; }
-.phase-timer > div:first-child,.phase-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.phase-timer > div:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .phase-timer > div:first-child { margin-bottom: 5px; color: #c4c6d7; font-size: 14px; }
 .phase-timer b { color: #edefff; font-variant-numeric: tabular-nums; }
-.phase-foot { background: #1d1e29; border: 1px solid #383b4e; border-radius: 8px; padding: 11px 15px; margin-top: 12px; }
-.phase-foot span { color: #b9bccc; }
-.event-option { --edge: #393c50; --card: #1d1e29; }
 .event-heading { display: flex; gap: 12px; align-items: center; }
 .event-heading { margin-bottom: 20px; }
 .event-heading h2,.event-option h3,.event-option p { margin: 0; }
 .event-heading h2 { font-size: 23px; line-height: 1.15; }
 .event-heading .q-tag { margin-left: auto; }
 .event-heading small,.event-option p { color: #b7bacb; }
-.person-box,.event-hero,.event-ticket { background: var(--card); border: 1px solid var(--edge); border-radius: 10px; padding: 18px; }
+.person-box,.event-hero { background: var(--card); border: 1px solid var(--edge); border-radius: 10px; padding: 18px; }
 .person-box { display: grid; gap: 6px; }
 .person-box b { font-size: 22px; }
 .person-box.pending { border-style: dashed; color: #c6c8d6; }
@@ -108,13 +124,9 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
 .event-hero { display: grid; gap: 7px; align-content: center; background: radial-gradient(ellipse at bottom,#292f4e,#1a1b26 85%); }
 .event-hero h3 { font-size: 36px; }
 .event-hero h3 small { font-size: 16px; }
-.event-ticket { display: grid; grid-template-columns: 27% 1fr; align-items: center; gap: 20px; margin-bottom: 12px; background: linear-gradient(125deg,#292d48,#1a1b24); }
-.ticket-stub { display: grid; align-content: center; border-right: 1px dashed #606785; min-height: 110px; }
-.ticket-stub strong { font-size: 48px; line-height: 1.15; color: #c5cdff; }
-.event-ticket h3 { font-size: 25px; margin: 4px 0; }
 .cat-route { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; }
 .event-option .auction-split .bid-history { border: 0; border-radius: 0; padding: 0; background: transparent; }
-.display-stage { display: block; min-width: 0; }
+.display-stage { display: flex;flex-direction:column;gap:0; min-width: 0; }
 .display-stage .game-panel-head { min-height: 29px; margin-bottom: 16px; }
 .auction-split { display: grid; gap: 12px; }
 .cat-route + .phase-timer { margin: 16px 0 0; }
@@ -127,4 +139,55 @@ const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.va
   .cat-route .person-box b { font-size: 16px; }
   .phase-stage { min-height: 195px; }
 }
+/* One animated width drives the track and its contents, including reversals. */
+@property --rail-span {syntax:"<number>";inherits:true;initial-value:0}
+.display-stage{container-type:inline-size}
+.display-deck{display:grid;overflow:clip;--rail-span:0;grid-template-columns:minmax(0,1fr) minmax(0,calc(var(--rail-span) * 1%))}
+.display-deck:is(.reading,.answer,.wrong){--rail-span:31}
+.display-deck.right{--rail-span:69}
+@media(prefers-reduced-motion:no-preference){
+  .display-deck{transition:--rail-span .54s ease-in-out}
+  .display-deck.answer{transition-duration:.46s}
+  .display-deck.right{transition-duration:.76s;transition-delay:.146s}
+  .display-deck:has(.right):not(.right){transition-duration:.66s}
+  .display-deck .withdraw-leave-active{transition:opacity .54s}
+  .withdraw-leave-to{opacity:0}
+  .display-deck.reading .answer-rail{animation:reveal-clock var(--read-duration) var(--read-delay) backwards}
+  @keyframes reveal-clock{0%,15%{opacity:0}78%,100%{opacity:1}}
+  .display-deck.reading{animation:read-in var(--read-duration) var(--read-delay) ease-in-out backwards}
+  @keyframes read-in{from{--rail-span:0}}
+}
+@container(max-width:540px){
+  .display-deck{display:block}
+}
+.nominees{display:flex;justify-content:center;gap:10px;margin:20px 0;flex-wrap:wrap}
+.nominees b,.bid-history li{padding:10px;background:#ffffff08;border-radius:8px}
+.nominated{color:var(--tone);box-shadow:inset 0 0 0 1px currentColor}
+.cat-route{text-align:center}
+.person-box{padding:clamp(10px,4cqw,48px)}
+.event-hero{text-align:center}
+.event-hero h3{font-size:clamp(36px,7cqw,84px)}
+
+.display-stage .match {
+  display:grid; gap:1.4cqw; padding:2cqw 4cqw; min-height:42cqw; margin-top:4cqw; position:relative;
+  background:radial-gradient(ellipse at top left,var(--glow),#191921 75%); font-size:clamp(15px,2.2cqw,28px);
+  border-radius:1.5cqw; border:1px solid color-mix(in srgb,var(--tone) 28%,#191921);
+}
+.match .event-heading {color:var(--tone); margin:0}
+.match .event-heading svg {width:4cqw}
+.match .event-heading h2 {font-size:1.2em}
+.match .q-tag {font-size:.9em;color:#ddddec}
+.match .auction-split {grid-template-columns:1fr 1fr;gap:3cqw;align-items:center}
+.match .phase-timer {order:3;margin:0}
+.match .phase-timer div,.match .bid-history :is(h4,li),.match p {font-size:clamp(14px,1.9cqw,24px);color:var(--tone)}
+.match .bid-history li {padding:.7cqw 1.5cqw;color:#fff}
+.match .person-box b {font-size:1.6em}
+.match .nominees {margin:0;align-items:center}
+.match .nominees b {padding:.7cqw 1.5cqw}
+.match .cat-route {grid-template-columns:1fr auto 1fr;width:80%;margin-inline:auto;align-items:stretch}
+.match .person-box {align-content:center;overflow-wrap:anywhere}
+.match .cat-route>span {align-self:center}
+.match .cat-route>span {font-size:2em}
+.match .nominated {background:var(--glow);color:var(--tone)}
+@container(max-width:540px){.match .auction-split {grid-template-columns:1fr}}
 </style>
