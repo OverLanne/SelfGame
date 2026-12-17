@@ -1426,11 +1426,12 @@ async function close() {
           </button>
         </nav>
         <section class="builder-panel topic-panel" :key="round + draft.draft.topicMode">
-          <div class="section-heading">
-            <h2>{{ pooled ? 'Общий пул · ' + topicNames.count + ' из ' + Math.max(minimumTopics, topics.filter(t => !t.hidden).length) : 'Раунд ' + (round + 1) }}</h2>
+          <div class="section-heading" :class="{ 'pool-heading': pooled }">
+            <h2 v-if="pooled">Общий пул <span><i>· </i>{{ topicNames.count }} из {{ Math.max(minimumTopics, topics.filter(t => !t.hidden).length) }}</span></h2>
+            <h2 v-else>Раунд {{ round + 1 }}</h2>
+            <small v-if="pooled" class="favorite-count">Избранное <span><i>· </i>{{ favoriteCount }} из {{ minimumTopics }}</span></small>
             <button @click="pasteOpen = true">Вставить список…</button>
           </div>
-          <small v-if="pooled" class="favorite-count">Избранное · {{ favoriteCount }} из {{ minimumTopics }}</small>
           <p v-if="topicNames.duplicates.length" class="distribution-preview" role="status">
             Повторяются названия в строках {{ topicNames.duplicates.join(', ') }}. Переименуйте темы перед проверкой пака.
           </p>
@@ -1456,45 +1457,47 @@ async function close() {
       </div>
       <div class="topic-actions" :class="{ 'with-rounds': !pooled }">
         <button class="add-topic" :disabled="!remainingTopics || orderingTopics" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
-        <button class="primary next-rounds" :disabled="pooled && !topicNames.count && !hasEditableTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
       </div>
-      <aside class="builder-panel topic-guide" :aria-label="pooled ? 'Как работает общий пул' : 'Как устроены раунды'">
-        <template v-if="pooled">
-          <section>
-            <h3>Для запуска</h3>
-            <p>Минимум {{ topicLabel(minimumTopics) }} без повторов. На каждый раунд нужно {{ topicLabel(topicsPerRound) }}. При загрузке в игру незаполненные темы скроются.</p>
-          </section>
-          <section>
-            <h3>В игре</h3>
-            <p>Темы распределяются случайно. Избранные обязательно попадут на поле. Порядок в списке на жеребьёвку не влияет.</p>
-          </section>
-          <section>
-            <h3>При переходе к раундам</h3>
-            <p v-if="draft.automaticDistribution">Темы распределятся по порядку списка. Остаток достанется первым раундам.</p>
-            <p v-else>Сохранится текущая раскладка. Если изменить состав или порядок пула, темы распределятся заново.</p>
-            <ol class="guide-values">
-              <li v-for="(size, i) in draft.roundSizes" :key="i">Раунд {{ i + 1 }} <b>{{ topicLabel(size) }}</b></li>
-            </ol>
-          </section>
-        </template>
-        <template v-else>
-          <section>
-            <h3>Для запуска</h3>
-            <p>В каждом раунде нужно минимум {{ topicLabel(topicsPerRound) }} с разными названиями. Если готовых тем больше, игра выберет их случайно внутри раунда.</p>
-          </section>
-          <section>
-            <h3>{{ roundCount > 1 ? 'Перенос между раундами' : 'Порядок тем' }}</h3>
-            <p v-if="roundCount > 1">Потяните за шесть точек и отпустите тему на вкладке раунда. Можно и просто нажать на точки и выбрать раунд.</p>
-            <p v-else>Перетащите тему за шесть точек или выберите ручку клавишей Tab и перемещайте тему стрелками.</p>
-          </section>
-          <section>
-            <h3>Раунд {{ round + 1 }} · вопросы на тему</h3>
-            <p>В число сложных вопросов уже входит резерв для финала.</p>
-            <ul class="guide-values">
-              <li v-for="(difficulty, i) in difficulties" :key="difficulty">{{ difficultyLabel[difficulty] }} <b>{{ draft.roundQuotas[round][i] }}</b></li>
-            </ul>
-          </section>
-        </template>
+      <aside class="topic-sidebar" :aria-label="pooled ? 'Как работает общий пул' : 'Как устроены раунды'">
+        <div class="builder-panel topic-guide">
+          <template v-if="pooled">
+            <section>
+              <h3>Для запуска</h3>
+              <p>Минимум <strong>{{ topicLabel(minimumTopics) }}</strong> без повторов. На каждый раунд нужно <strong>{{ topicLabel(topicsPerRound) }}</strong>. При загрузке в игру незаполненные темы скроются.</p>
+            </section>
+            <section>
+              <h3>В игре</h3>
+              <p>Темы распределяются <strong>случайно</strong>. Избранные обязательно попадут на поле. Порядок в списке на жеребьёвку не влияет.</p>
+            </section>
+            <section>
+              <h3>При переходе к раундам</h3>
+              <p v-if="draft.automaticDistribution">Темы распределятся по порядку списка. Остаток достанется первым раундам.</p>
+              <p v-else>Сохранится текущая раскладка. Если изменить состав или порядок пула, темы распределятся заново.</p>
+              <ol class="guide-values">
+                <li v-for="(size, i) in draft.roundSizes" :key="i">Раунд {{ i + 1 }} <b>{{ topicLabel(size) }}</b></li>
+              </ol>
+            </section>
+          </template>
+          <template v-else>
+            <section>
+              <h3>Для запуска</h3>
+              <p>В каждом раунде нужно минимум <strong>{{ topicLabel(topicsPerRound) }}</strong> с разными названиями. Если готовых тем больше, игра выберет их случайно <strong>внутри раунда</strong>.</p>
+            </section>
+            <section>
+              <h3>{{ roundCount > 1 ? 'Перенос между раундами' : 'Порядок тем' }}</h3>
+              <p v-if="roundCount > 1">Потяните за шесть точек и отпустите тему <strong>на вкладке раунда</strong>. Можно и просто нажать на точки и выбрать раунд.</p>
+              <p v-else>Перетащите тему за шесть точек или выберите ручку клавишей Tab и перемещайте тему стрелками.</p>
+            </section>
+            <section>
+              <h3>Раунд {{ round + 1 }} · вопросы на тему</h3>
+              <p>В число сложных вопросов уже входит резерв для финала.</p>
+              <ul class="guide-values">
+                <li v-for="(difficulty, i) in difficulties" :key="difficulty">{{ difficultyLabel[difficulty] }} <b>{{ draft.roundQuotas[round][i] }}</b></li>
+              </ul>
+            </section>
+          </template>
+        </div>
+        <button class="primary next-rounds" :disabled="pooled && !topicNames.count && !hasEditableTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
       </aside>
     </div>
     <div v-else-if="step === 2" class="edit">
