@@ -30,6 +30,7 @@ struct Store {
     lobby: Lobby,
     path: PathBuf,
     photos: PathBuf,
+    media_types: Arc<Mutex<HashMap<String, &'static str>>>,
     writer: Arc<Semaphore>,
     readers: Arc<Semaphore>,
     archives: Arc<Semaphore>,
@@ -50,6 +51,7 @@ pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
         lobby,
         path,
         photos,
+        media_types: Arc::default(),
         writer: Arc::new(Semaphore::new(1)),
         readers: Arc::new(Semaphore::new(4)),
         archives: Arc::new(Semaphore::new(2)),
@@ -98,7 +100,7 @@ impl Store {
         &self,
         headers: HeaderMap,
         write: bool,
-        operation: impl FnOnce(Connection) -> Result<T, ApiError> + Send + 'static,
+        operation: impl FnOnce(Connection, &Store) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
         self.lobby.verify_host(&headers).await?;
         let pool = if write { &self.writer } else { &self.readers };
@@ -106,31 +108,87 @@ impl Store {
             .await
             .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "DRAFT_BUSY"))?
             .map_err(database)?;
-        let path = self.path.clone();
+        let store = self.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let conn = Connection::open(path).map_err(database)?;
+            let conn = Connection::open(&store.path).map_err(database)?;
             conn.busy_timeout(Duration::from_secs(3))
                 .map_err(database)?;
-            operation(conn)
+            operation(conn, &store)
         })
         .await
         .map_err(database)?
     }
+
+    fn load(&self, db: &Connection, id: Uuid) -> Result<Draft, ApiError> {
+        let body: Option<String> = db
+            .query_row(
+                "SELECT body FROM drafts WHERE id = ?",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(database)?;
+        let mut draft: Draft =
+            serde_json::from_str(&body.ok_or_else(missing)?).map_err(database)?;
+        layout::normalize(&mut draft);
+        // Asset IDs are content hashes. Avoid re-reading each header on every edit.
+        fix_media_types(&mut draft, |id| {
+            if let Some(mime) = self.media_types.lock().ok()?.get(id).copied() {
+                return Some(mime);
+            }
+            let mime = assets::media_type(&self.photos, id).ok()?;
+            let mut cache = self.media_types.lock().ok()?;
+            if cache.len() >= 8192 {
+                cache.clear();
+            }
+            cache.insert(id.to_owned(), mime);
+            Some(mime)
+        });
+        Ok(draft)
+    }
 }
 
-fn load(db: &Connection, id: Uuid) -> Result<Draft, ApiError> {
-    let body: Option<String> = db
-        .query_row(
-            "SELECT body FROM drafts WHERE id = ?",
-            [id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(database)?;
-    let mut draft: Draft = serde_json::from_str(&body.ok_or_else(missing)?).map_err(database)?;
-    layout::normalize(&mut draft);
-    Ok(draft)
+// Old drafts could identify AVIF as MP4 or MKV as WebM. Correct the view
+// without writing the user's draft until the next ordinary edit.
+fn fix_media_types(draft: &mut Draft, mut detect: impl FnMut(&str) -> Option<&'static str>) {
+    for card in draft
+        .topics
+        .iter_mut()
+        .chain(&mut draft.warmup.topics)
+        .flat_map(|t| &mut t.questions)
+    {
+        for (id, mime, clip, prompt) in [
+            (
+                &card.prompt_photo,
+                &mut card.prompt_mime,
+                &mut card.prompt_clip,
+                true,
+            ),
+            (
+                &card.answer_photo,
+                &mut card.answer_mime,
+                &mut card.answer_clip,
+                false,
+            ),
+        ] {
+            if !matches!(mime.as_deref(), None | Some("video/mp4" | "video/webm")) {
+                continue;
+            }
+            let Some(actual) = id.as_deref().and_then(&mut detect) else {
+                continue;
+            };
+            if mime.as_deref() != Some(actual) {
+                *mime = Some(actual.into());
+                if assets::is_picture(actual) {
+                    *clip = None;
+                    if prompt {
+                        card.cutoff_ms = None;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn view(draft: Draft) -> Value {
@@ -161,7 +219,7 @@ async fn create(
     Json(input): Json<Create>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let result = store
-        .access(headers, true, move |db| {
+        .access(headers, true, move |db, _| {
             let draft = Draft::new(trim_limit(input.title, 120)?);
             db.execute(
                 "INSERT INTO drafts(id, body, summary) VALUES (?, ?, ?)",
@@ -184,7 +242,9 @@ async fn read(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     store
-        .access(headers, false, move |db| Ok(Json(view(load(&db, id)?))))
+        .access(headers, false, move |db, store| {
+            Ok(Json(view(store.load(&db, id)?)))
+        })
         .await
 }
 
@@ -194,8 +254,8 @@ async fn read_question(
     headers: HeaderMap,
 ) -> Result<Json<Question>, ApiError> {
     store
-        .access(headers, false, move |db| {
-            let draft = load(&db, id)?;
+        .access(headers, false, move |db, store| {
+            let draft = store.load(&db, id)?;
             draft
                 .topics
                 .into_iter()
@@ -254,7 +314,7 @@ async fn list(
     headers: HeaderMap,
 ) -> Result<Json<LibraryPage>, ApiError> {
     store
-        .access(headers, false, move |db| {
+        .access(headers, false, move |db, _| {
             if let Some(ids) = query.ids {
                 let mut statement = db.prepare(
                     "SELECT summary, CASE WHEN summary IS NULL THEN body END FROM drafts WHERE id=?"
@@ -979,11 +1039,11 @@ async fn update(
 ) -> Result<Json<Value>, ApiError> {
     let photos = store.photos.clone();
     store
-        .access(headers, true, move |mut db| {
+        .access(headers, true, move |mut db, store| {
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(database)?;
-            let mut draft = load(&tx, id)?;
+            let mut draft = store.load(&tx, id)?;
             let key = params![id.to_string(), input.operation_id.to_string()];
             let previous: Option<i64> = tx
                 .query_row(
@@ -1069,8 +1129,8 @@ async fn export(
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "DRAFT_BUSY"))?;
     let revision = input.revision;
     let draft = store
-        .access(headers, false, move |db| {
-            let draft = load(&db, id)?;
+        .access(headers, false, move |db, store| {
+            let draft = store.load(&db, id)?;
             if draft.revision != revision {
                 return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
             }
@@ -1078,11 +1138,13 @@ async fn export(
         })
         .await?;
     let photos = store.photos.clone();
-    let (content, size) = archive::prepare(move |check| {
+    let ticketed = input.filename.is_some();
+    let (content, size, ends) = archive::prepare(move |check| {
         let _permit = permit;
         let file = archive::encode(draft, &photos, check)?;
         let size = file.metadata().map_err(database)?.len();
-        Ok((file, size))
+        let ends = ticketed.then(|| archive::file_ends(&file)).transpose()?;
+        Ok((file, size, ends))
     })
     .await?;
     if let Some(filename) = input.filename {
@@ -1102,9 +1164,12 @@ async fn export(
             tokio::time::sleep(Duration::from_secs(60)).await;
             prepared.lock().unwrap().remove(&ticket);
         });
-        return Ok(
-            Json(json!({"path": format!("/api/v1/drafts/{id}/exports/{ticket}")})).into_response(),
-        );
+        return Ok(Json(json!({
+            "path": format!("/api/v1/drafts/{id}/exports/{ticket}"),
+            "size": size,
+            "fileEnds": ends,
+        }))
+        .into_response());
     }
     archive::response(content, size, "pack.zip", download_permit).await
 }
@@ -1165,7 +1230,7 @@ async fn import(
     draft.id = Uuid::new_v4();
     draft.revision = 0;
     let result = store
-        .access(headers, true, move |db| {
+        .access(headers, true, move |db, _| {
             db.execute(
                 "INSERT INTO drafts(id, body, summary) VALUES (?, ?, ?)",
                 params![
@@ -1181,6 +1246,23 @@ async fn import(
     Ok((StatusCode::CREATED, Json(result)))
 }
 
+// Upload and preview only need existence, not a full draft and media migration.
+async fn require_draft(store: &Store, headers: HeaderMap, id: Uuid) -> Result<(), ApiError> {
+    store
+        .access(headers, false, move |db, _| {
+            let exists = db
+                .query_row(
+                    "SELECT 1 FROM drafts WHERE id = ?",
+                    [id.to_string()],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(database)?;
+            exists.ok_or_else(missing)
+        })
+        .await
+}
+
 async fn upload_photo(
     State(store): State<Store>,
     Path(id): Path<Uuid>,
@@ -1188,9 +1270,7 @@ async fn upload_photo(
     body: Body,
 ) -> Result<(StatusCode, Json<assets::Media>), ApiError> {
     let permit = store.archive_slot(&headers).await?;
-    store
-        .access(headers, false, move |db| load(&db, id).map(|_| ()))
-        .await?;
+    require_draft(&store, headers, id).await?;
     let photos = store.photos.clone();
     let input = archive::receive_limited(body, &photos, assets::MEDIA_LIMIT).await?;
     let media = archive::prepare(move |check| {
@@ -1210,19 +1290,7 @@ async fn preview_photo(
     Path((id, photo)): Path<(Uuid, String)>,
     headers: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
-    store
-        .access(headers.clone(), false, move |db| {
-            let exists = db
-                .query_row(
-                    "SELECT 1 FROM drafts WHERE id = ?",
-                    [id.to_string()],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map_err(database)?;
-            exists.ok_or_else(missing)
-        })
-        .await?;
+    require_draft(&store, headers.clone(), id).await?;
     assets::serve(&store.photos, &photo, &headers).await
 }
 
@@ -1506,6 +1574,35 @@ mod tests {
             }],
         });
         (draft, question_id)
+    }
+
+    #[test]
+    fn old_draft_fixes_avif_on_either_side_without_changing_video_timings() {
+        let (mut draft, _) = recording_draft();
+        let card = &mut draft.topics[0].questions[0];
+        card.prompt_mime = Some("video/mp4".into());
+        card.cutoff_ms = Some(1000);
+        card.answer_photo = Some("photo".into());
+        card.answer_mime = Some("video/mp4".into());
+        let mut reversed = card.clone();
+        reversed.prompt_photo = Some("photo".into());
+        reversed.answer_photo = Some("recording".into());
+        reversed.answer_mime = Some("video/webm".into());
+        draft.topics[0].questions.push(reversed);
+        fix_media_types(&mut draft, |id| {
+            Some(if id == "photo" {
+                "image/avif"
+            } else {
+                "video/mp4"
+            })
+        });
+        let cards = &draft.topics[0].questions;
+        assert_eq!(cards[0].prompt_mime.as_deref(), Some("video/mp4"));
+        assert_eq!(cards[0].cutoff_ms, Some(1000));
+        assert_eq!(cards[0].answer_mime.as_deref(), Some("image/avif"));
+        assert_eq!(cards[1].prompt_mime.as_deref(), Some("image/avif"));
+        assert_eq!(cards[1].cutoff_ms, None);
+        assert_eq!(cards[1].answer_mime.as_deref(), Some("video/mp4"));
     }
 
     #[test]

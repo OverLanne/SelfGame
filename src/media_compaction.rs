@@ -2,6 +2,7 @@ use crate::lobby::ApiError;
 use std::{
     ffi::OsStr,
     fs::File,
+    io::Read,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -13,6 +14,9 @@ fn run(
     stdout: Stdio,
     check: &dyn Fn() -> Result<(), ApiError>,
 ) -> bool {
+    if check().is_err() {
+        return false;
+    }
     let Ok(mut child) = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -67,6 +71,22 @@ fn profile(
     Some((duration, streams))
 }
 
+// Only try WebP for simple 8-bit RGB(A) PNGs. An immediate IDAT excludes
+// APNG control chunks, colour profiles and transparency keys before the pixels.
+fn plain_png(source: &Path) -> Option<bool> {
+    let mut header = [0; 41];
+    File::open(source).ok()?.read_exact(&mut header).ok()?;
+    let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+    Some(
+        &header[8..16] == b"\0\0\0\x0dIHDR"
+            && header[24] == 8
+            && matches!(header[25], 2 | 6)
+            && &header[37..41] == b"IDAT"
+            && width.checked_mul(height)? <= 16_000_000,
+    )
+}
+
 pub fn smaller_file(
     source: &Path,
     mime: &str,
@@ -77,15 +97,32 @@ pub fn smaller_file(
     if !(32 * 1024..=64 * 1024 * 1024).contains(&size) {
         return None;
     }
-    let work = tempfile::tempdir().ok()?;
-    let output = work.path().join(match mime {
+    let filename = match mime {
+        "image/jpeg" => "compact.jpg",
         "image/png" => "compact.png",
         "audio/wav" => "compact.mp3",
         "video/mp4" => "compact.mp4",
         _ => return None,
-    });
-    if mime == "image/png" {
+    };
+    let work = tempfile::tempdir().ok()?;
+    let mut output = work.path().join(filename);
+    if mime == "image/jpeg" {
+        // Rebuild entropy tables without changing pixels, orientation or ICC data.
         if !run(
+            "jpegtran",
+            &[
+                "-copy".as_ref(),
+                "all".as_ref(),
+                "-optimize".as_ref(),
+                source.as_os_str(),
+            ],
+            File::create(&output).ok()?.into(),
+            check,
+        ) {
+            return None;
+        }
+    } else if mime == "image/png" {
+        let png_ready = run(
             "oxipng",
             &[
                 "-o".as_ref(),
@@ -96,9 +133,34 @@ pub fn smaller_file(
             ],
             Stdio::null(),
             check,
-        ) {
-            return None;
+        );
+        let mut best = png_ready.then_some(output);
+        if plain_png(source).unwrap_or(false) {
+            let webp = work.path().join("compact.webp");
+            if run(
+                "cwebp",
+                &[
+                    "-lossless".as_ref(),
+                    "-exact".as_ref(),
+                    "-metadata".as_ref(),
+                    "all".as_ref(),
+                    source.as_os_str(),
+                    "-o".as_ref(),
+                    webp.as_os_str(),
+                ],
+                Stdio::null(),
+                check,
+            ) {
+                let previous_size = best
+                    .as_ref()
+                    .and_then(|p| p.metadata().ok())
+                    .map_or(size, |m| m.len());
+                if webp.metadata().ok()?.len() < previous_size {
+                    best = Some(webp);
+                }
+            }
         }
+        output = best?;
     } else {
         let video = mime == "video/mp4";
         let mut args: Vec<&OsStr> = ["-nostdin", "-v", "error", "-xerror", "-i"]

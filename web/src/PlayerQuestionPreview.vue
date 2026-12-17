@@ -52,9 +52,21 @@ const labels = {
 .builder-preview-dialog .dialog-title-actions { margin-left:auto; }
 .preview-layout { min-height:min(var(--preview-height,440px),calc(100dvh - 205px)); display:grid; grid-template-columns:minmax(0,1fr) 260px; gap:14px; align-items:start; }
 .preview-with-media { --preview-height: 530px; }
-.preview-stage { display:grid; align-content:start; gap:10px; min-width:0; }
+.preview-stage { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:10px; min-width:0; }
 .preview-stage .player-question-card { grid-column:1; }
 .preview-stage .player-question-card h1 { font-size:24px; }
+/* Keep the full frame visible before playback, while paused and after reveal. */
+.preview-stage .player-question-media .media-view :is(img,video) {
+  height:min(270px,36dvh); max-height:none; margin:0; object-fit:contain; background:#0e0e13;
+}
+.preview-stage .player-question-media .audio-controls { flex-wrap:wrap; padding-bottom:10px; }
+.preview-stage .audio-controls input { flex:1 1 80px; }
+.preview-stage .player-question-media figcaption { flex-wrap:wrap; }
+@media(min-width:721px) and (max-height:760px) {
+  .preview-stage:has(.preview-buzzer) .player-question-media .media-view :is(img,video) {
+    height:clamp(110px,calc(100dvh - 485px),36dvh);
+  }
+}
 .preview-buzzer,.preview-controls { background:#15151b; border:1px solid #373742; border-radius:12px; padding:16px; }
 .preview-buzzer { display:flex; align-items:center; justify-content:center; gap:22px; min-height:126px; }
 .preview-buzzer .player-signal-button { width:88px; height:88px; flex:none; font-size:13px; padding:0; }

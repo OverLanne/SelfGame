@@ -594,6 +594,42 @@ test('Общий экран показывает ставку, билет, об�
   assert.deepEqual(captions,[['Музыка'],['Музыка'],[],[],[],[]])
 })
 
+test('Общий экран меняет вложение вместе с текстом ответа после сворачивания портрета', async t => {
+  const { page, show, question } = await openDisplayScenario(t)
+  await page.route('**/media/**', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"/>',
+  }))
+  const verdict = { player:'0', correct:true, delta:600 }
+  const face = { ...question, promptPhoto:'prompt', promptMime:'image/png' }
+  show('review', { verdict, question:face })
+  await page.locator('.display-deck.right').waitFor()
+  show('review', { verdict, publicAnswer:true, question:{
+    ...face, answer:'Четыре', answerPhoto:'answer', answerMime:'image/png',
+  } })
+  const closing = page.locator('.display-deck:not(.right):has(.answer-rail.right)')
+  await closing.waitFor()
+  assert.match(await page.locator('.display-question-media img').getAttribute('src'), /media\/prompt/)
+  await page.locator('.solution').getByText('Четыре').waitFor()
+  assert.match(await page.locator('.display-question-media img').getAttribute('src'), /media\/answer/)
+})
+
+test('Раздача следует за прокруткой и завершается при включении ограничения движения', async t => {
+  const { page, show } = await openDisplayScenario(t)
+  show('reading', {})
+  const layer = page.locator('.deck-flight')
+  await layer.evaluate(el => {
+    el.getAnimations({subtree:true}).forEach(animation => animation.pause())
+    document.body.style.minHeight = '200vh'
+    window.scrollBy(0, 50)
+  })
+  await page.waitForFunction(() => document.querySelector('.deck-flight')?.getBoundingClientRect().top === -50)
+  await page.emulateMedia({ reducedMotion:'reduce' })
+  await layer.waitFor({state:'detached'})
+  show('review', { publicAnswer:true, question:{ topic:'Музыка', prompt:'Вопрос', answer:'Ответ', points:600 } })
+  await page.locator('.solution').waitFor()
+  assert.equal(await layer.count(), 0)
+})
+
 test('Тизеры показывают цену поля отдельно от удвоенной награды', async t => {
   const { page, show } = await openDisplayScenario(t)
   for (const [kind, title, rule] of [

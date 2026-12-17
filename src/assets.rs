@@ -62,8 +62,36 @@ fn mime(data: &[u8]) -> Result<&'static str, ApiError> {
             Some(b"matroska") => Ok(MATROSKA_MIME),
             _ => Err(unsupported()),
         },
-        bytes if bytes.get(4..8) == Some(b"ftyp") => Ok("video/mp4"),
+        bytes if bytes.get(4..8) == Some(b"ftyp") => iso_media_type(bytes),
         _ => Err(unsupported()),
+    }
+}
+
+// AVIF and MP4 share the ISO base media container. Read only aligned brands
+// inside ftyp, skipping the minor version and any following boxes.
+fn iso_media_type(data: &[u8]) -> Result<&'static str, ApiError> {
+    let size = u32::from_be_bytes(*data.first_chunk().ok_or_else(unsupported)?);
+    let (start, end) = match size {
+        1 => {
+            let extended = data[8..].first_chunk().ok_or_else(unsupported)?;
+            (
+                16,
+                usize::try_from(u64::from_be_bytes(*extended)).map_err(|_| unsupported())?,
+            )
+        }
+        0 => (8, data.len()),
+        _ => (8, size as usize),
+    };
+    let brands = data
+        .get(start..end)
+        .filter(|b| b.len() >= 8 && b.len() % 4 == 0)
+        .ok_or_else(unsupported)?;
+    let (brands, _) = brands.as_chunks::<4>();
+    let is_avif = |brand: &[u8; 4]| matches!(brand, b"avif" | b"avis");
+    if is_avif(&brands[0]) || brands[2..].iter().any(is_avif) {
+        Ok("image/avif")
+    } else {
+        Ok("video/mp4")
     }
 }
 
@@ -240,6 +268,24 @@ pub async fn serve(folder: &Path, id: &str, headers: &HeaderMap) -> Result<Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avif_brands_are_scoped_to_the_file_type_box() {
+        for header in [
+            &b"\0\0\0\x10ftypavif\0\0\0\0"[..],
+            b"\0\0\0\x10ftypavis\0\0\0\0",
+            b"\0\0\0\x14ftypmif1\0\0\0\0avif",
+            b"\0\0\0\x01ftyp\0\0\0\0\0\0\0\x18avif\0\0\0\0",
+        ] {
+            assert_eq!(mime(header).unwrap(), "image/avif");
+        }
+        assert_eq!(mime(b"\0\0\0\x10ftypisomavifavif").unwrap(), "video/mp4");
+        assert!(mime(b"\0\0\0\x18ftypavif").is_err());
+        assert!(mime(b"\0\0\0\x01ftyp").is_err());
+        let oversized = &b"\0\0\0\x10ftypavif\0\0\0\0"[..];
+        let data = Read::chain(oversized, std::io::repeat(0).take(PHOTO_LIMIT as u64));
+        assert!(copy_and_hash(data, std::io::sink(), MEDIA_LIMIT, &|| Ok(())).is_err());
+    }
 
     #[test]
     fn distinguishes_matroska_and_webm_by_the_ebml_document_type() {

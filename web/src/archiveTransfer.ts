@@ -35,11 +35,14 @@ export interface SaveHandle {
   createWritable(): Promise<WritableStream<Uint8Array<ArrayBuffer>>>
 }
 export interface ArchiveJob {
+  successMotion: 'relay' | 'tear' | 'seal'
   kind: 'export' | 'import'
   name: string
   summary: string
   stage: number
   bytes: number
+  filesWritten?: number
+  filesTotal?: number
   total: number
   state: 'running' | 'done' | 'download' | 'error' | 'cancelled'
   error: string
@@ -47,10 +50,14 @@ export interface ArchiveJob {
 
 export async function exportZip(job: ArchiveJob, path: string, revision: number, handle: SaveHandle | undefined, signal: AbortSignal) {
   job.stage = 1
+  const ticket = await api<{ path: string; size?: number; fileEnds?: number[] }>(
+    path + '/exports', { revision, filename: job.name }, 'POST', { signal, timeoutMs: preparationMs })
+  signal.throwIfAborted()
+  const ends = ticket.fileEnds ?? []
+  job.total = ticket.size ?? 0
+  job.filesTotal = ends.length
   if (!handle) {
     // Native downloads are owned by the browser. We can only confirm handoff.
-    const ticket = await api<{ path: string }>(path + '/exports', { revision, filename: job.name }, 'POST', { signal, timeoutMs: preparationMs })
-    signal.throwIfAborted()
     const link = document.createElement('a')
     link.href = ticket.path
     link.download = job.name
@@ -59,13 +66,11 @@ export async function exportZip(job: ArchiveJob, path: string, revision: number,
     job.state = 'download'
     return
   }
-  await transfer(signal, preparationMs, async (deadline, reset) => {
-    const response = await fetch('/api/v1' + path + '/exports', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ revision }), signal: deadline,
-    })
+  await transfer(signal, transferIdleMs, async (deadline, reset) => {
+    const response = await fetch(ticket.path, { signal: deadline })
     if (!response.ok || !response.body) throw new ApiError(response.status, 'EXPORT_FAILED')
-    job.total = Number(response.headers.get('content-length')) || 0
+    job.total = job.total || Number(response.headers.get('content-length')) || 0
+    job.filesWritten = 0
     job.stage = 2
     reset(transferIdleMs)
     let destination
@@ -79,27 +84,46 @@ export async function exportZip(job: ArchiveJob, path: string, revision: number,
       await destination.abort(deadline.reason)
       throw deadline.reason
     }
-    // Preserve stream backpressure. The final 100% is reserved for a successful close.
+    // Count acknowledged writes only. Closing the destination commits the ZIP.
+    const writer = destination.getWriter()
+    // pipeTo waits for pending sink writes before propagating cancellation.
+    // Signal the file writer directly too, so a stalled write gets the abort.
+    const abortWriter = () => { void writer.abort(deadline.reason).catch(() => {}) }
+    deadline.addEventListener('abort', abortWriter, { once: true })
+    let files = 0
     let bytes = 0
     let lastUpdate = 0
-    const meter = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
-      transform(chunk, controller) {
+    const sink = new WritableStream<Uint8Array<ArrayBuffer>>({
+      async write(chunk) {
+        await writer.write(chunk)
+        deadline.throwIfAborted()
         bytes += chunk.byteLength
+        while (files < ends.length && ends[files] <= bytes) files++
         const now = performance.now()
-        if (now - lastUpdate >= 80) {
+        if (now - lastUpdate >= 80 || files !== job.filesWritten || bytes === job.total) {
           reset(transferIdleMs)
           job.bytes = bytes
+          job.filesWritten = files
           lastUpdate = now
         }
-        controller.enqueue(chunk)
       },
-      flush() {
+      async close() {
+        deadline.throwIfAborted()
         if (job.total && bytes !== job.total) throw new Error('Incomplete archive')
-        reset(transferIdleMs)
         job.bytes = bytes
+        reset(transferIdleMs)
+        await writer.close()
       },
     })
-    await response.body.pipeThrough(meter).pipeTo(destination, { signal: deadline })
+    try {
+      await response.body.pipeTo(sink, { signal: deadline })
+    } catch (error) {
+      if (!deadline.aborted) void writer.abort(error).catch(() => {})
+      throw error
+    } finally {
+      deadline.removeEventListener('abort', abortWriter)
+      writer.releaseLock()
+    }
   })
   job.state = 'done'
 }

@@ -1385,7 +1385,10 @@ impl Game {
                 cell.used = true;
                 let event = cell.event;
                 self.selection = (row, column);
-                self.cat_sender = self.chooser.clone().filter(|_| matches!(event, Some(Event::Cat)));
+                self.cat_sender = self
+                    .chooser
+                    .clone()
+                    .filter(|_| matches!(event, Some(Event::Cat)));
                 self.buzz_left_ms = None;
                 self.speaker = None;
                 self.exclusive = None;

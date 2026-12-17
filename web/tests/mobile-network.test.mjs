@@ -484,6 +484,22 @@ test('Фоновая запись ZIP сохраняет выбранную ве
     return (await response.json()).draft.title
   })
   assert.equal(original, 'Исходный пак')
+
+  // A background completion pops even when the foreground effect would be the relay.
+  await page.evaluate(() => {
+    window.finishFile = undefined
+    Math.random = () => 0.1
+  })
+  await page.locator('.archive-button').click()
+  await button('Сохранить').click()
+  await page.waitForFunction(() => !!window.finishFile)
+  await button('Скрыть').click()
+  await page.locator('[data-motion="relay"] .archive-circle.visible').waitFor()
+  await page.evaluate(() => window.finishFile())
+  await page.locator('.archive-toast').getByText('Архив сохранён').waitFor()
+  await page.locator('.burst-dot').first().waitFor()
+  await page.locator('.archive-layer').waitFor({ state: 'detached' })
+  assert.equal(await title.inputValue(), 'Новая версия')
 })
 
 test('Фоновый импорт сохраняет открытый редактор, обычное скачивание передаёт ZIP браузеру', { timeout: 25000 }, async t => {
@@ -512,11 +528,17 @@ test('Фоновый импорт сохраняет открытый редак
   await page.locator('.archive-toast').getByText('Пак добавлен в библиотеку').waitFor()
   assert.equal(await name.inputValue(), 'Другой пак')
   await page.locator('.archive-button').click()
+  const cover = page.getByRole('dialog', { name: 'Скачать архив' })
+  const filename = cover.getByLabel('Имя файла')
+  assert.equal(await filename.inputValue(), 'Другой пак')
+  assert.equal(await cover.locator('.filename-row').evaluate(el => el.clientWidth), 482)
+  await filename.fill('Другой пак.zip')
   const downloaded = page.waitForEvent('download')
   await button('Скачать ZIP').click()
   const file = await downloaded
   assert.equal(await file.failure(), null)
   assert.equal(file.suggestedFilename(), 'Другой пак.zip')
+  assert.equal(await page.locator('.archive-modal form').count(), 0)
   await page.getByText('Скачивание передано браузеру').waitFor()
   await button('Готово').click()
   await button('К списку паков').click()
@@ -543,6 +565,8 @@ test('При ошибке экспорта можно повторить, све
     return route.abort()
   })
   await page.locator('.archive-button').click()
+  const cover = page.locator('.archive-cover')
+  assert.equal(await cover.evaluate(el => el.scrollWidth - el.clientWidth), 0)
   await button('Скачать ZIP').click()
   const panel = page.locator('.archive-panel')
   await panel.getByText('Не удалось сохранить архив', { exact: true }).waitFor()
@@ -576,7 +600,7 @@ test('Зависшая передача ZIP прерывается по безд
     const send = window.fetch
     let downloads = 0
     window.fetch = (...args) => {
-      if (String(args[0]).endsWith('/exports') && ++downloads === 1) {
+      if (String(args[0]).includes('/exports/') && ++downloads === 1) {
         return Promise.resolve(new Response(new ReadableStream({
           start(controller) { controller.enqueue(new Uint8Array([80, 75])) },
           cancel() { window.readerStopped = true },
@@ -641,12 +665,23 @@ test('Зависшая отправка ZIP останавливается, по
   assert.equal(await page.locator('.archive-modal').count(), 0)
 })
 
-async function mediaEditor(t, quiz = false) {
+async function mediaEditor(t, quiz = false, nativeDownload = false, slowWriter = false) {
   const { url, cleanup } = await startServer(t)
   const browser = await chromium.launch()
   cleanup.push(() => browser.close())
   const page = await browser.newPage(quiz ? { hasTouch: true, viewport: { width: 390, height: 844 } } : {})
   page.setDefaultTimeout(4000)
+  if (slowWriter) await page.addInitScript(() => {
+    window.pendingWrite = -1
+    const hold = () => new Promise(resolve => {
+      window.pendingWrite++
+      window.acknowledge = resolve
+    })
+    window.showSaveFilePicker = async () => ({
+      createWritable: async () => new WritableStream({ write: hold, close: hold }),
+    })
+  })
+  if (nativeDownload) await page.addInitScript(() => { window.showSaveFilePicker = undefined })
   await page.goto(url.href)
   await page.getByRole('button', { name: 'Конструктор' }).click()
   await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
@@ -694,6 +729,112 @@ async function mediaEditor(t, quiz = false) {
   }
   return { page, editor, prompt, answer, uploads, swaps, errors, attach }
 }
+
+test('AVIF на обеих сторонах карточки остаётся фото после экспорта и импорта', async t => {
+  const { page, prompt, answer, uploads } = await mediaEditor(t, false, true)
+  const photo = await readFile(new URL('./fixtures/photo.avif', import.meta.url))
+  const dialog = page.locator('.builder-media-dialog')
+  for (const side of [prompt, answer]) {
+    await side.locator('[data-media-side] .attach-media').click()
+    const chosen = page.waitForEvent('filechooser')
+    await dialog.getByRole('button', { name: /Фото/ }).click()
+    const picker = await chosen
+    assert.match(await picker.element().getAttribute('accept'), /image\/avif/)
+    await picker.setFiles({ name: 'Тест.AVIF', mimeType: side === prompt ? '' : 'image/avif', buffer: photo })
+    await dialog.getByText('image/avif').waitFor()
+    await dialog.getByRole('button', { name: 'Сохранить' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(await side.locator('.attachment-meta small').innerText(), 'Изображение · AVIF')
+    const thumb = side.locator('.attachment-thumb img')
+    assert.equal(await thumb.evaluate(async img => { await img.decode(); return img.naturalWidth }), 64)
+    const response = await page.request.get(new URL(await thumb.getAttribute('src'), page.url()).href)
+    assert.equal(response.headers()['content-type'], 'image/avif')
+    assert.deepEqual(await response.body(), photo)
+  }
+  assert.ok(uploads.length)
+  await page.locator('.archive-button').click()
+  const downloaded = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Скачать ZIP' }).click()
+  const data = await readFile(await (await downloaded).path())
+  const imported = await page.request.post(new URL('/api/v1/drafts/import', page.url()).href, { data })
+  assert.equal(imported.status(), 201)
+  const { draft } = await imported.json()
+  const card = draft.topics.flatMap(topic => topic.questions).find(q => q.promptMime === 'image/avif')
+  assert.equal(card.answerMime, 'image/avif')
+  assert.equal(card.promptPhoto, card.answerPhoto)
+})
+
+test('Старый сервер не может заменить AVIF видеозаписью при сохранении', async t => {
+  const { page, prompt } = await mediaEditor(t)
+  await page.route('**/drafts/*/assets', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), mime: 'video/mp4' } })
+  }, { times: 1 })
+  await prompt.locator('[data-media-side] .attach-media').click()
+  const dialog = page.locator('.builder-media-dialog')
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'фото.avif', mimeType: 'application/octet-stream',
+    buffer: await readFile(new URL('./fixtures/photo.avif', import.meta.url)),
+  })
+  await dialog.getByText('image/avif').waitFor()
+  const save = dialog.getByRole('button', { name: 'Сохранить' })
+  await save.click()
+  await dialog.getByText(/Сервер распознал AVIF как видео/).waitFor()
+  assert.equal(await prompt.locator('.attachment-tile').count(), 0)
+  await save.click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await prompt.locator('.attachment-meta small').innerText(), 'Изображение · AVIF')
+})
+
+test('Превью игрока показывает видео и GIF целиком на обеих сторонах вопроса', { timeout: 30000 }, async t => {
+  const { page, prompt, answer, errors } = await mediaEditor(t)
+  for (const [side, file] of [[prompt, 'wide.gif'], [answer, 'portrait.webm']]) {
+    await side.locator('[data-media-side] .attach-media').click()
+    const dialog = page.locator('.builder-media-dialog')
+    await dialog.locator('input[type=file]').setInputFiles(fileURLToPath(new URL('./fixtures/' + file, import.meta.url)))
+    await dialog.getByRole('button', { name: 'Сохранить' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+  }
+  const preview = page.locator('.builder-preview-dialog')
+  async function checkFrame(tag) {
+    const media = preview.locator('.preview-stage .player-question-media ' + tag)
+    await media.waitFor()
+    await page.waitForFunction(tag => {
+      const el = document.querySelector('.preview-stage .player-question-media ' + tag)
+      return el?.videoWidth || el?.naturalWidth
+    }, tag)
+    const check = () => media.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const view = el.closest('figure').getBoundingClientRect()
+      return getComputedStyle(el).objectFit === 'contain' && rect.width > 0 && rect.height > 0 &&
+        rect.left >= view.left && rect.right <= view.right && rect.top >= view.top && rect.bottom <= view.bottom
+    })
+    assert.ok(await check(), tag)
+    assert.ok(await preview.evaluate(el => el.scrollWidth <= el.clientWidth))
+    if (tag === 'video') {
+      await preview.locator('.player-video-start').click()
+      await page.waitForFunction(() => document.querySelector('.preview-stage video')?.currentTime > 0)
+      assert.ok(await check())
+      await media.evaluate(el => el.pause())
+      assert.ok(await check())
+    }
+  }
+  for (const swapped of [false, true]) {
+    if (swapped) await prompt.locator('.attachment-swap').click()
+    await page.getByRole('button', { name: 'Превью', exact: true }).click()
+    await preview.getByRole('button', { name: 'Игрок', exact: true }).click()
+    for (const [width, height] of [[1280, 720], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await preview.getByRole('button', { name: 'Показать вопрос' }).click()
+      await checkFrame(swapped ? 'video' : 'img')
+      await preview.getByRole('button', { name: 'Показать ответ' }).click()
+      await checkFrame(swapped ? 'img' : 'video')
+    }
+    await preview.getByRole('button', { name: 'Вернуться к редактированию' }).click()
+    await page.setViewportSize({ width: 1280, height: 720 })
+  }
+  assert.deepEqual(errors, [])
+})
 
 async function assertDragIdle(area) {
   const idle = await area.evaluate(async el => {
@@ -1341,4 +1482,48 @@ test('Единые темы распределяются из пула, пере
   await tabs.first().click()
   await page.waitForFunction(value => document.querySelector('#topic-field-2').value === value, d + '!')
   assert.deepEqual(await names(), [c,'5',d + '!',''])
+})
+
+test('Счётчик ZIP следует за подтверждёнными записями и ждёт закрытия файла', { timeout: 20000 }, async t => {
+  const { page, prompt, answer, attach, errors } = await mediaEditor(t, false, false, true)
+  await attach(prompt, '#a33')
+  await attach(answer, '#335')
+  // Deliver the actual ZIP in three chunks, ending at the two media boundaries and EOF.
+  await page.evaluate(() => {
+    const send = window.fetch
+    let ends
+    window.fetch = async (...args) => {
+      const response = await send(...args)
+      if (String(args[0]).endsWith('/exports')) ends = (await response.clone().json()).fileEnds
+      if (!String(args[0]).includes('/exports/')) return response
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, ends[0]))
+          controller.enqueue(bytes.slice(ends[0], ends[1]))
+          controller.enqueue(bytes.slice(ends[1]))
+          controller.close()
+        },
+      }), { headers: response.headers })
+    }
+  })
+  await page.locator('.archive-button').click()
+  await page.locator('.archive-cover .download').click()
+  const panel = page.locator('.archive-panel')
+  for (let n = 0; n <= 3; n++) {
+    await page.waitForFunction(index => window.pendingWrite === index, n)
+    await panel.getByText('Записано файлов ' + n + ' из 3').waitFor()
+    const percent = Number(await panel.getByRole('progressbar').getAttribute('aria-valuenow'))
+    if (n === 0) assert.equal(percent, 0)
+    else if (n === 3) assert.equal(percent, 99)
+    else assert.ok(percent > 0 && percent < 99)
+    await page.evaluate(() => window.acknowledge())
+  }
+  await panel.getByText('Архив сохранён').waitFor()
+  assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'), '100')
+  await panel.getByText(/Готово · 3 файла/).waitFor()
+  await page.locator('.settled.finished .archive-ticket').waitFor()
+  await panel.getByRole('button', { name: 'Готово' }).click()
+  await panel.waitFor({ state: 'detached' })
+  assert.deepEqual(errors, [])
 })

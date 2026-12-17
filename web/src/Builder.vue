@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import RoundGrid from './RoundGrid.vue'
 import UiToast from './UiToast.vue'
+import ArchiveCover from './ArchiveCover.vue'
 import ArchiveProgress from './ArchiveProgress.vue'
 import { archiveTimeoutMs, exportZip, importZip, type ArchiveJob, type SaveHandle } from './archiveTransfer'
 import { optionLabel, quantity } from './gameLabels'
@@ -32,7 +33,12 @@ let libraryRequest: AbortController | undefined
 const archiveInput = ref<HTMLInputElement>()
 const duration = ref<number>()
 const videoTypes = 'video/mp4,video/webm,video/x-matroska,video/matroska,.mp4,.webm,.mkv'
-const fileTypes = 'image/png,image/jpeg,image/gif,image/webp,audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg,' + videoTypes
+const mediaByExtension: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif',
+  wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska',
+}
+const photoTypes = 'image/png,image/jpeg,image/webp,image/avif,.png,.jpg,.jpeg,.webp,.avif'
+const fileTypes = photoTypes + ',image/gif,audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg,' + videoTypes
 // Draft snapshots are replaced after each server edit. Local form fields have their own refs.
 const draft = shallowRef<DraftView>()
 const step = ref(0)
@@ -374,7 +380,7 @@ const conflict = ref(false)
 const compared = shallowRef<DraftView>()
 const autosaveFailed = ref(false)
 const exportOpen = ref(false)
-const exportName = ref('')
+const cover = ref<InstanceType<typeof ArchiveCover>>()
 const promptMime = computed(() => current.value?.question?.promptMime)
 const canReusePrompt = computed(() => !!current.value?.question?.promptPhoto && !!promptMime.value && !promptMime.value.startsWith('image/'))
 const otherVersion = computed(() => compared.value?.draft.topics.find(item => item.id === topicId.value)?.questions.find(question => question.id === current.value?.question?.id))
@@ -404,7 +410,7 @@ function useServerVersion() {
 const mediaInput = ref<HTMLInputElement>()
 const mediaAccept = ref(fileTypes)
 const mediaKinds = [
-  { label: 'Фото', formats: 'Изображение', accept: 'image/png,image/jpeg,image/webp' },
+  { label: 'Фото', formats: 'Изображение', accept: photoTypes },
   { label: 'GIF', formats: 'Анимация', accept: 'image/gif' },
   { label: 'Аудио', formats: 'Звуковая запись', accept: 'audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg' },
   { label: 'Видео', formats: 'Видеозапись', accept: videoTypes },
@@ -497,7 +503,14 @@ async function saveMedia() {
     saving.value = true
     error.value = ''
     try {
-      const photoId = pending.file ? await uploadMedia(pending.file) : pending.id
+      const uploaded = pending.file ? await uploadMedia(pending.file) : undefined
+      if (uploaded && uploaded.mime.split('/')[0] !== pending.mime.split('/')[0]) {
+        error.value = pending.mime === 'image/avif' && uploaded.mime === 'video/mp4'
+          ? 'Сервер распознал AVIF как видео. Перезапустите обновлённый сервер и откройте конструктор заново.'
+          : 'Тип файла отличается от предпросмотра. Проверьте формат и расширение файла.'
+        return
+      }
+      const photoId = uploaded?.id ?? pending.id
       if (!current.value.question && !await patch('upsertQuestion', {
         topicId: topic.value.id, questionId: newId(), difficulty: current.value.difficulty, slot: current.value.slot,
       })) return
@@ -971,13 +984,13 @@ function photoPath(id: string) {
   return '/api/v1' + path.value + '/assets/' + id
 }
 
-async function readMedia(file: File, isMatroska: boolean) {
+async function readMedia(file: Blob) {
   // Storage validates the container even when this browser cannot preview its tracks.
-  if (isMatroska) {
+  if (file.type === 'video/x-matroska') {
     if (file.size > 250 * 1024 * 1024) throw new Error('Media size')
     return
   }
-  if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
+  if (file.type.startsWith('image/')) {
     if (file.size > 8 * 1024 * 1024) throw new Error('Image size')
     const image = new Image()
     const source = URL.createObjectURL(file)
@@ -1022,13 +1035,13 @@ async function attachSelectedMedia(event: Event) {
   error.value = ''
   try {
     const extension = file.name.split('.').at(-1)?.toLowerCase() ?? ''
-    const isMatroska = extension === 'mkv' || /^(video|application)\/(x-)?matroska$/.test(file.type)
-    await readMedia(file, isMatroska)
+    const mime = Object.hasOwn(mediaByExtension, extension) ? mediaByExtension[extension]
+      : /^(video|application)\/(x-)?matroska$/.test(file.type) ? 'video/x-matroska' : file.type
+    // File pickers can report an empty or generic MIME. Slice shares the underlying bytes.
+    const preview = mime === file.type ? file : file.slice(0, file.size, mime)
+    await readMedia(preview)
     clearPendingMedia()
-    const mime = isMatroska ? 'video/x-matroska' : file.type || ({
-      wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
-    } as Record<string, string>)[extension]
-    pendingMedia.value = { file, mime, id: URL.createObjectURL(file) }
+    pendingMedia.value = { file, mime, id: URL.createObjectURL(preview) }
   } catch {
     error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.'
   } finally {
@@ -1040,8 +1053,7 @@ async function uploadMedia(file: File) {
   return await withRequestDeadline(async signal => {
     const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file, signal })
     if (!response.ok) throw new Error('Upload')
-    const { id } = await response.json() as { id: string }
-    return id
+    return await response.json() as { id: string; mime: string }
   }, { timeoutMs: archiveTimeoutMs })
 }
 
@@ -1138,7 +1150,8 @@ function startArchive(kind: ArchiveJob['kind'], name: string, total = 0) {
   archiveKey++
   minimized.value = !active
   retryArchive.value = undefined
-  archive.value = { kind, name, stage: 0, state: 'running', summary: '', bytes: 0, total, error: '' }
+  const successMotion = (['relay', 'tear', 'seal'] as const)[Math.floor(Math.random() * 3)]
+  archive.value = { kind, name, successMotion, stage: 0, state: 'running', summary: '', bytes: 0, total, error: '' }
   return { job: archive.value, signal: operation.signal }
 }
 
@@ -1163,18 +1176,21 @@ function archiveFailure(job: ArchiveJob, signal: AbortSignal, failure: unknown) 
   }
 }
 
+const archiveSummary = computed(() => [
+  quantity(draft.value?.draft.rounds.length ?? 0, 'раунд', 'раунда', 'раундов'),
+  quantity(activeTopics.value.length, 'тема', 'темы', 'тем'),
+  quantity(activeTopics.value.reduce((n, item) => n + item.questions.length, 0), 'вопрос', 'вопроса', 'вопросов'),
+].join(' · '))
+
 function saveArchive() {
   if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
   clearArchive()
-  exportName.value = (title.value.trim() || 'pack') + '.zip'
   exportOpen.value = true
 }
 
-async function writeArchive() {
+async function writeArchive(filename: string) {
   if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
   error.value = ''
-  exportOpen.value = false
-  const filename = exportName.value.trim() || 'pack.zip'
   const target = path.value
   let handle: SaveHandle | undefined
   picking.value = true
@@ -1184,15 +1200,26 @@ async function writeArchive() {
       types: [{ description: 'Архив пака', accept: { 'application/zip': ['.zip'] } }],
     })
   } catch (failure) {
-    if (failure instanceof DOMException && failure.name === 'AbortError') return
+    if (failure instanceof DOMException && failure.name === 'AbortError') {
+      if (cover.value) void cover.value.dismiss()
+      else exportOpen.value = false
+      return
+    }
     if (!(failure instanceof DOMException && failure.name === 'SecurityError')) {
+      exportOpen.value = false
       error.value = 'Не удалось выбрать место сохранения.'
       return
     }
   } finally { picking.value = false }
 
-  if (target !== path.value) return
+  if (target !== path.value) {
+    exportOpen.value = false
+    return
+  }
   const { job, signal } = startArchive('export', handle?.name || filename)
+  // Mount the destination before removing the cover so both rectangles are measurable.
+  await nextTick()
+  exportOpen.value = false
   try {
     if (step.value === 1 && !await flushTopicNames()) return clearArchive()
     if (!await saveQuestion()) return clearArchive()
@@ -1204,11 +1231,7 @@ async function writeArchive() {
     signal.throwIfAborted()
     if (target !== path.value) return clearArchive()
     const revision = draft.value.revision
-    const summary = [
-      quantity(draft.value.draft.rounds.length, 'раунд', 'раунда', 'раундов'),
-      quantity(activeTopics.value.length, 'тема', 'темы', 'тем'),
-      quantity(activeTopics.value.reduce((n, item) => n + item.questions.length, 0), 'вопрос', 'вопроса', 'вопросов'),
-    ].join(' · ')
+    const summary = archiveSummary.value
     // Do not read mutable editor state after capturing this revision, including on retry.
     async function runExport(current: ArchiveJob, controller: AbortSignal) {
       current.summary = summary
@@ -1732,10 +1755,7 @@ async function close() {
     <template #actions><button @click="conflict = false">Отмена</button><button v-if="!compared" class="primary" @click="compareVersions">Сравнить версии</button><button v-else class="primary" @click="useServerVersion">Открыть версию сервера</button></template>
   </UiDialog>
   <ArchiveProgress v-if="archive && active" :key="archiveKey" :job="archive" v-model:minimized="minimized"
-    :retryable="!!retryArchive" @retry="retryArchive?.()" @cancel="operation?.abort()" @close="clearArchive"/>
-  <UiDialog v-if="active && exportOpen" :title="savePicker ? 'Сохранить архив' : 'Скачать архив'" @close="exportOpen = false">
-    <label>Имя файла<input v-model.trim="exportName"></label>
-    <p class="muted">{{ savePicker ? 'Место сохранения выбирается в системном диалоге.' : 'Папку можно выбрать, если включён запрос места сохранения в браузере.' }}</p>
-    <template #actions><button @click="exportOpen = false">Отмена</button><button class="primary" @click="writeArchive">{{ savePicker ? 'Сохранить' : 'Скачать ZIP' }}</button></template>
-  </UiDialog>
+    :intro="exportOpen ? cover?.fly : undefined" :retryable="!!retryArchive" @retry="retryArchive?.()" @cancel="operation?.abort()" @close="clearArchive"/>
+  <ArchiveCover v-if="active && exportOpen" ref="cover" :title="title" :summary="archiveSummary"
+    :picker="!!savePicker" :busy="picking" @close="exportOpen = false" @save="writeArchive"/>
 </template>

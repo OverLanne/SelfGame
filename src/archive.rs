@@ -119,6 +119,18 @@ async fn receive_stream(body: Body, folder: &Path, limit: usize) -> Result<File,
     Ok(file.into_inner().into_std().await)
 }
 
+// Use the final compressed entries, including manifest.json, after media deduplication.
+pub fn file_ends(file: &File) -> Result<Vec<u64>, ApiError> {
+    let mut zip = ZipArchive::new(file).map_err(|_| storage())?;
+    let mut ends = Vec::with_capacity(zip.len());
+    for index in 0..zip.len() {
+        let entry = zip.by_index_raw(index).map_err(|_| storage())?;
+        ends.push(entry.data_start() + entry.compressed_size());
+    }
+    ends.sort_unstable();
+    Ok(ends)
+}
+
 pub async fn response(
     file: File,
     size: u64,
@@ -199,6 +211,57 @@ pub fn download_headers(size: u64, filename: &str) -> [(header::HeaderName, Stri
     ]
 }
 
+// Try lossless ZIP compression without buffering large recordings in RAM.
+// A short probe skips expensive full passes on already compressed media.
+fn write_media(
+    writer: &mut ZipWriter<File>,
+    source: &mut File,
+    media: &Media,
+    limit: usize,
+    optimize: bool,
+    check: &dyn Fn() -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    let name = format!("media/{}", media.id);
+    let wav = media.mime == "audio/wav";
+    let deflate = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level((!wav).then_some(1));
+    let mut try_deflate = optimize || wav;
+    if try_deflate && media.bytes > 256 * 1024 && !wav {
+        let mut probe = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        probe.start_file("sample", deflate).map_err(|_| storage())?;
+        let sampled =
+            std::io::copy(&mut source.take(64 * 1024), &mut probe).map_err(|_| storage())?;
+        source.rewind().map_err(|_| storage())?;
+        try_deflate = probe.finish().map_err(|_| storage())?.position() < sampled;
+    }
+    if try_deflate {
+        let mut trial = ZipWriter::new(tempfile::spooled_tempfile(1024 * 1024));
+        trial.start_file(&name, deflate).map_err(|_| storage())?;
+        if assets::copy_and_hash(&mut *source, &mut trial, limit, check)? != *media {
+            return Err(invalid());
+        }
+        let mut archive = trial.finish_into_readable().map_err(|_| storage())?;
+        let entry = archive.by_index(0).map_err(|_| storage())?;
+        check()?;
+        if entry.compressed_size() < entry.size() {
+            writer.raw_copy_file(entry).map_err(|_| storage())?;
+            return Ok(());
+        }
+        source.rewind().map_err(|_| storage())?;
+    }
+    writer
+        .start_file(
+            name,
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .map_err(|_| storage())?;
+    if assets::copy_and_hash(source, writer, limit, check)? != *media {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub fn encode(
     mut pack: Draft,
     folder: &Path,
@@ -250,15 +313,28 @@ pub fn encode(
         })
         .collect();
     let optimization_until = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    let optimization_check = || {
+        check()?;
+        if std::time::Instant::now() >= optimization_until {
+            return Err(preparation_timeout());
+        }
+        Ok(())
+    };
     for id in ids {
         check()?;
         let mut original = assets::open(folder, &id)?;
         let mime = assets::media_type(folder, &id)?;
         let size = original.metadata().map_err(|_| storage())?.len();
-        let mut compact = (!timed_ids.contains(id.as_str())
-            && std::time::Instant::now() < optimization_until)
-            .then(|| crate::media_compaction::smaller_file(&folder.join(&id), mime, size, check))
-            .flatten();
+        let mut compact = if !timed_ids.contains(id.as_str()) && optimization_check().is_ok() {
+            crate::media_compaction::smaller_file(
+                &folder.join(&id),
+                mime,
+                size,
+                &optimization_check,
+            )
+        } else {
+            None
+        };
         let optimized = compact.as_mut().and_then(|file| {
             let media =
                 assets::copy_and_hash(&mut *file, std::io::sink(), assets::MEDIA_LIMIT, check)
@@ -274,28 +350,21 @@ pub fn encode(
             mime: mime.to_owned(),
             bytes: size as usize,
         });
-        if photo.id != id {
+        if photo.id != id || photo.mime == "image/avif" {
             replacements.insert(id, (photo.id.clone(), photo.mime.clone()));
         }
         if !written.insert(photo.id.clone()) {
             continue;
         }
         let source = compact.as_mut().unwrap_or(&mut original);
-        let method = if photo.mime == "audio/wav" && photo.bytes >= 32 * 1024 {
-            CompressionMethod::Deflated
-        } else {
-            CompressionMethod::Stored
-        };
-        writer
-            .start_file(
-                format!("media/{}", photo.id),
-                SimpleFileOptions::default().compression_method(method),
-            )
-            .map_err(|_| storage())?;
-        let verified = assets::copy_and_hash(source, &mut writer, UNPACKED_LIMIT - bytes, check)?;
-        if verified != photo {
-            return Err(invalid());
-        }
+        write_media(
+            &mut writer,
+            source,
+            &photo,
+            UNPACKED_LIMIT - bytes,
+            std::time::Instant::now() < optimization_until,
+            check,
+        )?;
         bytes += photo.bytes;
         photos.push(photo);
     }
@@ -365,6 +434,7 @@ pub fn decode_with_progress(
     let mut unpacked = body.len();
     let mut staged = Vec::new();
     let mut types = std::collections::HashMap::new();
+    let mut legacy_images = HashSet::new();
     notify(65, None)?;
     for (index, media) in manifest.media.iter().enumerate() {
         if index > 0 {
@@ -383,11 +453,12 @@ pub fn decode_with_progress(
         if !file.is_file() || file.size() > limit as u64 {
             return Err(too_large());
         }
-        // Older exports identified both EBML containers as WebM.
+        // Legacy exports grouped EBML as WebM and all ftyp containers as MP4.
         let matches_declaration = |actual: &Media| {
             actual.id == media.id
                 && actual.bytes == media.bytes
                 && (actual.mime == media.mime
+                    || (actual.mime == "image/avif" && media.mime == "video/mp4")
                     || (actual.mime == assets::MATROSKA_MIME && media.mime == "video/webm"))
         };
         let existing = assets::inspect(folder, &media.id, check)
@@ -406,6 +477,9 @@ pub fn decode_with_progress(
             return Err(invalid());
         }
         unpacked += actual.bytes;
+        if media.mime == "video/mp4" && actual.mime == "image/avif" {
+            legacy_images.insert(media.id.as_str());
+        }
         types.insert(media.id.as_str(), actual.mime.clone());
         if let Some(staging) = staging {
             staged.push((staging, actual));
@@ -421,6 +495,23 @@ pub fn decode_with_progress(
         .chain(&mut pack.warmup.topics)
         .flat_map(|topic| &mut topic.questions)
     {
+        // The legacy editor treated these AVIF files as recordings, sometimes
+        // writing a clip even when both boundaries were left at their defaults.
+        if card
+            .prompt_photo
+            .as_deref()
+            .is_some_and(|id| legacy_images.contains(id))
+        {
+            card.prompt_clip = None;
+            card.cutoff_ms = None;
+        }
+        if card
+            .answer_photo
+            .as_deref()
+            .is_some_and(|id| legacy_images.contains(id))
+        {
+            card.answer_clip = None;
+        }
         card.prompt_mime = card
             .prompt_photo
             .as_deref()
@@ -600,6 +691,91 @@ mod tests {
     }
 
     #[test]
+    fn import_legacy_avif_discards_video_only_settings() {
+        let data = &b"\0\0\0\x10ftypavif\0\0\0\0"[..];
+        let mut media =
+            assets::copy_and_hash(data, std::io::sink(), assets::PHOTO_LIMIT, &|| Ok(())).unwrap();
+        media.mime = "video/mp4".into();
+        let mut pack = Draft::new("AVIF".into());
+        let topic = serde_json::json!({
+            "id": Uuid::new_v4(), "roundId": pack.rounds[0], "name": "Фото",
+            "questions": [{
+                "id": Uuid::new_v4(), "difficulty": "easy", "prompt": "", "answer": "",
+                "promptPhoto": media.id, "answerPhoto": media.id,
+                "promptMime": media.mime, "answerMime": media.mime, "cutoffMs": 900,
+                "answerClip": {"startMs": 900}
+            }]
+        });
+        pack.topics.push(serde_json::from_value(topic).unwrap());
+        let mut writer = ZipWriter::new(tempfile::tempfile().unwrap());
+        writer
+            .start_file(format!("media/{}", media.id), SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(data).unwrap();
+        writer
+            .start_file("manifest.json", SimpleFileOptions::default())
+            .unwrap();
+        serde_json::to_writer(
+            &mut writer,
+            &Manifest {
+                format_version: 1,
+                draft: true,
+                pack,
+                media: vec![media],
+            },
+        )
+        .unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let result = decode_with_progress(
+            writer.finish().unwrap(),
+            folder.path(),
+            false,
+            &|| Ok(()),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        let card = &result.topics[0].questions[0];
+        assert_eq!(card.prompt_mime.as_deref(), Some("image/avif"));
+        assert_eq!(card.answer_mime.as_deref(), Some("image/avif"));
+        assert!(card.cutoff_ms.is_none() && card.answer_clip.is_none());
+    }
+
+    #[test]
+    fn adaptive_zip_preserves_avif_and_skips_unprofitable_compression() {
+        let check = || Ok(());
+        for padded in [false, true] {
+            let mut data = b"\0\0\0\x10ftypavif\0\0\0\0".to_vec();
+            if padded {
+                data.extend_from_slice(&300_000u32.to_be_bytes());
+                data.extend_from_slice(b"free");
+                data.resize(data.len() + 299_992, 0);
+            }
+            let mut source = tempfile::tempfile().unwrap();
+            let media =
+                assets::copy_and_hash(&data[..], &mut source, assets::PHOTO_LIMIT, &check).unwrap();
+            assert_eq!(media.mime, "image/avif");
+            source.rewind().unwrap();
+            let mut writer = ZipWriter::new(tempfile::tempfile().unwrap());
+            write_media(
+                &mut writer,
+                &mut source,
+                &media,
+                assets::PHOTO_LIMIT,
+                true,
+                &check,
+            )
+            .unwrap();
+            let mut archive = writer.finish_into_readable().unwrap();
+            let mut entry = archive.by_index(0).unwrap();
+            assert_eq!(entry.compressed_size() < entry.size(), padded);
+            assert!(entry.compressed_size() <= entry.size());
+            let mut restored = Vec::new();
+            entry.read_to_end(&mut restored).unwrap();
+            assert_eq!(restored, data);
+        }
+    }
+
+    #[test]
     fn zip_stores_shared_media_once_and_restores_playback_metadata() {
         let folder = tempfile::tempdir().unwrap();
         // Five seconds of silence in an unsigned 8-bit PCM WAV at 8 kHz.
@@ -666,6 +842,9 @@ mod tests {
         });
         questions.push(overlapping);
         let mut file = encode(draft, folder.path(), &check).unwrap();
+        let ends = file_ends(&file).unwrap();
+        assert_eq!(ends.len(), 2);
+        assert!(ends[0] < ends[1] && ends[1] < file.metadata().unwrap().len());
         {
             let mut archive = ZipArchive::new(&mut file).unwrap();
             assert_eq!(archive.len(), 2);

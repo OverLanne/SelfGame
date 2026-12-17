@@ -76,20 +76,41 @@ function boardRow(el: HTMLElement) {
 export function useDeckMotion(game: () => GameView) {
   // Publish only after the expanded winner panel has folded away.
   const closing = ref(false)
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   watch(() => scene(game()), async (to,from,cleanup) => {
-    if (!to || !from || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (!to || !from || document.hidden || reduced.matches) return
     const layer = document.createElement('div')
     layer.className = 'deck-flight'
     layer.inert = true
     layer.setAttribute('aria-hidden','true')
     let cancelled = false
     const animations: Animation[] = []
-    cleanup(() => {
+    let originX = 0, originY = 0
+    function alignFlight() {
+      // Scroll anchoring can move the document as the board changes height.
+      // Follow that offset without remeasuring or interrupting the animation.
+      layer.style.translate = (originX - scrollX)+'px '+(originY - scrollY)+'px'
+    }
+    function releaseFlight() {
+      window.removeEventListener('resize', cancel)
+      window.removeEventListener('scroll', alignFlight)
+      layer.remove()
+      layer.replaceChildren()
+    }
+    function detach() {
+      reduced.removeEventListener('change', cancel)
+      document.removeEventListener('visibilitychange', cancel)
+    }
+    function cancel() {
+      detach()
       cancelled = true
       closing.value = false
-      layer.remove()
-      animations.forEach(a=>a.cancel())
-    })
+      releaseFlight()
+      animations.splice(0).forEach(a=>a.cancel())
+    }
+    cleanup(cancel)
+    reduced.addEventListener('change', cancel)
+    document.addEventListener('visibilitychange', cancel)
     if (to === 'solution' && game().verdict?.correct && document.querySelector('.display-deck.right')) {
       closing.value = true
       await new Promise(resolve => setTimeout(resolve,665))
@@ -113,13 +134,17 @@ export function useDeckMotion(game: () => GameView) {
     const returning = to === 'field'
     const list = returning ? rows().map(boardRow) : board
     const rect = returning ? old?.rect : target && box(target)
-    if (!rect || !rect.width || (!old && !list.length)) return
+    if (!rect || !rect.width || (!old && !list.length)) return detach()
     const left = Math.min(rect.left,old?.rect.left ?? rect.left,...list.map(r=>r.rect.left))
     const right = Math.max(rect.right,old?.rect.right ?? rect.right,...list.map(r=>r.rect.right))
     const topEdge = Math.min(rect.top,old?.rect.top ?? rect.top,...list.map(r=>r.rect.top))
     const bottom = Math.max(rect.bottom,old?.rect.bottom ?? rect.bottom,...list.map(r=>r.rect.bottom))
     layer.style.clipPath = 'inset('+[topEdge-24,innerWidth-right-14,innerHeight-bottom-16,left-14].map(v=>v+'px').join(' ')+')'
     document.body.append(layer)
+    originX = scrollX
+    originY = scrollY
+    window.addEventListener('resize', cancel)
+    window.addEventListener('scroll', alignFlight)
     const sheet = (name: string, depth: number, el: HTMLElement = document.createElement('div')) => {
       el.className = name
       el.style.zIndex = String(depth)
@@ -371,7 +396,10 @@ export function useDeckMotion(game: () => GameView) {
     }
     // The mark continues on the actual button after the flight is gone.
     const flights = animations.filter(a=>a.effect instanceof KeyframeEffect && layer.contains(a.effect.target))
-    void Promise.allSettled(flights.map(a=>a.finished)).then(()=>layer.remove())
+    void Promise.allSettled(flights.map(a=>a.finished)).then(releaseFlight)
+    // Do not retain finished animations (and the shadow copies they target)
+    // until the next scene, which may wait indefinitely for a player.
+    void Promise.allSettled(animations.map(a=>a.finished)).then(() => { detach(); animations.length = 0 })
   })
   return closing
 }

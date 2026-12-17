@@ -105,7 +105,7 @@ main[data-special] :is(.clock-ring,.player-signal-ring):not(.expired) {
 }
 
 /* Question deck and non-interactive transition artwork */
-.deck-flight { position:fixed;inset:0;z-index:12;overflow:hidden;pointer-events:none;contain:strict }
+.deck-flight { position:fixed;inset:0;z-index:12;pointer-events:none;contain:size layout style }
 .flight-packet {position:absolute;inset:0;isolation:isolate}
 .deck-flight :is(.flight-row,.flight-prices,.flight-caption,.flight-face,.flight-back) { position:absolute; top:0; left:0; overflow:hidden; border-radius:12px; pointer-events:none }
 .flight-row,.flight-back,.flight-face { background:#1a1a22; box-shadow:0 6px 16px #0003,inset 0 0 0 1px #ffffff22 }

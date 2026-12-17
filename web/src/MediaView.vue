@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{
   playerPlayback?: boolean
   remote?: boolean
   playback?: PlaybackState | null
+  initialPlaybackAt?: number
   broadcast?: (state: PlaybackState) => void
   errorTitle?: string
   errorDetail?: string
@@ -32,7 +33,7 @@ const isPlaying = ref(false)
 const videoStarted = ref(false)
 const needsGesture = ref(false)
 let lastBroadcast: PlaybackState | undefined
-let playbackReceivedAt = performance.now()
+let playbackReceivedAt = props.initialPlaybackAt ?? performance.now()
 const playbackStatus = computed(() => isPlaying.value ? 'Воспроизведение'
   : completed.value || playableDuration.value > start.value && position.value >= playableDuration.value - 0.02 ? 'Фрагмент завершён'
   : props.playback ? 'Воспроизведение приостановлено' : 'Ожидаем запуска')
@@ -43,18 +44,18 @@ function broadcast(playing: boolean) {
   props.broadcast(state)
   lastBroadcast = state
 }
-function syncPlayback() {
+function syncPlayback(initial = false) {
   const element = player.value
   if (failed.value || !props.remote || !element || !element.readyState) return
   const elapsed = props.playback?.playing && !props.paused ? performance.now() - playbackReceivedAt : 0
   const target = Math.min(playableDuration.value, Math.max(start.value, ((props.playback?.positionMs ?? 0) + elapsed) / 1000))
   const playing = !!props.playback?.playing && !props.paused && target < playableDuration.value
   if (!playing) element.pause()
-  if (Math.abs(target - element.currentTime) > (playing ? 0.35 : 0.03)) element.currentTime = target
+  if (Math.abs(target - element.currentTime) > (playing && !initial ? 0.35 : 0.03)) element.currentTime = target
   if (playing && element.paused && !needsGesture.value) void play(element, true)
 }
 watch(() => props.playback, () => { playbackReceivedAt = performance.now(); syncPlayback() })
-watch(() => props.paused, syncPlayback)
+watch(() => props.paused, () => syncPlayback())
 function allowRemote() {
   needsGesture.value = false
   syncPlayback()
@@ -133,8 +134,7 @@ function fail() {
   errorVisible.value = true
 }
 function retry() {
-  stopBoundary()
-  releaseWaveform()
+  releasePlayer()
   failed.value = false
   errorVisible.value = false
   completed.value = false
@@ -152,11 +152,21 @@ function seek(event: Event) {
 function formatTime(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 }
-onBeforeUnmount(() => {
-  if (lastBroadcast?.playing) broadcast(false)
+function releasePlayer() {
+  // A detached player can keep streaming and delivering events after a source swap.
+  const element = player.value
+  if (element) {
+    element.pause()
+    element.removeAttribute('src')
+    element.load()
+  }
   stopBoundary()
   releaseWaveform()
   stopWaiting()
+}
+onBeforeUnmount(() => {
+  if (lastBroadcast?.playing) broadcast(false)
+  releasePlayer()
 })
 
 const completed = ref(false)
@@ -166,9 +176,7 @@ watch(() => props.paused, paused => {
 const isImage = computed(() => !props.mime || props.mime.startsWith('image/'))
 const tag = computed(() => props.mime?.startsWith('audio/') ? 'audio' : 'video')
 watch([() => props.src, tag, isImage], () => {
-  stopBoundary()
-  releaseWaveform()
-  stopWaiting()
+  releasePlayer()
   needsGesture.value = false
   correctingSeek = false
   lastBroadcast = undefined
@@ -189,7 +197,7 @@ function ready() {
     position.value = initial
     emit('position', initial)
   }
-  if (props.remote) syncPlayback()
+  if (props.remote) syncPlayback(true)
   else if (props.autoplay && !props.paused) void play(element, true)
 }
 

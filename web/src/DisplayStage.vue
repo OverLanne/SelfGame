@@ -29,8 +29,13 @@ const bids = computed(() => {
   }))
 })
 const q = computed(() => props.game.question)
-const media = computed(() => props.game.publicAnswer ? q.value?.answerPhoto : q.value?.promptPhoto)
-const mime = computed(() => props.game.publicAnswer ? q.value?.answerMime : q.value?.promptMime)
+// Keep the question and its attachment on the same face until the winner rail folds.
+const published = computed(() => props.game.publicAnswer && !props.closing)
+// The host can start playback during the fold, before the answer player mounts.
+const answerReceivedAt = ref(performance.now())
+watch(() => props.game.mediaPlayback?.answer, () => { answerReceivedAt.value = performance.now() })
+const media = computed(() => published.value ? q.value?.answerPhoto : q.value?.promptPhoto)
+const mime = computed(() => published.value ? q.value?.answerMime : q.value?.promptMime)
 const nominees = computed(() => props.snapshot.players.filter(p => p.id !== props.game.chooser &&
   (props.game.participants?.includes(p.id) ?? true)))
 const missed = ref(false)
@@ -54,7 +59,7 @@ const rail = computed(() => {
 
 <template>
   <article class="game-board display-stage" :class="{ 'event-option': cat || auction }">
-    <div class="game-panel-head"><h2>{{ game.publicAnswer ? 'Разбор вопроса' : 'Вопрос' }}</h2>
+    <div class="game-panel-head"><h2>{{ published ? 'Разбор вопроса' : 'Вопрос' }}</h2>
       <SignalClock v-if="game.phase === 'buzz' && !game.paused && remaining !== null" :remaining="remaining" :seconds="game.settings.buzz"/>
       <small>{{ game.played }} / {{ game.roundQuestions }} сыграно</small></div>
     <div v-if="cat || auction" class="match">
@@ -82,17 +87,18 @@ const rail = computed(() => {
     </div>
     <template v-if="q">
       <div class="display-deck" :style="readTiming(game.settings.read)" :class="rail">
-        <DeckCard :question="q" :position="game.boardPosition" :published="game.publicAnswer && !closing"><DeckLayers/></DeckCard>
+        <DeckCard :question="q" :position="game.boardPosition" :published="published"><DeckLayers/></DeckCard>
         <Transition name="withdraw" :css="!game.publicAnswer"><AnswerRail v-if="rail || closing" :mode="closing ? 'right' : rail" :game="game" :snapshot="snapshot" :remaining="remaining"/></Transition>
       </div>
     </template>
     <figure v-if="media" class="display-question-media">
-      <MediaView :key="game.phaseId + String(game.publicAnswer) + media"
-        :start-ms="game.publicAnswer ? q?.answerClip?.startMs : q?.promptStartMs"
-        :cutoff-ms="game.publicAnswer ? q?.answerClip?.endMs : q?.cutoffMs"
-        :playback="game.publicAnswer ? game.mediaPlayback?.answer : game.mediaPlayback?.prompt"
-        :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="game.publicAnswer ? 'Медиа ответа' : 'Медиа вопроса'" remote/>
-      <figcaption v-if="mime && !mime.startsWith('image/')">{{ mime.startsWith('audio/') ? 'Аудио' : 'Видео' }}{{ game.publicAnswer ? ' ответа' : ' вопроса' }}</figcaption>
+      <MediaView :key="game.phaseId + String(published) + media"
+        :start-ms="published ? q?.answerClip?.startMs : q?.promptStartMs"
+        :cutoff-ms="published ? q?.answerClip?.endMs : q?.cutoffMs"
+        :initial-playback-at="published ? answerReceivedAt : undefined"
+        :playback="published ? game.mediaPlayback?.answer : game.mediaPlayback?.prompt"
+        :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="published ? 'Медиа ответа' : 'Медиа вопроса'" :paused="closing" remote/>
+      <figcaption v-if="mime && !mime.startsWith('image/')">{{ mime.startsWith('audio/') ? 'Аудио' : 'Видео' }}{{ published ? ' ответа' : ' вопроса' }}</figcaption>
     </figure>
   </article>
 </template>
