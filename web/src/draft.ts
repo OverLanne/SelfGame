@@ -37,6 +37,7 @@ export interface DraftView {
   revision: number
   progress: { ready: number; required: number }
   warmupReady: boolean
+  playableCount: number | null
   themesReady: boolean
   ready: boolean
   roundSizes: number[]

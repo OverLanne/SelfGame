@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub const TOPIC_RANGE: std::ops::RangeInclusive<usize> = 2..=6;
@@ -384,7 +385,45 @@ impl Draft {
         !self.title.trim().is_empty() && themes_ready && progress.ready == progress.required
     }
 
+    /// A draft can supply a complete game even when some extra topics are unfinished.
+    /// Keep every eligible topic for the draw and the reserve.
+    pub fn playable_topics(&self) -> Option<HashSet<Uuid>> {
+        if self.title.trim().is_empty() {
+            return None;
+        }
+        let pool = self.pool_quota();
+        let quotas: Vec<_> = (0..self.rounds.len()).map(|i| self.quota(i)).collect();
+        let mut eligible = HashSet::new();
+        for topic in self.active_topics() {
+            let quota = match self.topic_mode {
+                TopicMode::SharedPool => pool,
+                TopicMode::PerRound => {
+                    let index = self
+                        .rounds
+                        .iter()
+                        .position(|id| Some(*id) == topic.round_id)?;
+                    quotas[index]
+                }
+            };
+            if !topic.name.trim().is_empty()
+                && topic
+                    .complete_counts()
+                    .into_iter()
+                    .zip(quota)
+                    .all(|(have, need)| have >= need)
+            {
+                eligible.insert(topic.id);
+            }
+        }
+        self.groups_ready(|t| eligible.contains(&t.id))
+            .then_some(eligible)
+    }
+
     pub fn themes_ready(&self) -> bool {
+        self.groups_ready(|_| true)
+    }
+
+    fn groups_ready(&self, include: impl Fn(&Topic) -> bool) -> bool {
         fn complete<'a>(topics: impl Iterator<Item = &'a Topic>, minimum: usize) -> bool {
             let mut names = std::collections::HashSet::new();
             topics
@@ -394,16 +433,29 @@ impl Draft {
         }
         if self.topic_mode == TopicMode::SharedPool {
             let capacity = self.rounds.len() * self.topics_per_round;
-            self.favorites_fit() && complete(self.active_topics(), capacity)
+            let included = || self.active_topics().filter(|t| include(t));
+            included().filter(|t| t.favorite).count() <= capacity && complete(included(), capacity)
         } else {
             self.rounds.iter().all(|round| {
                 complete(
                     self.active_topics()
-                        .filter(|topic| topic.round_id == Some(*round)),
+                        .filter(|topic| topic.round_id == Some(*round) && include(topic)),
                     self.topics_per_round,
                 )
             })
         }
+    }
+}
+
+impl Topic {
+    fn complete_counts(&self) -> [usize; 3] {
+        let mut complete = [0; 3];
+        for question in &self.questions {
+            if question.ready_for(self.quiz_count) {
+                complete[question.difficulty.index()] += 1;
+            }
+        }
+        complete
     }
 }
 
@@ -420,15 +472,9 @@ impl Progress {
             if topic.name.trim().is_empty() {
                 continue;
             }
-            let mut complete = [0; 3];
-            for question in &topic.questions {
-                if question.ready_for(topic.quiz_count) {
-                    complete[question.difficulty.index()] += 1;
-                }
-            }
             self.ready += quota
                 .iter()
-                .zip(complete)
+                .zip(topic.complete_counts())
                 .map(|(required, ready)| ready.min(*required))
                 .sum::<usize>();
         }

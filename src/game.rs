@@ -1912,6 +1912,80 @@ mod tests {
     }
 
     #[test]
+    fn draft_zip_uses_all_ready_pool_topics_only_in_game() {
+        let mut pack = Draft::new("Пул".into());
+        pack.topic_mode = TopicMode::SharedPool;
+        pack.topics_per_round = 3;
+        for i in 0..20 {
+            let mut t = topic(None);
+            t.name = format!("Тема {i}");
+            t.hidden = i >= 18;
+            t.questions.push(question());
+            match i {
+                10 => t.name.clear(),
+                11 => t.quiz_count = 2,
+                12 => t.questions.last_mut().unwrap().answer.clear(),
+                13..=17 => t.questions.clear(),
+                _ => {}
+            }
+            pack.topics.push(t);
+        }
+        assert!(!pack.ready());
+        let folder = tempfile::tempdir().unwrap();
+        let load = |play| {
+            let file = crate::archive::encode(pack.clone(), folder.path(), &|| Ok(())).unwrap();
+            crate::archive::decode_with_progress(file, folder.path(), play, &|| Ok(()), |_, _| {
+                Ok(())
+            })
+            .unwrap()
+        };
+        let game = load(true);
+        assert!(game.ready());
+        assert_eq!(game.active_topics().count(), 10);
+        assert!(game.topics[10..].iter().all(|t| t.hidden));
+        let board = Board::from_pack(game);
+        assert_eq!(board.rounds.len(), 3);
+        assert!(board.rounds.iter().all(|round| round.len() == 3));
+        assert_eq!(board.reserve.len(), 10);
+        let editor = load(false);
+        assert_eq!(editor.active_topics().count(), 18);
+        assert_eq!(editor.topics.len(), 20);
+        assert!(!editor.topics[12].hidden);
+        assert!(editor.topics[18].hidden);
+    }
+
+    #[test]
+    fn draft_zip_requires_correct_quota_in_each_round() {
+        let mut pack = Draft::new("Раунды".into());
+        pack.topics_per_round = 3;
+        for (r, n) in [4, 3, 3].into_iter().enumerate() {
+            for i in 0..n {
+                let mut t = topic(Some(pack.rounds[r]));
+                t.name = format!("Тема {i}");
+                if r == 2 && i > 0 {
+                    t.questions.push(question());
+                }
+                pack.topics.push(t);
+            }
+        }
+        // Nine topics are ready, but the last round lacks a hard reserve question.
+        assert!(pack.playable_topics().is_none());
+        let folder = tempfile::tempdir().unwrap();
+        let file = crate::archive::encode(pack.clone(), folder.path(), &|| Ok(())).unwrap();
+        assert!(
+            crate::archive::decode_with_progress(file, folder.path(), true, &|| Ok(()), |_, _| Ok(
+                ()
+            ))
+            .is_err()
+        );
+        pack.topics[7].questions.push(question());
+        pack.topics[0].questions.clear();
+        assert_eq!(pack.playable_topics().unwrap().len(), 9);
+        pack.topics[1].hidden = true;
+        assert!(pack.playable_topics().is_none());
+    }
+
+    #[test]
     fn playable_zip_skips_attachments_outside_the_active_rounds() {
         let mut pack = Draft::new("Игра".into());
         pack.rounds.truncate(1);

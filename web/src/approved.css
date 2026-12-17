@@ -54,12 +54,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .topic-editor-layout{grid-template-columns:minmax(130px,190px) minmax(0,1fr);gap:22px}
 .topic-editor-layout .rounds button{min-height:42px;justify-content:flex-start;gap:13px;padding-left:15px}
 .topic-editor-layout .rounds button small{color:inherit}
-.topic-panel .section-heading { display:grid; grid-template-columns:auto minmax(0,1fr) auto; margin-bottom:12px }
-.topic-panel .section-heading small { text-align:center; text-wrap:balance }
-@media(max-width:670px) {
-  .topic-panel .section-heading { grid-template-columns:1fr auto }
-  .topic-panel .section-heading small { grid-area:2/1/3/-1 }
-}
+.topic-panel .section-heading { flex-wrap:wrap; margin-bottom:12px }
 .topic-grid.pool{grid-template-columns:repeat(3,minmax(0,1fr))}
 .topic-grid .topic-slot{display:grid;grid-template-columns:64px minmax(0,1fr);align-items:center;gap:5px}
 .topic-grid.pool .topic-slot{grid-template-columns:minmax(0,1fr)}
@@ -1015,3 +1010,26 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
   .topic-editor-layout .rounds button { flex:none; white-space:nowrap }
 }
 .topic-controls input[aria-invalid="true"] { border-color:#df997a }
+
+/* Keep the topic actions aligned with the list when the guide is taller. */
+.topic-step { grid-template-columns:minmax(0,1fr) clamp(280px,23vw,320px); grid-template-rows:auto 1fr; align-items:start; column-gap:18px }
+.topic-guide { grid-area:1/2/3/3; display:grid; gap:18px; padding:18px; position:sticky; top:12px; max-height:calc(100dvh - 90px); overflow:auto }
+.topic-guide h3 { margin:0 0 5px; font-size:16px; line-height:1.3 }
+.topic-guide p { margin:0; font-size:14px; line-height:1.5; color:var(--secondary) }
+.guide-values { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; list-style:none; margin:12px 0 0; padding:0 }
+.guide-values li { padding:9px 3px; border:1px solid var(--line); border-radius:8px; text-align:center; font-size:12px; color:var(--secondary) }
+.guide-values b { display:block; margin-top:3px; color:#cbd1ff; font-size:15px }
+@media(min-width:521px) and (max-width:1150px) {
+  .topic-step .topic-grid.pool { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-width:980px) {
+  .topic-step { grid-template-columns:minmax(0,1fr); grid-template-rows:auto }
+  .topic-guide { grid-area:auto; position:static; max-height:none; overflow:visible; grid-template-columns:1fr 1fr 1.2fr }
+}
+@media(max-width:760px) {
+  .topic-guide { grid-template-columns:minmax(0,1fr); padding:16px }
+}
+@media(max-width:520px) {
+  .topic-actions { flex-wrap:wrap }
+  .topic-actions > button { flex:auto }
+}

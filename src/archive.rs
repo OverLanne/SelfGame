@@ -416,15 +416,18 @@ pub fn decode_with_progress(
 ) -> Result<Draft, ApiError> {
     let mut archive = ZipArchive::new(file).map_err(|_| invalid())?;
     let body = entry(&mut archive, "manifest.json", MANIFEST_LIMIT)?;
-    let manifest = read(&body, &mut notify)?;
-    if !manifest.pack.favorites_fit() {
+    let mut manifest = read(&body, &mut notify)?;
+    if play {
+        // The draft flag describes the export. Only the game copy hides unfinished topics.
+        let playable = manifest
+            .pack
+            .playable_topics()
+            .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "PACK_INCOMPLETE"))?;
+        for topic in &mut manifest.pack.topics {
+            topic.hidden |= !playable.contains(&topic.id);
+        }
+    } else if !manifest.pack.favorites_fit() {
         return Err(invalid());
-    }
-    if play && (manifest.draft || !manifest.pack.ready()) {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "PACK_INCOMPLETE",
-        ));
     }
     if archive.len() != manifest.media.len() + 1 {
         return Err(invalid());

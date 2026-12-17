@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Общий пул · 5 вариантов подсказок</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0d;color:#f1f1f4;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main,header{max-width:1060px;margin:auto;padding:24px}
+header{padding-bottom:0}
+nav,.line,.modes,footer,.title{display:flex;align-items:center;gap:8px}
+nav{flex-wrap:wrap}
+header small{display:block;letter-spacing:1.4px;text-transform:uppercase;color:#a1a8ff;font-weight:650;margin-bottom:12px}
+button,.field,.modes,.paste{border:1px solid #35353d;background:#19191c;border-radius:8px;padding:9px 13px;color:inherit;font:inherit}
+button{cursor:pointer}
+button:hover,button:focus-visible{border-color:#a1adff}
+[aria-pressed=true],.chosen{background:#272d54;border-color:#5965a5;color:#eff1ff}
+[hidden]{display:none!important}
+.line{justify-content:space-between;flex-wrap:wrap}
+main>.line{margin-bottom:20px;position:relative}
+.modes{background:#19191f;padding:3px;gap:3px;font-size:14px}
+.modes span,.modes button{padding:6px 12px;border:1px solid transparent;border-radius:6px}
+.modes .chosen{border-color:#5965a5}
+h1,h2,h3,p{margin:0}
+h1{font-size:24px}h2{font-size:19px}h3{font-size:16px}
+.panel,aside,dialog{background:#151517;border:1px solid #303036;border-radius:14px;padding:20px;color:inherit}
+.panel{min-width:0;flex:1}
+#space{display:flex;align-items:flex-start;gap:16px}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:16px}
+.field{display:flex;align-items:center;justify-content:space-between;margin-top:5px;padding:8px 10px;gap:8px}
+.field span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.field i{font-style:normal;font-size:16px;color:#acafbc;white-space:nowrap}
+label,small,p,.dim{color:#adaeb9}
+label,small{font-size:13px}
+label:before{content:"⠿";font-size:17px;color:#838493;margin-right:7px}
+#caption{font-size:14px;min-height:23px;margin:12px 0 2px}
+footer{justify-content:space-between;margin-top:16px;flex-wrap:wrap}
+.next{background:#3545e8;border:1px solid #5766fa;border-radius:8px;padding:10px 15px}
+.help{width:29px;height:29px;display:grid;place-items:center;border-radius:50%;font-weight:650;color:#cbd1ff;background:#242945;border-color:#505980;padding:0}
+.link{border:none;color:#b6beff;background:transparent;font-size:14px;padding:7px 2px}
+.link:hover{text-decoration:underline}
+dialog{width:min(480px,92vw);padding:0;box-shadow:0 20px 80px #0009}
+dialog::backdrop{background:#08080bc0;backdrop-filter:blur(4px)}
+dialog .line{padding:14px 20px;border-bottom:1px solid #303036}
+dialog button{padding:3px 10px;font-size:19px}
+.content{display:grid;gap:17px;font-size:14px}
+.content p{margin-top:4px}
+dialog .content{padding:20px}
+.groups{display:flex;gap:8px;margin-top:12px}
+.groups span{flex:1;border:1px solid #35353d;border-radius:8px;padding:8px;color:#aaaaba;font-size:12px}
+.groups b{display:block;font-size:15px;color:#cbd1ff}
+aside{width:286px}
+#fold{margin-top:16px;border-top:1px solid #303036;padding-top:8px}
+#fold .content{grid-template-columns:1fr 1fr 1.2fr;padding:12px 0}
+#bubble{position:absolute;z-index:1;right:0;top:calc(100% + 8px);width:min(100%,385px);box-shadow:0 20px 70px #000b;background:#1b1b22;border-color:#505578}
+.modes button{color:#c5c9ff}
+#rule{padding:8px 14px;border:1px solid #505980;border-radius:16px;background:#202545;color:#c6ceff}
+@media(max-width:860px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}#space{flex-direction:column}.panel,aside{width:100%}#fold .content{grid-template-columns:1fr}aside{order:-1}}
+@media(max-width:560px){main,header{padding:14px}nav button{font-size:13px;padding:6px 9px}#grid{grid-template-columns:1fr}.panel{padding:14px}.modes{font-size:13px}.modes span,.modes button{padding:6px 8px}.paste{font-size:13px}.title{flex-wrap:wrap}footer{font-size:13px}h2{font-size:17px}.groups span{padding:6px}}
+</style>
+<header>
+<small>Конструктор · Сравнение подсказок</small>
+<nav aria-label="Варианты">
+<button>1 · Справка</button><button>2 · У переключателя</button><button>3 · Боковая панель</button><button>4 · Под списком</button><button>5 · Перед переходом</button>
+</nav>
+<p id="caption"></p>
+</header>
+<main>
+<div class="line">
+<h1>Темы</h1>
+<div class="modes">
+<span id="roundLabel">По раундам</span><button id="rule" hidden>По раундам →</button><span class="chosen">Общий пул</span><button id="toggle" hidden aria-expanded="false">Правила ⌄</button>
+</div>
+<aside id="bubble" hidden></aside>
+</div>
+<div id="space">
+<div class="panel">
+<div class="line"><div class="title"><h2>Общий пул · 10 из 10</h2><button class="help" aria-label="Как работает общий пул">?</button></div><span class="paste">Вставить список…</span></div>
+<small>Избранное · 2 из 9</small>
+<div id="grid"></div>
+<div id="fold" hidden><button class="link" aria-expanded="false">Как распределятся темы? ⌄</button><div hidden></div></div>
+</div>
+<aside id="rail" hidden></aside>
+</div>
+<footer><span class="dim">＋ Добавить ещё тему</span><span class="next">Перейти к вопросам →</span></footer>
+</main>
+<dialog><div class="line"><h2>Как работает общий пул</h2><button aria-label="Закрыть">×</button></div><div id="body"></div></dialog>
+<template>
+<div class="content">
+<section><h3>Для запуска</h3><p>Минимум 9 тем без повторов. На каждый раунд нужно 3 темы. При загрузке в игру незаполненные темы скроются.</p></section>
+<section><h3>В игре</h3><p>Темы распределяются случайно. Избранные попадут на поле обязательно. Порядок в списке на жеребьёвку не влияет.</p></section>
+<section><h3>При переходе в «По раундам»</h3><p>Конструктор разделит список по порядку. Первые раунды получат по одной дополнительной теме, если есть остаток.</p>
+<div class="groups"><span>Раунд 1<b>4 темы</b></span><span>Раунд 2<b>3 темы</b></span><span>Раунд 3<b>3 темы</b></span></div></section>
+</div>
+</template>
+<script>
+const el=s=>document.querySelector(s), tabs=[...document.querySelectorAll('nav button')]
+const tips=['Нажмите «?» рядом с заголовком. Справка открывается в отдельном окне.','Нажмите «Правила» рядом с выбором режима. Подсказка открывается поверх списка.','Правила и раскладка всегда видны справа. На узком экране блок располагается над списком.','Под списком раскройте «Как распределятся темы?». При вводе подсказка не занимает место сверху.','Нажмите «По раундам →», чтобы увидеть правила и предварительную раскладку перед сменой режима.']
+const dialog=el('dialog'), fold=el('#fold'), toggle=el('#toggle'), bubble=el('#bubble')
+for(const zone of [bubble,el('#rail'),el('#body'),el('#fold div')])zone.append(el('template').content.cloneNode(true))
+const names=['История кино','Звёздное небо','Города мира','Дело вкуса','Музыка 90-х','Великие открытия','По страницам книг','Вокруг света','Архитектура','Логика']
+names.forEach((name,i)=>{const row=document.createElement('div');row.innerHTML='<label>Тема '+(i+1)+(i===0||i===4?' <span style="color:#f4c982">★</span>':'')+'</label><div class="field"><span>'+name+'</span><i>⚙　×</i></div>';el('#grid').append(row)})
+function expand(button,box,on){box.hidden=!on;button.setAttribute('aria-expanded',String(on))}
+function choose(i){
+  tabs.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)))
+  el('#caption').textContent=tips[i]
+  el('.help').hidden=i!==0;toggle.hidden=i!==1;el('#rail').hidden=i!==2;fold.hidden=i!==3;el('#rule').hidden=i!==4;el('#roundLabel').hidden=i===4
+  expand(toggle,bubble,false);expand(el('#fold button'),el('#fold div'),false)
+  dialog.close()
+}
+tabs.forEach((button,i)=>button.onclick=()=>{location.hash=String(i+1);choose(i)})
+function sync(){choose([1,2,3,4,5].includes(+location.hash.slice(1))?+location.hash.slice(1)-1:0)}
+window.onhashchange=sync;sync()
+el('.help').onclick=el('#rule').onclick=()=>{el('dialog h2').textContent=el('.help').hidden?'Переход к раундам':'Как работает общий пул';dialog.showModal()}
+el('dialog button').onclick=()=>dialog.close()
+toggle.onclick=()=>expand(toggle,bubble,bubble.hidden)
+el('#fold button').onclick=()=>expand(el('#fold button'),el('#fold div'),el('#fold div').hidden)
+document.addEventListener('keydown',e=>{if(e.key==='Escape')expand(toggle,bubble,false)})
+document.addEventListener('click',e=>{if(!bubble.contains(e.target)&&e.target!==toggle)expand(toggle,bubble,false)})
+</script>
+</html>

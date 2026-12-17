@@ -1417,7 +1417,7 @@ async function close() {
         <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
       </div>
     </form>
-    <div v-else-if="step === 1" class="edit">
+    <div v-else-if="step === 1" class="edit topic-step">
       <div class="topic-layout topic-editor-layout">
         <nav v-if="!pooled" class="rounds" aria-label="Раунды">
           <button v-for="(card, i) in roundCards" :key="card.id" :data-round-id="card.id" :class="{ current: i === round }" @click="chooseRound(i)">
@@ -1428,15 +1428,9 @@ async function close() {
         <section class="builder-panel topic-panel" :key="round + draft.draft.topicMode">
           <div class="section-heading">
             <h2>{{ pooled ? 'Общий пул · ' + topicNames.count + ' из ' + Math.max(minimumTopics, topics.filter(t => !t.hidden).length) : 'Раунд ' + (round + 1) }}</h2>
-            <small class="muted">Минимум {{ topicLabel(minimumTopics) }}{{ pooled ? ' без повторов · ' + topicsPerRound + ' в раунде' : ' в раунде' }}</small>
             <button @click="pasteOpen = true">Вставить список…</button>
           </div>
           <small v-if="pooled" class="favorite-count">Избранное · {{ favoriteCount }} из {{ minimumTopics }}</small>
-          <p v-if="pooled" class="distribution-preview muted">
-            {{ draft.automaticDistribution ? 'При переходе в раунды темы распределятся заново' : 'При возврате в раунды сохранится раскладка' }}
-            · {{ draft.roundSizes.join(' / ') }}. В игре темы выбираются случайно.
-          </p>
-          <small v-else-if="roundCount > 1" class="distribution-preview muted">Перетащите тему на вкладку раунда или нажмите на ручку слева.</small>
           <p v-if="topicNames.duplicates.length" class="distribution-preview" role="status">
             Повторяются названия в строках {{ topicNames.duplicates.join(', ') }}. Переименуйте темы перед проверкой пака.
           </p>
@@ -1464,6 +1458,44 @@ async function close() {
         <button class="add-topic" :disabled="!remainingTopics || orderingTopics" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
         <button class="primary next-rounds" :disabled="pooled && !topicNames.count && !hasEditableTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
       </div>
+      <aside class="builder-panel topic-guide" :aria-label="pooled ? 'Как работает общий пул' : 'Как устроены раунды'">
+        <template v-if="pooled">
+          <section>
+            <h3>Для запуска</h3>
+            <p>Минимум {{ topicLabel(minimumTopics) }} без повторов. На каждый раунд нужно {{ topicLabel(topicsPerRound) }}. При загрузке в игру незаполненные темы скроются.</p>
+          </section>
+          <section>
+            <h3>В игре</h3>
+            <p>Темы распределяются случайно. Избранные обязательно попадут на поле. Порядок в списке на жеребьёвку не влияет.</p>
+          </section>
+          <section>
+            <h3>При переходе к раундам</h3>
+            <p v-if="draft.automaticDistribution">Темы распределятся по порядку списка. Остаток достанется первым раундам.</p>
+            <p v-else>Сохранится текущая раскладка. Если изменить состав или порядок пула, темы распределятся заново.</p>
+            <ol class="guide-values">
+              <li v-for="(size, i) in draft.roundSizes" :key="i">Раунд {{ i + 1 }} <b>{{ topicLabel(size) }}</b></li>
+            </ol>
+          </section>
+        </template>
+        <template v-else>
+          <section>
+            <h3>Для запуска</h3>
+            <p>В каждом раунде нужно минимум {{ topicLabel(topicsPerRound) }} с разными названиями. Если готовых тем больше, игра выберет их случайно внутри раунда.</p>
+          </section>
+          <section>
+            <h3>{{ roundCount > 1 ? 'Перенос между раундами' : 'Порядок тем' }}</h3>
+            <p v-if="roundCount > 1">Потяните за шесть точек и отпустите тему на вкладке раунда. Можно и просто нажать на точки и выбрать раунд.</p>
+            <p v-else>Перетащите тему за шесть точек или выберите ручку клавишей Tab и перемещайте тему стрелками.</p>
+          </section>
+          <section>
+            <h3>Раунд {{ round + 1 }} · вопросы на тему</h3>
+            <p>В число сложных вопросов уже входит резерв для финала.</p>
+            <ul class="guide-values">
+              <li v-for="(difficulty, i) in difficulties" :key="difficulty">{{ difficultyLabel[difficulty] }} <b>{{ draft.roundQuotas[round][i] }}</b></li>
+            </ul>
+          </section>
+        </template>
+      </aside>
     </div>
     <div v-else-if="step === 2" class="edit">
       <template v-if="selection">
@@ -1639,7 +1671,15 @@ async function close() {
           </section>
         </div>
       </template>
-      <section class="builder-panel export-strip"><div><strong>{{ draft.ready ? 'Пак готов к игре' : 'Черновик' }}</strong><p>{{ draft.ready ? 'Все обязательные данные заполнены.' : 'Для запуска игры заполните оставшиеся карточки.' }}</p></div><button class="primary" @click="saveArchive">{{ draft.ready ? 'Экспортировать игровой пак…' : 'Экспортировать черновик…' }}</button></section>
+      <section class="builder-panel export-strip">
+        <div>
+          <strong>{{ draft.playableCount ? 'Пак готов к игре' : 'Черновик' }}</strong>
+          <p v-if="draft.ready">Все обязательные данные заполнены.</p>
+          <p v-else-if="draft.playableCount">В игре останется {{ topicLabel(draft.playableCount) }}. Незавершённые темы сохранятся в ZIP и скроются при запуске.</p>
+          <p v-else>Для запуска нужно больше готовых тем. Проверьте пропуски в карточках.</p>
+        </div>
+        <button class="primary" @click="saveArchive">{{ draft.ready ? 'Экспортировать игровой пак…' : draft.playableCount ? 'Сохранить ZIP…' : 'Экспортировать черновик…' }}</button>
+      </section>
     </div>
     <footer v-if="step > 0" class="fill"><span>Заполнение пака</span><progress :value="percent" max="100"></progress><strong>{{ draft.progress.ready }} из {{ draft.progress.required }} вопросов　·　{{ percent }}%</strong></footer>
   </section>

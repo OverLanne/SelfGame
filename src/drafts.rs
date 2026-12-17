@@ -203,7 +203,12 @@ fn view_with_progress(draft: Draft, progress: crate::pack::Progress) -> Value {
         .map(|index| draft.quota(index))
         .collect();
     let (round_sizes, automatic_distribution) = layout::preview(&draft);
-    json!({"roundSizes":round_sizes,"automaticDistribution":automatic_distribution,"draftId":draft.id,"revision":draft.revision,"progress":progress,"themesReady":themes_ready,
+    let playable_count = if ready {
+        Some(draft.active_topics().count())
+    } else {
+        draft.playable_topics().map(|ids| ids.len())
+    };
+    json!({"playableCount":playable_count,"roundSizes":round_sizes,"automaticDistribution":automatic_distribution,"draftId":draft.id,"revision":draft.revision,"progress":progress,"themesReady":themes_ready,
         "ready":ready,"warmupReady":draft.warmup.ready(),"roundQuotas":quotas,"poolQuota":draft.pool_quota(),"draft":draft})
 }
 
