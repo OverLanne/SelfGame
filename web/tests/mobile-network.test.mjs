@@ -1409,6 +1409,48 @@ test('Условие ×2 сохраняется после закрытия на
   assert.equal(await double.isChecked(), true)
 })
 
+test('Лимит пула учитывает скрытые раунды и пустые сохранённые темы', { timeout: 20000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор' }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await page.locator('.wizard-steps button').nth(1).click()
+  await page.locator('.topic-grip').first().waitFor()
+  const archived = crypto.randomUUID()
+  const reusable = crypto.randomUUID()
+  // Synthesize a full draft with a gap before a reusable row and a hidden round.
+  await page.route('**/api/v1/drafts/*', async route => {
+    const body = route.request().postDataJSON()
+    if (body.type !== 'setTopicMode') return route.continue()
+    const response = await route.fetch()
+    const view = await response.json()
+    view.draft.hiddenRounds = [archived]
+    view.draft.topics = Array.from({ length: 200 }, (_, i) => ({
+      id: i === 199 ? reusable : crypto.randomUUID(), name: i === 199 ? '' : 'Тема ' + i,
+      roundId: i === 0 ? archived : null, poolSlot: i, hidden: i > 0 && i < 199, questions: [],
+    }))
+    await route.fulfill({ response, json: view })
+  })
+  await page.locator('.topic-mode button').last().click()
+  await page.locator('#topic-field-199').waitFor()
+  assert.equal(await page.locator('.topic-slot').count(), 200)
+  assert.ok(await page.locator('#topic-field-0').isDisabled())
+  assert.ok(await page.locator('.add-topic').isDisabled())
+  await page.getByText('Вставить список…').click()
+  await page.locator('.paste-dialog textarea').fill('Весна, Осень')
+  assert.equal(await page.locator('.paste-preview li').count(), 1)
+  const sent = page.waitForRequest(req => req.method() === 'PATCH' && req.postDataJSON().type === 'upsertTopics')
+  await page.route('**/api/v1/drafts/*', route => route.abort())
+  await page.locator('.paste-dialog .primary').click()
+  const [edit] = (await sent).postDataJSON().payload.topics
+  assert.equal(edit.slot, 199)
+  assert.equal(edit.topicId, reusable)
+})
+
 test('Единые темы распределяются из пула, переносятся на вкладку и сохраняют ручные границы', { timeout: 30000 }, async t => {
   const { url, cleanup } = await startServer(t)
   const browser = await chromium.launch()
@@ -1482,6 +1524,19 @@ test('Единые темы распределяются из пула, пере
   await tabs.first().click()
   await page.waitForFunction(value => document.querySelector('#topic-field-2').value === value, d + '!')
   assert.deepEqual(await names(), [c,'5',d + '!',''])
+  // Another tab switches to the pool while the transfer dialog is open.
+  await grips.first().press('Enter')
+  const endpoint = new URL('/api/v1/drafts/' + data.draftId, page.url()).href
+  const current = await (await page.request.get(endpoint)).json()
+  const change = await page.request.patch(endpoint, { data: {
+    operationId: crypto.randomUUID(), baseRevision: current.revision, type: 'setTopicMode', payload: { mode: 'sharedPool' },
+  } })
+  assert.ok(change.ok(), await change.text())
+  await page.locator('.round-destinations button').nth(1).click()
+  await page.getByRole('button', { name: 'Сравнить версии' }).click()
+  await page.getByRole('button', { name: 'Открыть версию сервера' }).click()
+  await page.locator('.favorite-count').waitFor()
+  assert.equal(await page.locator('.round-destinations').count(), 0)
 })
 
 test('Счётчик ZIP следует за подтверждёнными записями и ждёт закрытия файла', { timeout: 20000 }, async t => {

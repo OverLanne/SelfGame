@@ -54,7 +54,7 @@ export function useTopicDrag(
     const row = handle.closest<HTMLElement>('.topic-slot')!
     const grid = row.parentElement!
     const topicId = row.dataset.topicId
-    const layout = grid.closest('.topic-editor-layout')
+    const rounds = grid.closest('.topic-editor-layout')?.querySelector<HTMLElement>(':scope > .rounds')
     const pointer = event.pointerId
     const startY = window.scrollY
     let hover: HTMLElement | null = null
@@ -65,32 +65,39 @@ export function useTopicDrag(
     const options = { signal: listeners.signal }
     function target(e: PointerEvent) {
       const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('.topic-slot, [data-round-id]')
-      if (hit?.dataset.roundId && layout?.contains(hit)) return hit.classList.contains('current') ? null : hit
+      if (hit?.dataset.roundId && rounds?.contains(hit)) return hit.classList.contains('current') ? null : hit
       return hit && hit !== row && hit.parentElement === grid ? hit : null
     }
     function paint() {
       frame = undefined
       if (!handle.isConnected) return cleanup()
       const { clientX, clientY } = latest
-      // The dragged row itself can extend the page. Stop at the actual grid bounds.
-      const bounds = grid.getBoundingClientRect()
-      const edge = clientY < 44 && bounds.top < 0 ? -12
-        : clientY > innerHeight - 90 && bounds.bottom > innerHeight - 52 ? 12 : 0
-      if (edge) {
-        const y = window.scrollY
-        window.scrollBy({ top: edge, behavior: 'instant' })
-        if (window.scrollY !== y) frame = requestAnimationFrame(paint)
-      }
-      const next = target(latest)
-      const nav = next?.dataset.roundId ? next.parentElement : null
-      if (nav) {
-        const rect = nav.getBoundingClientRect()
+      // The entire strip scrolls, including its gaps and the current round.
+      // Only another round button is eligible for a drop.
+      const rect = rounds?.getBoundingClientRect()
+      if (rounds && rect && clientX >= rect.left && clientX < rect.right &&
+          clientY >= rect.top && clientY < rect.bottom) {
         const dx = clientX < rect.left + 24 ? -8 : clientX > rect.right - 24 ? 8 : 0
         const dy = clientY < rect.top + 20 ? -8 : clientY > rect.bottom - 20 ? 8 : 0
-        const { scrollLeft, scrollTop } = nav
-        nav.scrollBy(dx, dy)
-        if (frame === undefined && (scrollLeft !== nav.scrollLeft || scrollTop !== nav.scrollTop)) frame = requestAnimationFrame(paint)
+        if (dx || dy) {
+          const { scrollLeft, scrollTop } = rounds
+          rounds.scrollBy({ left: dx, top: dy, behavior: 'instant' })
+          if (scrollLeft !== rounds.scrollLeft || scrollTop !== rounds.scrollTop) frame = requestAnimationFrame(paint)
+        }
+      } else {
+        // On phones the sticky strip covers the top edge. Leave room below it
+        // to scroll back to the first row without scrolling the strip itself.
+        const bounds = grid.getBoundingClientRect()
+        const top = rect && rect.right > bounds.left && rect.left < bounds.right ? rect.bottom : 0
+        const edge = clientY < top + 44 && bounds.top < top ? -12
+          : clientY > innerHeight - 90 && bounds.bottom > innerHeight - 52 ? 12 : 0
+        if (edge) {
+          const y = window.scrollY
+          window.scrollBy({ top: edge, behavior: 'instant' })
+          if (window.scrollY !== y) frame = requestAnimationFrame(paint)
+        }
       }
+      const next = target(latest)
       if (next !== hover) {
         hover?.classList.remove('topic-target')
         hover = next

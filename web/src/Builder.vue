@@ -95,12 +95,13 @@ let topicSave: Promise<boolean> = Promise.resolve(true)
 
 const path = computed(() => '/drafts/' + draft.value?.draftId)
 const pooled = computed(() => draft.value?.draft.topicMode === 'sharedPool')
+const topicLimit = 200
 function orderedSlots(items: Topic[], pool: boolean, minimum = 0) {
   const ordered = new Map<number, Topic>()
   const unplaced: Topic[] = []
   for (const item of items) {
     const slot = pool ? item.poolSlot : item.roundSlot
-    if (slot == null || ordered.has(slot)) unplaced.push(item)
+    if (slot == null || slot < 0 || slot >= topicLimit || ordered.has(slot)) unplaced.push(item)
     else ordered.set(slot, item)
   }
   let next = 0
@@ -109,7 +110,7 @@ function orderedSlots(items: Topic[], pool: boolean, minimum = 0) {
     ordered.set(next, item)
   }
   const count = Math.max(minimum + items.filter(t => t.hidden).length, ...Array.from(ordered.keys(), slot => slot + 1))
-  return Array.from({ length: count }, (_, slot) => ordered.get(slot))
+  return Array.from({ length: Math.min(count, topicLimit) }, (_, slot) => ordered.get(slot))
 }
 const minimumTopics = computed(() => topicsPerRound.value * (pooled.value ? draft.value?.draft.rounds.length ?? 1 : 1))
 const topicGroups = computed(() => {
@@ -339,6 +340,26 @@ function unusedTopic(item?: Topic) {
   return !item || (!item.name.trim() && !item.questions.length && !item.hidden && !item.favorite
     && !item.singleAnswer && !item.doublePoints && !item.quizCount)
 }
+const remainingTopics = computed(() => {
+  const ids = new Set(draft.value?.draft.topics.map(item => item.id))
+  for (const edit of topicEdits.value.values()) ids.add(edit.topicId)
+  return Math.max(0, topicLimit - ids.size)
+})
+const pasteSlots = computed(() => {
+  const free: number[] = []
+  let remaining = remainingTopics.value
+  for (let slot = 0; slot < topicLimit; slot++) {
+    const item = topicSlots.value[slot]
+    if (topicEdits.value.has(slot)) continue
+    if (item) {
+      if (unusedTopic(item)) free.push(slot)
+    } else if (remaining > 0) {
+      free.push(slot)
+      remaining--
+    }
+  }
+  return free
+})
 const pastedTopics = computed(() => {
   const names = new Set(topics.value.map(item => item.name.trim().toLocaleLowerCase('ru')))
   const text = separators.filter(item => selectedSeparators.value.includes(item.label))
@@ -348,16 +369,13 @@ const pastedTopics = computed(() => {
     if (!key || name.length > 120 || names.has(key)) return false
     names.add(key)
     return true
-  }).slice(0, Math.min(200, 200 - (draft.value?.draft.topics.length ?? 0) +
-    topicSlots.value.filter(item => item && unusedTopic(item)).length))
+  }).slice(0, pasteSlots.value.length)
 })
 async function insertTopics() {
   if (!await flushTopicNames()) return
-  const free = topicSlots.value.flatMap((item, index) => unusedTopic(item) ? [index] : [])
-  let next = topicSlots.value.length
   const roundId = draft.value?.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : null
-  const topics = pastedTopics.value.map(name => {
-    const slot = free.shift() ?? next++
+  const topics = pastedTopics.value.map((name, index) => {
+    const slot = pasteSlots.value[index]
     const item = topicSlots.value[slot]
     return { topicId: item?.id ?? newId(), roundId: item?.roundId ?? roundId, slot, name }
   })
@@ -393,6 +411,10 @@ function useServerVersion() {
   window.clearTimeout(timer)
   window.clearTimeout(topicTimer)
   topicEdits.value.clear()
+  transferId.value = ''
+  moved.value = undefined
+  rules.value = undefined
+  pasteOpen.value = false
   draft.value = compared.value
   title.value = draft.value.draft.title
   topicsPerRound.value = draft.value.draft.topicsPerRound
@@ -844,7 +866,8 @@ async function transferTopic(id: string, toRoundId?: string) {
   if (!draft.value || pooled.value || roundCount.value < 2 || orderingTopics.value || conflict.value) return
   const fromRoundId = draft.value.draft.rounds[round.value]
   if (!toRoundId) {
-    if (await flushTopicNames() && topics.value.some(t => t.id === id)) transferId.value = id
+    if (await flushTopicNames() && step.value === 1 && !pooled.value && !conflict.value &&
+        draft.value.draft.rounds[round.value] === fromRoundId && topics.value.some(t => t.id === id)) transferId.value = id
     return
   }
   if (fromRoundId === toRoundId) return
@@ -868,8 +891,15 @@ async function transferTopic(id: string, toRoundId?: string) {
       + (missing.length && !item.hidden ? ' Осталось заполнить ' + missing.join(', ') + '.' : '') }
     orderingTopics.value = false
     await nextTick()
-    const nearest = Math.min(sourceSlot, topicSlots.value.length - 1)
-    document.getElementById('topic-field-' + nearest)?.focus({ preventScroll: true })
+    let nearest = -1
+    topicSlots.value.forEach((topic, slot) => {
+      if (!topic && !remainingTopics.value) return
+      if (nearest < 0 || Math.abs(slot - sourceSlot) < Math.abs(nearest - sourceSlot)) nearest = slot
+    })
+    const focusTarget = nearest < 0
+      ? document.querySelector<HTMLElement>('.topic-editor-layout .rounds .current')
+      : document.getElementById('topic-field-' + nearest)
+    focusTarget?.focus({ preventScroll: true })
   } finally { orderingTopics.value = false }
 }
 async function showMoved() {
@@ -897,7 +927,11 @@ const topicDrag = useTopicDrag(() => active && step.value === 1 && !!draft.value
 }, transferTopic)
 
 async function addTopic() {
-  if (!await flushTopicNames() || !draft.value || saving.value) return
+  if (!await flushTopicNames() || !draft.value || saving.value || !remainingTopics.value) return
+  if (topicSlots.value.length >= topicLimit) {
+    document.getElementById('topic-field-' + topicSlots.value.findIndex(item => !item))?.focus()
+    return
+  }
   const roundId = draft.value.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : null
   trackTopicSave(patch('upsertTopic', { topicId: newId(), roundId, slot: topicSlots.value.length, name: '' }))
 }
@@ -1406,7 +1440,7 @@ async function close() {
           <p v-if="topicNames.duplicates.length" class="distribution-preview" role="status">
             Повторяются названия в строках {{ topicNames.duplicates.join(', ') }}. Переименуйте темы перед проверкой пака.
           </p>
-          <p v-if="draft.draft.topics.length >= 200" class="distribution-preview muted">В паке уже 200 тем. Чтобы добавить тему, освободите место.</p>
+          <p v-if="!remainingTopics" class="distribution-preview muted">В паке уже 200 тем. Чтобы добавить тему, освободите место.</p>
           <div class="topic-grid" :class="{ pool: pooled }" :inert="orderingTopics">
             <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot" :data-slot="slot" :data-topic-id="item?.id ?? topicEdits.get(slot)?.topicId">
               <div class="topic-number">
@@ -1418,7 +1452,7 @@ async function close() {
               <div class="topic-input topic-controls" :class="{ 'topic-hidden':item?.hidden }">
                 <button v-if="item && (topicEdits.get(slot)?.name ?? item.name).trim()" type="button" class="topic-eye" :title="item.hidden ? 'Показать тему' : 'Скрыть тему'" :aria-label="item.hidden ? 'Показать тему' : 'Скрыть тему'" @click="toggleTopic(item)"><UiIcon :name="item.hidden ? 'eyeOff' : 'eye'"/></button>
                 <input :id="'topic-field-' + slot" :value="topicEdits.get(slot)?.name ?? item?.name ?? ''" :placeholder="item && !unusedTopic(item) && !item.name ? 'Без названия' : undefined"
-                  :aria-invalid="topicNames.duplicates.includes(slot + 1)" maxlength="120" @input="updateTopic($event, slot, item)">
+                  :disabled="!item && !topicEdits.has(slot) && !remainingTopics" :aria-invalid="topicNames.duplicates.includes(slot + 1)" maxlength="120" @input="updateTopic($event, slot, item)">
                 <button v-if="(topicEdits.get(slot)?.name ?? item?.name ?? '').trim()" type="button" class="topic-gear" :aria-label="'Настройки темы ' + (slot + 1)" title="Настройки темы" @click="openRules(slot)"><UiIcon name="settings"/></button>
                 <button v-if="item && (item.name || topics.length > minimumTopics)" type="button" class="entry-cross" :class="{ 'remove-entry': !item.name }" :aria-label="item.name ? 'Очистить название' : 'Удалить тему'" :title="item.name ? 'Очистить название' : 'Удалить тему'" @click="topicAction(item, slot)"><UiIcon name="close"/></button>
               </div>
@@ -1427,7 +1461,7 @@ async function close() {
         </section>
       </div>
       <div class="topic-actions" :class="{ 'with-rounds': !pooled }">
-        <button class="add-topic" :disabled="draft.draft.topics.length >= 200 || orderingTopics" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
+        <button class="add-topic" :disabled="!remainingTopics || orderingTopics" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
         <button class="primary next-rounds" :disabled="pooled && !topicNames.count && !hasEditableTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
       </div>
     </div>
