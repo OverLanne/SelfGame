@@ -1,3 +1,4 @@
+mod layout;
 use crate::{
     archive, assets,
     lobby::{ApiError, Lobby},
@@ -127,7 +128,9 @@ fn load(db: &Connection, id: Uuid) -> Result<Draft, ApiError> {
         )
         .optional()
         .map_err(database)?;
-    serde_json::from_str(&body.ok_or_else(missing)?).map_err(database)
+    let mut draft: Draft = serde_json::from_str(&body.ok_or_else(missing)?).map_err(database)?;
+    layout::normalize(&mut draft);
+    Ok(draft)
 }
 
 fn view(draft: Draft) -> Value {
@@ -141,7 +144,8 @@ fn view_with_progress(draft: Draft, progress: crate::pack::Progress) -> Value {
     let quotas: Vec<_> = (0..draft.rounds.len())
         .map(|index| draft.quota(index))
         .collect();
-    json!({"draftId":draft.id,"revision":draft.revision,"progress":progress,"themesReady":themes_ready,
+    let (round_sizes, automatic_distribution) = layout::preview(&draft);
+    json!({"roundSizes":round_sizes,"automaticDistribution":automatic_distribution,"draftId":draft.id,"revision":draft.revision,"progress":progress,"themesReady":themes_ready,
         "ready":ready,"warmupReady":draft.warmup.ready(),"roundQuotas":quotas,"poolQuota":draft.pool_quota(),"draft":draft})
 }
 
@@ -342,6 +346,11 @@ enum Edit {
         topic_id: Uuid,
         hidden: bool,
     },
+    MoveTopic {
+        topic_id: Uuid,
+        from_round_id: Uuid,
+        to_round_id: Uuid,
+    },
     ReorderTopics {
         round_id: Option<Uuid>,
         slots: Vec<Option<Uuid>>,
@@ -425,6 +434,8 @@ fn confirm_required() -> ApiError {
 }
 
 fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
+    let pooled_before = draft.topic_mode == TopicMode::SharedPool;
+    let before = pooled_before.then(|| layout::signature(draft));
     match operation {
         Edit::SetWarmup(mut warmup) => {
             if !warmup.valid(&draft.topics, &draft.rounds) {
@@ -472,6 +483,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             if !(1..=20).contains(&count) {
                 return Err(invalid());
             }
+            if pooled_before && count != draft.rounds.len() {
+                layout::forget_groups(draft);
+            }
             if count < draft.rounds.len() {
                 let cut = &draft.rounds[count..];
                 let affected = |topic: &Topic| topic.round_id.is_some_and(|id| cut.contains(&id));
@@ -485,27 +499,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             let restore = count
                 .saturating_sub(draft.rounds.len())
                 .min(draft.hidden_rounds.len());
-            // Hidden rounds may have released their pool slots to newly added topics.
-            // Keep the visible order and let the editor place only conflicting returns.
-            if restore > 0 {
-                let mut occupied: std::collections::HashSet<_> = draft
-                    .topics
-                    .iter()
-                    .filter(|t| {
-                        !t.round_id
-                            .is_some_and(|id| draft.hidden_rounds.contains(&id))
-                    })
-                    .filter_map(|t| t.pool_slot)
-                    .collect();
-                for topic in &mut draft.topics {
-                    if topic
-                        .round_id
-                        .is_some_and(|id| draft.hidden_rounds[..restore].contains(&id))
-                        && topic.pool_slot.is_some_and(|slot| !occupied.insert(slot))
-                    {
-                        topic.pool_slot = None;
-                    }
-                }
+            if pooled_before && restore > 0 {
+                layout::append_restored(draft, restore);
             }
             draft.rounds.extend(draft.hidden_rounds.drain(..restore));
             draft.rounds.resize_with(count, Uuid::new_v4);
@@ -538,7 +533,16 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             topic.single_answer = single_answer;
             topic.quiz_count = quiz_count;
         }
-        Edit::SetTopicMode { mode } => draft.topic_mode = mode,
+        Edit::SetTopicMode { mode } => layout::switch(draft, mode),
+        Edit::MoveTopic {
+            topic_id,
+            from_round_id,
+            to_round_id,
+        } => {
+            if !layout::move_topic(draft, topic_id, from_round_id, to_round_id) {
+                return Err(invalid());
+            }
+        }
         Edit::UpsertTopic(TopicEdit {
             single_answer,
             topic_id,
@@ -551,6 +555,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 return Err(invalid());
             }
             let pooled = draft.topic_mode == TopicMode::SharedPool;
+            if !pooled && round_id.is_none() {
+                return Err(invalid());
+            }
             if let Some(position) = slot
                 && (position >= 200
                     || draft.topics.iter().any(|topic| {
@@ -568,25 +575,20 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 return Err(invalid());
             }
             if let Some(topic) = draft.topics.iter_mut().find(|topic| topic.id == topic_id) {
+                if !pooled && topic.round_id != round_id {
+                    return Err(invalid());
+                }
                 if slot.is_some() {
                     if pooled {
                         topic.pool_slot = slot;
                     } else {
                         topic.round_slot = slot;
                     }
-                } else if !pooled && topic.round_id != round_id {
-                    topic.round_slot = None;
                 }
                 if let Some(single_answer) = single_answer {
                     topic.single_answer = single_answer;
                 }
-                if name.is_empty() {
-                    topic.favorite = false;
-                }
                 topic.name = name;
-                if round_id.is_some() || draft.topic_mode == TopicMode::PerRound {
-                    topic.round_id = round_id;
-                }
             } else {
                 if draft.topics.len() >= 200 {
                     return Err(invalid());
@@ -598,7 +600,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     favorite: false,
                     double_points: false,
                     id: topic_id,
-                    round_id,
+                    round_id: if pooled { None } else { round_id },
                     round_slot: if pooled { None } else { slot },
                     pool_slot: if pooled { slot } else { None },
                     name,
@@ -674,23 +676,8 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     .is_some_and(|id| draft.hidden_rounds.contains(&id))
                     && (pooled || t.round_id == round_id)
             };
-            draft
-                .topics
-                .retain(|t| !included(t) || !t.name.trim().is_empty() || !t.questions.is_empty());
-            let mut group: Vec<_> = draft.topics.iter_mut().filter(|t| included(t)).collect();
-            group.sort_by_key(|t| {
-                (
-                    t.name.trim().is_empty(),
-                    if pooled { t.pool_slot } else { t.round_slot }.unwrap_or(usize::MAX),
-                )
-            });
-            for (i, topic) in group.into_iter().enumerate() {
-                if pooled {
-                    topic.pool_slot = Some(i);
-                } else {
-                    topic.round_slot = Some(i);
-                }
-            }
+            draft.topics.retain(|t| !included(t) || !layout::empty(t));
+            layout::compact(draft, if pooled { None } else { round_id });
         }
         Edit::RemoveTopic { topic_id, confirm } => {
             let topic = draft
@@ -959,6 +946,11 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             draft.cursor = question_id;
         }
     }
+    if draft.topic_mode == TopicMode::PerRound {
+        layout::sync_pool(draft);
+    } else if before.is_some_and(|old| old != layout::signature(draft)) {
+        layout::forget_groups(draft);
+    }
     if !draft.favorites_fit() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1169,6 +1161,7 @@ async fn import(
         archive::decode_with_progress(file, &photos, false, check, |_, _| Ok(()))
     })
     .await?;
+    layout::normalize(&mut draft);
     draft.id = Uuid::new_v4();
     draft.revision = 0;
     let result = store
@@ -1275,7 +1268,128 @@ mod tests {
     }
 
     #[test]
-    fn reorder_keeps_questions_and_separate_pool_and_round_positions() {
+    fn automatic_and_manual_layouts_keep_cards_and_order_after_reload() {
+        let (mut d, question) = recording_draft();
+        let card = serde_json::to_value(&d.topics[0].questions).unwrap();
+        d.cursor = Some(question);
+        d.topics[0].double_points = true;
+        let mode = |mode| Edit::SetTopicMode { mode };
+        edit(&mut d, mode(TopicMode::SharedPool)).unwrap();
+        let create = |slot: usize| TopicEdit {
+            topic_id: Uuid::new_v4(),
+            name: (slot + 1).to_string(),
+            round_id: None,
+            slot: Some(slot),
+            single_answer: None,
+        };
+        edit(
+            &mut d,
+            Edit::UpsertTopics {
+                topics: (1..10).map(create).collect(),
+            },
+        )
+        .unwrap();
+        let mut ids: Vec<_> = d.topics.iter().map(|t| Some(t.id)).collect();
+        ids.swap(3, 4);
+        edit(
+            &mut d,
+            Edit::ReorderTopics {
+                round_id: None,
+                slots: ids,
+            },
+        )
+        .unwrap();
+        assert_eq!(layout::preview(&d), (vec![4, 3, 3], true));
+        edit(&mut d, mode(TopicMode::PerRound)).unwrap();
+        assert_eq!(d.topics[4].round_id, Some(d.rounds[0]));
+        assert_eq!(d.topics[3].round_id, Some(d.rounds[1]));
+        let topic_id = d.topics[0].id;
+        let from_round_id = d.rounds[0];
+        let to_round_id = d.rounds[2];
+        let transfer = || Edit::MoveTopic {
+            topic_id,
+            from_round_id,
+            to_round_id,
+        };
+        edit(&mut d, transfer()).unwrap();
+        assert!(edit(&mut d, transfer()).is_err());
+        assert_eq!(d.topics[0].pool_slot, Some(9));
+        edit(&mut d, mode(TopicMode::SharedPool)).unwrap();
+        assert!(edit(&mut d, transfer()).is_err());
+        edit(
+            &mut d,
+            Edit::UpsertTopic(TopicEdit {
+                topic_id,
+                name: "Новое имя".into(),
+                ..create(9)
+            }),
+        )
+        .unwrap();
+        d = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        layout::normalize(&mut d);
+        assert_eq!(layout::preview(&d), (vec![3, 3, 4], false));
+        edit(&mut d, mode(TopicMode::PerRound)).unwrap();
+        assert_eq!(d.topics[0].round_id, Some(to_round_id));
+        assert_eq!(d.topics[0].round_slot, Some(3));
+        assert_eq!(d.cursor, Some(question));
+        assert!(d.topics[0].double_points);
+        assert_eq!(serde_json::to_value(&d.topics[0].questions).unwrap(), card);
+    }
+
+    #[test]
+    fn mixed_legacy_topics_keep_archived_round_and_unnamed_question() {
+        let (mut d, _) = recording_draft();
+        d.topics[0].name.clear();
+        d.topics[0].round_id = None;
+        let archived = Uuid::new_v4();
+        d.hidden_rounds.push(archived);
+        for (round, hidden) in [(d.rounds[0], false), (archived, false), (d.rounds[2], true)] {
+            let mut t = d.topics[0].clone();
+            t.id = Uuid::new_v4();
+            t.questions.clear();
+            t.name = "Тема".into();
+            t.round_id = Some(round);
+            t.hidden = hidden;
+            d.topics.push(t);
+        }
+        layout::normalize(&mut d);
+        assert_eq!(d.topics[0].round_id, Some(d.rounds[1]));
+        edit(
+            &mut d,
+            Edit::SetTopicMode {
+                mode: TopicMode::SharedPool,
+            },
+        )
+        .unwrap();
+        edit(&mut d, Edit::CompactTopics { round_id: None }).unwrap();
+        assert_eq!(layout::preview(&d), (vec![1, 1, 0], false));
+        edit(
+            &mut d,
+            Edit::SetTopicMode {
+                mode: TopicMode::PerRound,
+            },
+        )
+        .unwrap();
+        assert_eq!(d.topics.len(), 4);
+        assert_eq!(d.topics[0].questions.len(), 1);
+        assert_eq!(d.topics[2].round_id, Some(archived));
+        assert!(d.topics[3].hidden);
+
+        // Exercise the archive path without the synthetic audio reference.
+        d.topics[0].questions[0].prompt_photo = None;
+        d.topics[0].questions[0].prompt_mime = None;
+        let folder = tempfile::tempdir().unwrap();
+        let before = serde_json::to_value(&d.topics).unwrap();
+        let file = archive::encode(d, folder.path(), &|| Ok(())).unwrap();
+        let mut restored =
+            archive::decode_with_progress(file, folder.path(), false, &|| Ok(()), |_, _| Ok(()))
+                .unwrap();
+        layout::normalize(&mut restored);
+        assert_eq!(serde_json::to_value(&restored.topics).unwrap(), before);
+    }
+
+    #[test]
+    fn reorder_keeps_questions_and_updates_both_views() {
         let (mut draft, question) = recording_draft();
         draft.topic_mode = TopicMode::PerRound;
         let first = draft.topics[0].id;
@@ -1307,17 +1421,24 @@ mod tests {
             order(round_id, vec![Some(second), None, Some(first)]),
         )
         .unwrap();
-        draft.topic_mode = TopicMode::SharedPool;
+        edit(
+            &mut draft,
+            Edit::SetTopicMode {
+                mode: TopicMode::SharedPool,
+            },
+        )
+        .unwrap();
+        assert_eq!(draft.topics[1].pool_slot, Some(0));
         edit(&mut draft, order(None, vec![Some(first), Some(second)])).unwrap();
-        assert_eq!(draft.topics[0].round_slot, Some(2));
+        assert_eq!(draft.topics[0].round_slot, None);
         assert_eq!(draft.topics[0].pool_slot, Some(0));
         assert_eq!(draft.topics[0].questions[0].id, question);
         assert!(draft.topics[1].hidden);
-        assert_eq!(draft.topics[1].round_slot, Some(0));
+        assert_eq!(draft.topics[1].round_slot, None);
     }
 
     #[test]
-    fn restoring_a_round_after_reusing_a_pool_slot_keeps_zip_importable() {
+    fn resizing_pool_keeps_all_topics_and_zip_importable() {
         let (mut draft, _) = recording_draft();
         draft.topic_mode = TopicMode::SharedPool;
         draft.topics[0].round_id = Some(draft.rounds[2]);
@@ -1330,19 +1451,20 @@ mod tests {
             confirm: true,
         };
         edit(&mut draft, resize(2)).unwrap();
+        assert_eq!(draft.active_topics().count(), 1);
         edit(
             &mut draft,
             Edit::UpsertTopic(TopicEdit {
                 topic_id: Uuid::new_v4(),
                 name: "Новая".into(),
-                slot: Some(0),
+                slot: Some(1),
                 round_id: None,
                 single_answer: None,
             }),
         )
         .unwrap();
         edit(&mut draft, resize(3)).unwrap();
-        assert_eq!(draft.topics[1].pool_slot, Some(0));
+        assert_eq!(draft.topics[1].pool_slot, Some(1));
         let folder = tempfile::tempdir().unwrap();
         let file = archive::encode(draft, folder.path(), &|| Ok(())).unwrap();
         let restored =

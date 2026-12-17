@@ -1,7 +1,11 @@
 import { onBeforeUnmount, watch } from 'vue'
 
 // Keep pointer updates local to the moving row. Only a completed drop edits the draft.
-export function useTopicDrag(active: () => boolean, reorder: (from: number, to: number) => Promise<boolean>) {
+export function useTopicDrag(
+  active: () => boolean,
+  reorder: (from: number, to: number) => Promise<boolean>,
+  transfer: (topicId: string, roundId?: string) => void,
+) {
   let cancel: (() => void) | undefined
   watch(active, enabled => { if (!enabled) cancel?.() })
   onBeforeUnmount(() => cancel?.())
@@ -49,6 +53,8 @@ export function useTopicDrag(active: () => boolean, reorder: (from: number, to: 
     const handle = event.currentTarget as HTMLElement
     const row = handle.closest<HTMLElement>('.topic-slot')!
     const grid = row.parentElement!
+    const topicId = row.dataset.topicId
+    const layout = grid.closest('.topic-editor-layout')
     const pointer = event.pointerId
     const startY = window.scrollY
     let hover: HTMLElement | null = null
@@ -58,7 +64,8 @@ export function useTopicDrag(active: () => boolean, reorder: (from: number, to: 
     const listeners = new AbortController()
     const options = { signal: listeners.signal }
     function target(e: PointerEvent) {
-      const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('.topic-slot')
+      const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('.topic-slot, [data-round-id]')
+      if (hit?.dataset.roundId && layout?.contains(hit)) return hit.classList.contains('current') ? null : hit
       return hit && hit !== row && hit.parentElement === grid ? hit : null
     }
     function paint() {
@@ -75,6 +82,15 @@ export function useTopicDrag(active: () => boolean, reorder: (from: number, to: 
         if (window.scrollY !== y) frame = requestAnimationFrame(paint)
       }
       const next = target(latest)
+      const nav = next?.dataset.roundId ? next.parentElement : null
+      if (nav) {
+        const rect = nav.getBoundingClientRect()
+        const dx = clientX < rect.left + 24 ? -8 : clientX > rect.right - 24 ? 8 : 0
+        const dy = clientY < rect.top + 20 ? -8 : clientY > rect.bottom - 20 ? 8 : 0
+        const { scrollLeft, scrollTop } = nav
+        nav.scrollBy(dx, dy)
+        if (frame === undefined && (scrollLeft !== nav.scrollLeft || scrollTop !== nav.scrollTop)) frame = requestAnimationFrame(paint)
+      }
       if (next !== hover) {
         hover?.classList.remove('topic-target')
         hover = next
@@ -108,7 +124,9 @@ export function useTopicDrag(active: () => boolean, reorder: (from: number, to: 
       if (e.pointerId !== pointer) return
       const destination = dragging && target(e)
       cleanup()
-      if (destination) void move(grid, slot, Number(destination.dataset.slot))
+      if (topicId && (!dragging || (destination && destination.dataset.roundId))) {
+        transfer(topicId, destination ? destination.dataset.roundId : undefined)
+      } else if (destination) void move(grid, slot, Number(destination.dataset.slot))
     }, options)
     handle.addEventListener('pointercancel', cleanup, options)
     handle.addEventListener('lostpointercapture', cleanup, options)

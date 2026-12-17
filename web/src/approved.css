@@ -1005,3 +1005,13 @@ body:has(.builder-surface:not([style*="display: none"]) .fill) .diagnostic-foote
 @media(max-width:480px){.game-row.dense,.player-board .game-row.dense{grid-template-columns:repeat(var(--questions),minmax(0,1fr));gap:3px}
 .game-row.dense strong{grid-column:1/-1;text-align:left}
 .game-row.dense button,.player-board .game-row.dense button{min-height:30px;font-size:clamp(10px,2.8vw,13px)}}
+
+.topic-editor-layout .rounds { position:sticky; top:8px; z-index:5; max-height:calc(100dvh - 24px); overflow:auto; background:var(--surface); border-radius:10px }
+.topic-editor-layout .rounds button.topic-target { color:white; background:#39499b; border-color:#b6c0ff; box-shadow:inset 0 0 0 1px #b6c0ff }
+.distribution-preview { display:block; font-size:13px; line-height:1.5; margin:8px 0 12px }
+.round-destinations { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px }
+@media(max-width:670px) {
+  .topic-editor-layout .rounds { flex-wrap:nowrap; min-width:0; padding:4px; top:0 }
+  .topic-editor-layout .rounds button { flex:none; white-space:nowrap }
+}
+.topic-controls input[aria-invalid="true"] { border-color:#df997a }

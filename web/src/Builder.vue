@@ -102,7 +102,7 @@ function orderedSlots(items: Topic[], pool: boolean, minimum = 0) {
     while (ordered.has(next)) next++
     ordered.set(next, item)
   }
-  const count = Math.max(minimum, ...Array.from(ordered.keys(), slot => slot + 1))
+  const count = Math.max(minimum + items.filter(t => t.hidden).length, ...Array.from(ordered.keys(), slot => slot + 1))
   return Array.from({ length: count }, (_, slot) => ordered.get(slot))
 }
 const minimumTopics = computed(() => topicsPerRound.value * (pooled.value ? draft.value?.draft.rounds.length ?? 1 : 1))
@@ -117,8 +117,8 @@ const topics = computed(() => topicSlots.value.filter((t): t is Topic => !!t))
 const availableTopics = computed(() => topicGroups.value.flat().filter((t): t is Topic => !!t))
 const activeTopics = computed(() => availableTopics.value.filter(item => !item.hidden))
 const topic = computed(() => availableTopics.value.find(item => item.id === topicId.value))
-const hasHiddenTopics = computed(() => availableTopics.value.some(item => item.hidden && item.name.trim()))
-const canEditQuestions = computed(() => draft.value?.themesReady || hasHiddenTopics.value)
+const hasEditableTopics = computed(() => availableTopics.value.some(item => item.name.trim() || item.questions.length))
+const canEditQuestions = computed(() => draft.value?.themesReady || hasEditableTopics.value)
 const canAddOption = computed(() => options.value.length < (topic.value?.quizCount ?? 0))
 function slotsFor(item: Topic) {
   if (!draft.value) return []
@@ -329,6 +329,10 @@ const separators = [
 const selectedSeparators = ref(separators.slice(0, 7).map(item => item.label))
 const pasteOpen = ref(false)
 const pasteText = ref('')
+function unusedTopic(item?: Topic) {
+  return !item || (!item.name.trim() && !item.questions.length && !item.hidden && !item.favorite
+    && !item.singleAnswer && !item.doublePoints && !item.quizCount)
+}
 const pastedTopics = computed(() => {
   const names = new Set(topics.value.map(item => item.name.trim().toLocaleLowerCase('ru')))
   const text = separators.filter(item => selectedSeparators.value.includes(item.label))
@@ -339,11 +343,11 @@ const pastedTopics = computed(() => {
     names.add(key)
     return true
   }).slice(0, Math.min(200, 200 - (draft.value?.draft.topics.length ?? 0) +
-    topicSlots.value.filter(item => item && !item.name.trim()).length))
+    topicSlots.value.filter(item => item && unusedTopic(item)).length))
 })
 async function insertTopics() {
   if (!await flushTopicNames()) return
-  const free = topicSlots.value.flatMap((item, index) => item?.name.trim() ? [] : [index])
+  const free = topicSlots.value.flatMap((item, index) => unusedTopic(item) ? [index] : [])
   let next = topicSlots.value.length
   const roundId = draft.value?.draft.topicMode === 'perRound' ? draft.value.draft.rounds[round.value] : null
   const topics = pastedTopics.value.map(name => {
@@ -588,7 +592,7 @@ async function open(id?: string, imported?: DraftView) {
     resetNavigation()
     rememberDraft(draft.value.draftId)
     step.value = 0
-    if (draft.value.themesReady && draft.value.draft.cursor) {
+    if (canEditQuestions.value && draft.value.draft.cursor) {
       selection.value = questionRoot.value
       step.value = 2
     }
@@ -734,11 +738,21 @@ async function choose(topicKey: string, index: number) {
 }
 
 async function setMode(mode: Mode) {
-  if (await flushTopicNames() && await patch('setTopicMode', { mode })) round.value = 0
+  if (orderingTopics.value || mode === draft.value?.draft.topicMode) return
+  orderingTopics.value = true
+  try {
+    if (await flushTopicNames() && await patch('setTopicMode', { mode })) {
+      round.value = 0
+      moved.value = undefined
+    }
+  } finally { orderingTopics.value = false }
 }
 
 async function chooseRound(index: number) {
-  if (await flushTopicNames()) round.value = index
+  if (!orderingTopics.value && await flushTopicNames()) {
+    round.value = index
+    moved.value = undefined
+  }
 }
 
 interface TopicEdit { topicId: string; roundId: string | null; slot: number; name: string }
@@ -763,12 +777,19 @@ async function saveRules() {
 }
 const topicEdits = ref(new Map<number, TopicEdit>())
 let topicTimer: number | undefined
-const enteredThemesReady = computed(() => {
-  const names = topicSlots.value.flatMap((item, slot) => {
+const topicNames = computed(() => {
+  const positions = new Map<string, number[]>()
+  let count = 0
+  topicSlots.value.forEach((item, slot) => {
     const name = (topicEdits.value.get(slot)?.name ?? item?.name ?? '').trim().toLowerCase()
-    return item?.hidden || !name ? [] : [name]
+    if (!name || item?.hidden) return
+    count++
+    const rows = positions.get(name) ?? []
+    rows.push(slot + 1)
+    positions.set(name, rows)
   })
-  return names.length >= minimumTopics.value && new Set(names).size === names.length
+  const duplicates = [...positions.values()].filter(rows => rows.length > 1).flat()
+  return { count, duplicates }
 })
 
 function updateTopic(event: Event, slot: number, item?: Topic) {
@@ -802,6 +823,49 @@ function flushTopicNames(): Promise<boolean> {
 }
 
 const orderingTopics = ref(false)
+const transferId = ref('')
+const moved = ref<{ id: string; index: number; message: string }>()
+watch([step, path], () => { moved.value = undefined; transferId.value = '' })
+
+async function transferTopic(id: string, toRoundId?: string) {
+  if (!draft.value || pooled.value || roundCount.value < 2 || orderingTopics.value || conflict.value) return
+  const fromRoundId = draft.value.draft.rounds[round.value]
+  if (!toRoundId) {
+    if (await flushTopicNames() && topics.value.some(t => t.id === id)) transferId.value = id
+    return
+  }
+  if (fromRoundId === toRoundId) return
+  orderingTopics.value = true
+  try {
+    if (!await flushTopicNames() || saving.value || step.value !== 1 || pooled.value ||
+        draft.value.draft.rounds[round.value] !== fromRoundId) return
+    const item = topics.value.find(t => t.id === id)
+    const index = draft.value.draft.rounds.indexOf(toRoundId)
+    if (!item || index < 0) return
+    const sourceSlot = topicSlots.value.indexOf(item)
+    const operation = patch('moveTopic', { topicId: id, fromRoundId, toRoundId })
+    trackTopicSave(operation)
+    if (!await operation) return
+    transferId.value = ''
+    const missing = difficulties.flatMap((level, i) => {
+      const count = draft.value!.roundQuotas[index][i] - item.questions.filter(q => q.difficulty === level && complete(q, item)).length
+      return count > 0 ? [difficultyLabel[level].toLowerCase() + ' — ' + count] : []
+    })
+    moved.value = { id, index, message: 'Тема «' + item.name + '» перенесена в раунд ' + (index + 1) + '.'
+      + (missing.length && !item.hidden ? ' Осталось заполнить ' + missing.join(', ') + '.' : '') }
+    orderingTopics.value = false
+    await nextTick()
+    const nearest = Math.min(sourceSlot, topicSlots.value.length - 1)
+    document.getElementById('topic-field-' + nearest)?.focus({ preventScroll: true })
+  } finally { orderingTopics.value = false }
+}
+async function showMoved() {
+  const target = moved.value
+  if (!target) return
+  await chooseRound(target.index)
+  await nextTick()
+  document.querySelector<HTMLInputElement>('.topic-slot[data-topic-id="' + target.id + '"] input')?.focus()
+}
 const topicDrag = useTopicDrag(() => active && step.value === 1 && !!draft.value, async (from, to) => {
   if (orderingTopics.value || conflict.value || !draft.value) return false
   orderingTopics.value = true
@@ -817,7 +881,7 @@ const topicDrag = useTopicDrag(() => active && step.value === 1 && !!draft.value
     trackTopicSave(operation)
     return await operation
   } finally { orderingTopics.value = false }
-})
+}, transferTopic)
 
 async function addTopic() {
   if (!await flushTopicNames() || !draft.value || saving.value) return
@@ -828,7 +892,7 @@ async function addTopic() {
 function compactTopics() {
   const hasGaps = topicSlots.value.some((item, i) => !item?.name.trim()
     && topicSlots.value.slice(i + 1).some(t => t?.name.trim()))
-  const empty = topics.value.some(t => !t.name.trim() && !t.questions.length)
+  const empty = topics.value.some(unusedTopic)
   if (!hasGaps && !empty) return Promise.resolve(true)
   return patch('compactTopics', { roundId: pooled.value ? null : draft.value?.draft.rounds[round.value] })
 }
@@ -837,6 +901,7 @@ async function topicAction(item: Topic, slot: number) {
   if (item.name.trim()) {
     await patch('upsertTopic', { topicId:item.id, roundId:item.roundId, slot, name:'' })
   } else if (topics.value.length > minimumTopics.value) {
+    if (!unusedTopic(item) && !await askConfirmation({ title: 'Удалить тему?', message: 'Настройки и все вопросы этой темы будут удалены.', keep: 'Отмена', remove: 'Удалить' })) return
     await patch('removeTopic', { topicId: item.id, confirm: true })
   }
 }
@@ -871,7 +936,7 @@ async function removeQuestion() {
 const roundCards = computed(() => (draft.value?.draft.rounds ?? []).map(id => {
   const items = availableTopics.value.filter(t => t.roundId === id)
   const names = items.filter(t => !t.hidden && t.name.trim()).map(t => t.name.trim())
-  const total = Math.max(topicsPerRound.value, items.length)
+  const total = Math.max(topicsPerRound.value, items.filter(t => !t.hidden).length)
   return { id, names, total, named: names.length }
 }))
 const roundQuestionProgress = computed(() => roundCards.value.map(card => {
@@ -893,7 +958,7 @@ function questionMedia(item: Topic) {
     kind, label: mediaLabels[kind] + ' · ' + questionLabel(counts[kind]),
   }))
 }
-const topicCards = computed(() => topics.value.filter(item => item.name.trim()).map(item => ({
+const topicCards = computed(() => topics.value.filter(item => item.name.trim() || item.questions.length).map(item => ({
   ...topicProgress(item), media: questionMedia(item),
 })))
 function topicProgress(item: Topic) {
@@ -1204,6 +1269,9 @@ async function close() {
 </script>
 
 <template>
+  <UiToast v-if="active && moved && !error" :message="moved.message" @close="moved = undefined">
+    <button @click="showMoved">Перейти</button>
+  </UiToast>
   <UiToast v-if="active && error" :persistent="autosaveFailed && dirty"
     :message="autosaveFailed && dirty ? error + ' Введённое осталось в форме.' : error" @close="error = ''">
     <template v-if="autosaveFailed && dirty" #default>
@@ -1295,29 +1363,39 @@ async function close() {
     <div v-else-if="step === 1" class="edit">
       <div class="topic-layout topic-editor-layout">
         <nav v-if="!pooled" class="rounds" aria-label="Раунды">
-          <button v-for="(card, i) in roundCards" :key="card.id" :class="{ current: i === round }" @click="chooseRound(i)">
+          <button v-for="(card, i) in roundCards" :key="card.id" :data-round-id="card.id" :class="{ current: i === round }" @click="chooseRound(i)">
             Раунд {{ i + 1 }} <small>{{ card.named }}/{{ card.total }}</small>
             <span class="topic-progress" :class="{ empty: !card.named, full: card.named === card.total }" aria-hidden="true"><i :style="{ width: card.named / card.total * 100 + '%' }"/></span>
           </button>
         </nav>
         <section class="builder-panel topic-panel" :key="round + draft.draft.topicMode">
           <div class="section-heading">
-            <h2>{{ pooled ? 'Общий пул · ' + topics.filter(t => !t.hidden && t.name.trim()).length + ' из ' + topicSlots.length : 'Раунд ' + (round + 1) }}</h2>
+            <h2>{{ pooled ? 'Общий пул · ' + topicNames.count + ' из ' + Math.max(minimumTopics, topics.filter(t => !t.hidden).length) : 'Раунд ' + (round + 1) }}</h2>
             <small class="muted">Минимум {{ topicLabel(minimumTopics) }}{{ pooled ? ' без повторов · ' + topicsPerRound + ' в раунде' : ' в раунде' }}</small>
             <button @click="pasteOpen = true">Вставить список…</button>
           </div>
           <small v-if="pooled" class="favorite-count">Избранное · {{ favoriteCount }} из {{ minimumTopics }}</small>
+          <p v-if="pooled" class="distribution-preview muted">
+            {{ draft.automaticDistribution ? 'При переходе в раунды темы распределятся заново' : 'При возврате в раунды сохранится раскладка' }}
+            · {{ draft.roundSizes.join(' / ') }}. В игре темы выбираются случайно.
+          </p>
+          <small v-else-if="roundCount > 1" class="distribution-preview muted">Перетащите тему на вкладку раунда или нажмите на ручку слева.</small>
+          <p v-if="topicNames.duplicates.length" class="distribution-preview" role="status">
+            Повторяются названия в строках {{ topicNames.duplicates.join(', ') }}. Переименуйте темы перед проверкой пака.
+          </p>
+          <p v-if="draft.draft.topics.length >= 200" class="distribution-preview muted">В паке уже 200 тем. Чтобы добавить тему, освободите место.</p>
           <div class="topic-grid" :class="{ pool: pooled }" :inert="orderingTopics">
             <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot" :data-slot="slot" :data-topic-id="item?.id ?? topicEdits.get(slot)?.topicId">
               <div class="topic-number">
                 <button type="button" class="topic-grip" :disabled="!(topicEdits.get(slot)?.name ?? item?.name ?? '').trim()"
                   :aria-label="'Переместить тему ' + (slot + 1)" title="Перетащите тему или используйте стрелки для смены порядка"
-                  @pointerdown="topicDrag.start($event, slot)" @keydown="topicDrag.key($event, slot)"><UiIcon name="grip"/></button>
+                  @click="($event.detail === 0) && transferTopic(item?.id ?? topicEdits.get(slot)?.topicId ?? '')" @pointerdown="topicDrag.start($event, slot)" @keydown="topicDrag.key($event, slot)"><UiIcon name="grip"/></button>
                 <label :for="'topic-field-' + slot">Тема {{ slot + 1 }} <span v-if="pooled && item?.favorite && !item.hidden" class="favorite-star" title="Избранное" aria-label="Избранное">★</span></label>
               </div>
               <div class="topic-input topic-controls" :class="{ 'topic-hidden':item?.hidden }">
                 <button v-if="item && (topicEdits.get(slot)?.name ?? item.name).trim()" type="button" class="topic-eye" :title="item.hidden ? 'Показать тему' : 'Скрыть тему'" :aria-label="item.hidden ? 'Показать тему' : 'Скрыть тему'" @click="toggleTopic(item)"><UiIcon :name="item.hidden ? 'eyeOff' : 'eye'"/></button>
-                <input :id="'topic-field-' + slot" :value="topicEdits.get(slot)?.name ?? item?.name ?? ''" maxlength="120" @input="updateTopic($event, slot, item)">
+                <input :id="'topic-field-' + slot" :value="topicEdits.get(slot)?.name ?? item?.name ?? ''" :placeholder="item && !unusedTopic(item) && !item.name ? 'Без названия' : undefined"
+                  :aria-invalid="topicNames.duplicates.includes(slot + 1)" maxlength="120" @input="updateTopic($event, slot, item)">
                 <button v-if="(topicEdits.get(slot)?.name ?? item?.name ?? '').trim()" type="button" class="topic-gear" :aria-label="'Настройки темы ' + (slot + 1)" title="Настройки темы" @click="openRules(slot)"><UiIcon name="settings"/></button>
                 <button v-if="item && (item.name || topics.length > minimumTopics)" type="button" class="entry-cross" :class="{ 'remove-entry': !item.name }" :aria-label="item.name ? 'Очистить название' : 'Удалить тему'" :title="item.name ? 'Очистить название' : 'Удалить тему'" @click="topicAction(item, slot)"><UiIcon name="close"/></button>
               </div>
@@ -1326,8 +1404,8 @@ async function close() {
         </section>
       </div>
       <div class="topic-actions" :class="{ 'with-rounds': !pooled }">
-        <button class="add-topic" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
-        <button class="primary next-rounds" :disabled="pooled && !enteredThemesReady && !hasHiddenTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
+        <button class="add-topic" :disabled="draft.draft.topics.length >= 200 || orderingTopics" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
+        <button class="primary next-rounds" :disabled="pooled && !topicNames.count && !hasEditableTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
       </div>
     </div>
     <div v-else-if="step === 2" class="edit">
@@ -1352,7 +1430,7 @@ async function close() {
                 <UiIcon :name="mark.kind"/>
               </span>
             </span>
-            <strong><span class="topic-card-name"><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★</span>{{ item.name }}</span>
+            <strong><span class="topic-card-name"><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★</span>{{ item.name || 'Без названия' }}</span>
               <span v-if="item.hidden || done" class="completion-mark"><UiIcon :name="item.hidden ? 'eyeOff' : 'completed'"/></span>
             </strong>
             <small v-if="done" class="completion-label">Готово · {{ ready }} из {{ counted(total, ['вопроса', 'вопросов', 'вопросов']) }}</small>
@@ -1547,6 +1625,14 @@ async function close() {
     <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" :disabled="saving" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
     <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="saving || changingMedia" @click="changeMedia(mediaSide)"><UiIcon name="trash"/> Удалить</button><button :disabled="saving" @click="closeMedia">Отмена</button><button class="primary" :disabled="saving || !selectedMedia" @click="saveMedia">Сохранить</button></template>
+  </UiDialog>
+  <UiDialog v-if="active && transferId" title="Перенести тему в раунд" :block-dismiss="orderingTopics" @close="transferId = ''">
+    <p>{{ topics.find(t => t.id === transferId)?.name }}</p>
+    <div class="round-destinations">
+      <button v-for="(card, i) in roundCards" :key="card.id" :disabled="i === round || orderingTopics" @click="transferTopic(transferId, card.id)">
+        Раунд {{ i + 1 }} · {{ card.named }}/{{ card.total }}
+      </button>
+    </div>
   </UiDialog>
   <UiDialog v-if="active && rules" :title="specialTab ? 'Особые условия' : 'Настройки темы'" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
     <template v-if="specialTab">

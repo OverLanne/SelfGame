@@ -39,6 +39,8 @@ export interface DraftView {
   warmupReady: boolean
   themesReady: boolean
   ready: boolean
+  roundSizes: number[]
+  automaticDistribution: boolean
   roundQuotas: number[][]
   poolQuota: number[]
   draft: { id: string; title: string; rounds: string[]; topicsPerRound: number; questionsPerTopic: number; hiddenRounds?: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
