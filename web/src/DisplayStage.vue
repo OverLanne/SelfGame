@@ -87,7 +87,7 @@ const rail = computed(() => {
     </div>
     <template v-if="q">
       <div class="display-deck" :style="readTiming(game.settings.read)" :class="rail">
-        <DeckCard :question="q" :position="game.boardPosition" :published="published"><DeckLayers/></DeckCard>
+        <DeckCard :auto-reveal="game.autoReveal" :question="q" :position="game.boardPosition" :published="published"><DeckLayers/></DeckCard>
         <Transition name="withdraw" :css="!game.publicAnswer"><AnswerRail v-if="rail || closing" :mode="closing ? 'right' : rail" :game="game" :snapshot="snapshot" :remaining="remaining"/></Transition>
       </div>
     </template>

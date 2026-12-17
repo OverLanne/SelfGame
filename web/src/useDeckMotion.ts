@@ -214,13 +214,12 @@ export function useDeckMotion(game: () => GameView) {
     if (list.length) {
       const fanTime = returning ? 1240 : Math.min(1080,(game().remainingMs ?? 3000)*(to==='intro' ? .39 : .54))
       if (returning) {
-        // Any topic can be the last one to land across the player's instructions.
+        // Bring the whole heading back as the last sheet lands.
+        // The floating cards paint above it until the deal is complete.
         const header = document.querySelector<HTMLElement>('main .player-field-head')
-        if (header) fadeIn(header,180,fanTime)
+        if (header) fadeIn(header,260,fanTime-260)
         document.querySelectorAll<HTMLElement>('main .warmup-heading, main .warmup-field > small')
           .forEach(el=>fadeIn(el,240,890))
-        const roster = document.querySelector<HTMLElement>('.player-board .game-roster')
-        if (roster) fadeIn(roster,220,890)
         // A short board is centered on desktop. Its status strip
         // may sit directly behind the outgoing card until the last deal.
         const status = document.querySelector<HTMLElement>('.player-board > .player-round-meta')
@@ -259,7 +258,7 @@ export function useDeckMotion(game: () => GameView) {
         ]
         animations.push(nextPanel.animate(frames,{duration:fanTime,easing:expandEarly ? 'linear' : 'ease-in-out'}))
         const title = nextPanel.querySelector('h2')
-        if (title && !title.closest('.warmup-heading')) fadeIn(title,230,returning?520:240)
+        if (title && !title.closest('.warmup-heading,.player-field-head')) fadeIn(title,230,returning?520:240)
       } else if (nextPanel && returning) {
         fadeIn(nextPanel,520,340)
       }

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { GameView } from './api'
 import { scoreLabel } from './gameLabels'
+import UiIcon from './UiIcon.vue'
 import DeckGlyph from './DeckGlyph.vue'
 import QuizOptions from './QuizOptions.vue'
 
@@ -9,6 +10,7 @@ const props = defineProps<{
   question: NonNullable<GameView['question']>
   position?: GameView['boardPosition']
   published: boolean
+  autoReveal?: GameView['autoReveal']
 }>()
 const kind = computed(() => props.question.specialKind ?? (props.question.doublePoints ? 'double' : 'normal'))
 const labels = { normal: 'Обычный вопрос', auction: 'Аукцион', cat: 'Кот в мешке', double: 'Двойная цена', risk: 'Без риска' }
@@ -18,6 +20,11 @@ const labels = { normal: 'Обычный вопрос', auction: 'Аукцион
   <section class="deck-card" :class="{ solution: published }" :data-special="kind">
     <slot/>
     <div class="deck-paper">
+      <div v-if="autoReveal && !published" class="answer-cue" role="status" :data-reason="autoReveal">
+        <UiIcon :name="autoReveal === 'skip' ? 'skip' : 'clock'"/>
+        <b>{{ autoReveal === 'skip' ? 'Вопрос пропущен' : 'Время вышло' }}</b>
+        <span>Открываем ответ</span>
+      </div>
       <div class="deck-copy">
       <div class="question-meta"><span class="event-mark">{{ published ? 'Правильный ответ' : labels[kind] }}</span></div>
       <div class="deck-text">
@@ -40,6 +47,21 @@ const labels = { normal: 'Обычный вопрос', auction: 'Аукцион
 </template>
 
 <style scoped>
+.answer-cue {
+  position:absolute; inset:0; z-index:3; pointer-events:none; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:6px; color:var(--tone); background:linear-gradient(125deg,#191a22,var(--tint));
+  font-size:clamp(14px,3.6cqw,26px); text-align:center; padding:12px;
+}
+.answer-cue b { color:#fafaff; font-size:1.4em }
+.answer-cue svg { height:2.15em; width:2.15em }
+.answer-cue[data-reason="timeout"] svg { color:#ffda9a }
+@media (prefers-reduced-motion:no-preference) {
+  .answer-cue { animation:cue-arrive .24s ease-out both }
+  .answer-cue svg { animation:cue-symbol .46s cubic-bezier(.2,.75,.2,1) both }
+  .answer-cue span { animation:cue-arrive .28s .32s ease-out both }
+  @keyframes cue-arrive { from { opacity:0; transform:translateY(6px) } }
+  @keyframes cue-symbol { from { opacity:0; transform:scale(.65) rotate(-25deg) } }
+}
 .deck-card {
   --line:color-mix(in srgb,var(--tone) 29%,#1b1c25);
   --tint:color-mix(in srgb,var(--glow) 48%,#16161e);

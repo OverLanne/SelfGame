@@ -3,21 +3,16 @@ import QuestionPreparation from './QuestionPreparation.vue'
 import SpecialIntro from './SpecialIntro.vue'
 import PlayerStatus from './PlayerStatus.vue'
 import PlayerQuestionCard from './PlayerQuestionCard.vue'
-import PlayerIdentity from './PlayerIdentity.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { mediaPath, type GameView, type Snapshot } from './api'
 import { clockLabel } from './gameLabels'
-import PlayerRoster from './PlayerRoster.vue'
 import PlayerSpecialEvent from './PlayerSpecialEvent.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; buzzSent: boolean; remaining: number | null }>()
 const emit = defineEmits<{ command: [type: string, payload?: object] }>()
-const own = computed(() => props.snapshot.players.find(player => player.id === props.snapshot.playerId))
 const participants = computed(() => props.snapshot.players.filter(player => props.game.participants?.includes(player.id) ?? true))
 const observes = computed(() => !participants.value.some(player => player.id === props.snapshot.playerId))
-const others = computed(() => participants.value.filter(player => player.id !== props.snapshot.playerId))
-const roster = computed(() => own.value && !observes.value ? [own.value, ...others.value] : others.value)
 const name = (id: string | null) => props.snapshot.players.find(player => player.id === id)?.name ?? '—'
 const reading = computed(() => props.game.phase === 'reading')
 const receiving = computed(() => props.game.phase === 'buzz')
@@ -79,20 +74,13 @@ function buzz() {
     </div>
     <template v-else>
       <div class="player-question-scroll">
-        <PlayerRoster class="player-question-roster" :count="String(roster.length)" label="Игроки и очки">
-          <ol class="players">
-            <li v-for="player in roster" :key="player.id" :class="{ selected: answering && game.speaker === player.id && !myAnswer }">
-              <PlayerIdentity :player="player" :status="answering && game.speaker === player.id && !judge ? 'Отвечает' : undefined"/><small class="player-question-score">{{ game.scores[player.id] ?? 0 }}</small>
-            </li>
-          </ol>
-        </PlayerRoster>
         <div class="player-question-body">
           <div v-if="!game.question" class="deck-opening">
             <PlayerSpecialEvent v-if="game.event" :game="game" :event="game.event" :snapshot="snapshot" :remaining="remaining" :connected="connected" @command="(type, payload) => emit('command', type, payload)"/>
             <SpecialIntro v-else-if="game.specialIntro" :intro="game.specialIntro" :snapshot="snapshot" :remaining="remaining" :seconds="game.settings.prepare ?? 2" :penalty="game.settings.penalty"/>
             <QuestionPreparation v-else :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
           </div>
-          <PlayerQuestionCard v-else :board-position="game.boardPosition" :question="game.question" :published="game.publicAnswer" :reading="reading"
+          <PlayerQuestionCard v-else :auto-reveal="game.autoReveal" :board-position="game.boardPosition" :question="game.question" :published="game.publicAnswer" :reading="reading"
             :resolve-media="resolveMedia" :position="position"
             @duration="duration = $event" @position="position = $event">
             <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">

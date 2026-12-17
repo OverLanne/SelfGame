@@ -9,6 +9,7 @@ use std::{
 use uuid::Uuid;
 
 const FINAL_WAIT_MS: u64 = 120_000;
+const AUTO_REVEAL_MS: u64 = 1_600;
 const SCORE_LIMIT: i64 = (1 << 52) - 1;
 
 fn bounded_score_delta(score: i64, delta: i64) -> i64 {
@@ -515,6 +516,13 @@ struct ScoreProgress {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum AutoReveal {
+    Timeout,
+    Skip,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct Game {
     #[serde(default = "Uuid::new_v4")]
     id: Uuid,
@@ -544,6 +552,8 @@ pub struct Game {
     top_bid: Option<(String, i64)>,
     auction_limits: HashMap<String, i64>,
     public_answer: bool,
+    #[serde(default)]
+    auto_reveal: Option<AutoReveal>,
     #[serde(skip)]
     media_playback: [Option<Playback>; 2],
     start_review: bool,
@@ -584,6 +594,7 @@ impl Game {
             top_bid: None,
             auction_limits: HashMap::new(),
             public_answer: false,
+            auto_reveal: None,
             media_playback: [None, None],
             start_review: false,
             round_start_scores: HashMap::new(),
@@ -611,6 +622,7 @@ impl Game {
 
     fn set_phase(&mut self, phase: Phase, duration_ms: Option<u64>, now: Instant) {
         self.phase = phase;
+        self.auto_reveal = None;
         self.media_playback = [None, None];
         self.phase_id = Uuid::new_v4();
         self.deadline =
@@ -779,6 +791,7 @@ impl Game {
             "readingRecipient":host.then(|| self.reading_recipient()).flatten(),
             "scoreLimit": SCORE_LIMIT,
             "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
+            "autoReveal":self.auto_reveal,
             "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
             "finalAvailable":(host && self.phase == Phase::RoundSummary && self.round + 1 == self.board.rounds.len())
                 .then(|| self.settings.final_enabled && !self.participants.is_empty() && !self.board.final_bank().is_empty()),
@@ -797,6 +810,14 @@ impl Game {
             "canBuzz":self.phase == Phase::Buzz && participant.is_some_and(|id| !self.attempted.contains(id)),
             "signalOrder":signal_order,"signalWindow":race.filter(|race| !race.closed && (host || participant.is_some_and(|id| race.eligible.iter().any(|p| p == id)))).map(|race| race.id),"signalMissing":signal_missing
         });
+        // Only the host and shared display see the standings before the results.
+        if let Some(id) = player.filter(|_| !host && self.phase != Phase::Finished) {
+            for key in ["scores", "roundChanges", "roundScoreProgress"] {
+                if let Some(scores) = view[key].as_object_mut() {
+                    scores.retain(|owner, _| owner == id);
+                }
+            }
+        }
         // Prices may change during bidding. Keep the original board position for the deck.
         if visible
             || matches!(
@@ -875,6 +896,24 @@ impl Game {
         self.set_phase(Phase::Answer, duration, now);
     }
 
+    fn review_without_answer(&mut self, reason: AutoReveal, now: Instant) {
+        if self.risk_free() {
+            self.record_risk_pass();
+        }
+        self.race = None;
+        // A previous wrong attempt may have reopened buzzing on the same card.
+        self.verdict = None;
+        let delay = (!self.public_answer).then_some(AUTO_REVEAL_MS);
+        self.set_phase(Phase::Review, delay, now);
+        self.auto_reveal = delay.map(|_| reason);
+    }
+
+    fn publish_answer(&mut self) {
+        self.public_answer = true;
+        self.auto_reveal = None;
+        self.deadline = None;
+    }
+
     fn advance(&mut self, now: Instant) -> bool {
         match self.phase {
             Phase::Round => self.set_phase(Phase::Themes, None, now),
@@ -914,12 +953,13 @@ impl Game {
                 self.begin_answer(now);
             }
             Phase::Reading => self.set_phase(Phase::Buzz, Some(self.settings.buzz * 1000), now),
-            Phase::Buzz => self.set_phase(Phase::Review, None, now),
+            Phase::Buzz => self.review_without_answer(AutoReveal::Timeout, now),
             Phase::Answer if self.risk_free() => {
-                self.record_risk_pass();
-                self.set_phase(Phase::Review, None, now);
+                self.review_without_answer(AutoReveal::Timeout, now);
             }
+            // The speaker may already have answered aloud. Only the host can judge it.
             Phase::Answer => self.deadline = None,
+            Phase::Review if self.auto_reveal.is_some() => self.publish_answer(),
             Phase::Review if self.public_answer => {
                 self.race = None;
                 if self.board.rounds[self.round]
@@ -1457,7 +1497,7 @@ impl Game {
                             && !self.settings.unlimited_answer
                             && self.deadline.is_none_or(|end| end <= now)) =>
             {
-                self.public_answer = true;
+                self.publish_answer();
             }
             Action::Skip {}
                 if host
@@ -1468,11 +1508,7 @@ impl Game {
                         && self.phase == Phase::Preparing
                         && self.risk_free()) =>
             {
-                if self.risk_free() {
-                    self.record_risk_pass();
-                }
-                self.race = None;
-                self.set_phase(Phase::Review, None, now);
+                self.review_without_answer(AutoReveal::Skip, now);
             }
             Action::Judge { correct } if host && self.phase == Phase::Answer => {
                 let speaker = self.speaker.clone().unwrap();
@@ -2191,6 +2227,16 @@ mod tests {
                 game.advance(game.deadline.unwrap());
             }
             assert!(game.phase == Phase::Review && !game.public_answer);
+            if attempt < 2 {
+                assert!(game.auto_reveal.is_none() && game.deadline.is_none());
+            } else {
+                assert_eq!(
+                    game.view(false, None, opens)["autoReveal"],
+                    if attempt == 2 { "skip" } else { "timeout" }
+                );
+                assert!(game.tick(game.deadline.unwrap()));
+                assert!(game.public_answer);
+            }
             assert_eq!(
                 game.scores["one"] - before,
                 if attempt == 0 {
@@ -2820,6 +2866,8 @@ mod tests {
         assert!(game.view(false, None, review)["question"]["answer"].is_null());
         assert!(command(&mut game, Action::Advance {}, None, &seats, &seats, review).is_err());
         command(&mut game, Action::Publish {}, None, &seats, &seats, review).unwrap();
+        assert!(game.auto_reveal.is_none() && game.deadline.is_none());
+        assert!(!game.tick(review + Duration::from_secs(10)));
         assert!(game.view(false, None, review)["question"]["answer"].is_string());
         for (host, player) in roles {
             assert_eq!(
@@ -2828,6 +2876,87 @@ mod tests {
             );
         }
         command(&mut game, Action::Advance {}, None, &seats, &seats, review).unwrap();
+    }
+
+    #[test]
+    fn automatic_reveal_survives_restore_and_waits_for_the_host_after_publication() {
+        let mut pack = Draft::new("Пак".into());
+        pack.rounds.truncate(1);
+        pack.topics_per_round = 2;
+        for name in ["А", "Б"] {
+            let mut item = topic(Some(pack.rounds[0]));
+            item.name = name.into();
+            for card in &mut item.questions {
+                card.answer_photo = Some("solution".into());
+                card.explanation = "Почему".into();
+            }
+            pack.topics.push(item);
+        }
+        for (source, event, reason) in [
+            (Phase::Reading, None, "skip"),
+            (Phase::Cat, Some(Event::Cat), "skip"),
+            (Phase::Auction, Some(Event::Auction), "skip"),
+            (Phase::Preparing, Some(Event::RiskFree), "skip"),
+            (Phase::Buzz, None, "timeout"),
+            (Phase::Answer, Some(Event::RiskFree), "timeout"),
+        ] {
+            let now = Instant::now();
+            let mut game = Game::new(Board::from_pack(pack.clone()));
+            let cell = &mut game.board.rounds[0][0].cells[0];
+            cell.used = true;
+            cell.event = event;
+            if matches!(event, Some(Event::RiskFree)) {
+                game.settings.risk_free = 1;
+                game.exclusive = Some("one".into());
+            }
+            let now = if reason == "skip" {
+                game.set_phase(source, Some(1000), now);
+                game.pause(now);
+                command(&mut game, Action::Skip {}, None, &[], &[], now).unwrap();
+                let resume = now + Duration::from_secs(10);
+                assert!(!game.tick(resume));
+                command(&mut game, Action::Pause {}, None, &[], &[], resume).unwrap();
+                resume
+            } else {
+                game.set_phase(source, Some(0), now);
+                assert!(game.tick(now));
+                now
+            };
+            let phase = game.phase_id();
+            let elapsed = now + Duration::from_millis(400);
+            let remaining = game.checkpoint_time(elapsed);
+            assert_eq!(remaining, Some(Duration::from_millis(AUTO_REVEAL_MS - 400)));
+            let mut game: Game =
+                serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+            game.restore_checkpoint(&pack, remaining, elapsed).unwrap();
+            let resume = elapsed + Duration::from_secs(30);
+            assert!(!game.tick(resume));
+            command(&mut game, Action::Pause {}, None, &[], &[], resume).unwrap();
+            let reveal = resume + remaining.unwrap();
+            let before = reveal - Duration::from_millis(1);
+            assert!(!game.tick(before));
+            assert!(!game.allows_photo("solution", false));
+            for player in [None, Some("one")] {
+                let view = game.view(false, player, before);
+                assert_eq!(view["autoReveal"], reason);
+                assert_eq!(view["remainingMs"], 1);
+                assert!(view["question"]["answer"].is_null());
+                assert!(view["question"]["explanation"].is_null());
+            }
+            assert!(game.tick(reveal));
+            assert_eq!(game.phase_id(), phase);
+            assert!(game.allows_photo("solution", false));
+            for player in [None, Some("one")] {
+                let view = game.view(false, player, reveal);
+                assert!(view["autoReveal"].is_null() && view["remainingMs"].is_null());
+                assert_eq!(view["question"]["answer"], "Ответ");
+                assert_eq!(view["question"]["explanation"], "Почему");
+            }
+            let later = reveal + Duration::from_secs(60);
+            assert!(!game.tick(later));
+            command(&mut game, Action::Advance {}, None, &[], &[], later).unwrap();
+            assert!(game.phase == Phase::Field);
+        }
     }
 
     #[test]
@@ -2941,6 +3070,42 @@ mod tests {
         assert_eq!(game.change_score("player", i64::MAX), 20);
         assert_eq!(game.change_score("player", i64::MIN), -2 * SCORE_LIMIT);
         assert_eq!(game.scores["player"], -SCORE_LIMIT);
+    }
+
+    #[test]
+    fn standings_are_private_until_the_game_ends() {
+        let now = Instant::now();
+        let mut game = Game::new(Board {
+            warmup: false,
+            warmup_candidates: Vec::new(),
+            rounds: vec![Vec::new()],
+            reserve: Vec::new(),
+        });
+        game.participants = vec!["one".into(), "two".into()];
+        game.change_score("one", 150);
+        game.change_score("two", 600);
+        game.set_phase(Phase::RoundSummary, None, now);
+        for key in ["scores", "roundChanges", "roundScoreProgress"] {
+            let private = game.view(false, Some("one"), now);
+            assert!(private[key]["one"].is_object() || private[key]["one"] == 150);
+            assert!(private[key]["two"].is_null());
+            assert!(
+                game.view(false, Some("observer"), now)[key]
+                    .as_object()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                game.view(true, None, now)[key].as_object().unwrap().len(),
+                2
+            );
+            assert_eq!(
+                game.view(false, None, now)[key].as_object().unwrap().len(),
+                2
+            );
+        }
+        game.set_phase(Phase::Finished, None, now);
+        assert_eq!(game.view(false, Some("one"), now)["scores"]["two"], 600);
     }
 
     #[test]

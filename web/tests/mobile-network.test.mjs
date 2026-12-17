@@ -286,8 +286,15 @@ for (const early of [true, false]) {
         await host.locator('.game-row button:enabled').first().click()
         await button(host, 'Пропустить вопрос').click()
         await button(host.getByRole('dialog'), 'Пропустить вопрос').click()
-        await host.getByRole('button', {name:'Показать ответ', exact:true}).click()
-        await button(host.getByRole('dialog'), 'Показать всем').click()
+        if (i === 0) {
+          await Promise.all([host, display, ...phones].map(page =>
+            page.locator('.answer-cue[data-reason="skip"]').waitFor()))
+          await Promise.all([host, display, ...phones].map(page =>
+            page.locator('.deck-card.solution').waitFor()))
+        } else {
+          // The host can reveal immediately instead of waiting for the automatic reveal.
+          await host.getByRole('button', {name:'Показать ответ', exact:true}).click()
+        }
         await host.getByText('Ответ отображён', {exact:true}).waitFor()
         playedPrompts.add((await state()).game.question.prompt)
         await button(host, 'К полю').click()

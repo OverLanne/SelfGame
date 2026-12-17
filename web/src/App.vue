@@ -7,7 +7,6 @@ import Round from './Round.vue'
 import LobbySettings from './LobbySettings.vue'
 import DisplayLobby from './DisplayLobby.vue'
 import LobbyPlayers from './LobbyPlayers.vue'
-import PlayerRoster from './PlayerRoster.vue'
 import UiIcon from './UiIcon.vue'
 import UiDialog from './UiDialog.vue'
 import { newId } from './draft'
@@ -1325,11 +1324,8 @@ async function copyInvite() {
           <div class="player-lobby-title"><h1>{{ snapshot.packName || 'Лобби' }}</h1><small>Ведущий · {{ snapshot.hostName }}</small></div>
           <small role="status">{{ lobbyStatus }}{{ snapshot.game?.warmup ? ' · Впереди разминка' : '' }}</small>
         </div>
-        <div class="player-lobby-body" :class="{ 'no-theme': !visibleTheme }">
-          <div v-if="visibleTheme" class="theme-highlight player-lobby-theme"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>
-          <PlayerRoster :count="snapshot.players.length + ' из ' + playerLimit" label="Состав лобби">
-            <LobbyPlayers :players="snapshot.players" :mine="snapshot.playerId" />
-          </PlayerRoster>
+        <div v-if="visibleTheme" class="player-lobby-body">
+          <div class="theme-highlight player-lobby-theme"><small>Из тем пака</small><strong :key="visibleTheme">{{ visibleTheme }}</strong></div>
         </div>
       </div>
     </section>

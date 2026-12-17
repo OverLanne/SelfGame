@@ -39,16 +39,13 @@
 
 .player-remote {
   display: grid;
-  grid-template-columns: 175px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 .player-remote > .player-round-meta { margin: 0; }
-.player-question-roster { grid-row: 2 / span 2; }
-.player-question-roster .player-roster-scroll .players li { min-height: 34px; }
-.player-question-score { margin-left: auto; font-variant-numeric: tabular-nums; }
 .player-question-card,.player-question-dock {
-  grid-column: 2;
+  grid-column: 1;
   min-width: 0;
   padding: 17px;
   border: 1px solid #373742;
@@ -211,8 +208,9 @@
   width: min(900px, 100%);
   align-self: center;
 }
-.player-final .round-columns { grid-template-columns: 175px minmax(0, 1fr); align-items: start; }
-.player-final .player-round .game-roster { padding: 0; border: 0; background: transparent; }
+.player-final .round-columns { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.player-summary { text-align:center; padding:28px; color:#bdbecc }
+.player-summary strong { display:block; margin:6px 0 18px; color:#c5ceff; font-size:36px }
 .player-final .final-scene .edit { margin-top: 12px; }
 .player-final .final-scene .edit > label { margin: 0; }
 .player-final .final-scene .edit > button { margin-top: 0; }
@@ -232,7 +230,6 @@
   .player-start-surface:has(.player-remote) { place-items: start center; padding: 14px 14px 0; }
   .player-remote { display: flex; flex-direction: column; gap: 9px; min-height: calc(100svh - 68px); }
   .player-remote > * { width: 100%; }
-  .player-question-roster summary { padding: 7px 12px; }
   .player-question-card { padding: 15px; }
   .player-question-media .media-view video { height: clamp(95px, 19svh, 135px); }
   .player-question-dock {
@@ -299,11 +296,11 @@
 .signal-shortcut{display:none}
 @media (hover:hover) and (pointer:fine){.signal-shortcut{display:inline-block;border:1px solid #ffffff65;border-radius:4px;padding:1px 5px;font:11px system-ui}}
 
-.player-question-body {grid-column:2;min-width:0}
+.player-question-body {min-width:0}
 
 .player-question-scroll { display: contents; }
 
-/* Reserve a viewport row for the buzzer while the question and roster scroll. */
+/* Reserve a viewport row for the buzzer while the question scrolls. */
 #app:has(.player-remote) { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
 #app > main:has(.player-remote) {
   flex: 1;
@@ -322,15 +319,16 @@
 .player-round-screen.player-remote .player-question-scroll {
   display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: 175px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   align-items: start;
-  gap: 12px;
+  /* Keep the fanned cards inside the scroll area. */
+  padding-top: clamp(24px, 5svh, 44px);
   height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
 }
-.player-round-screen.player-remote .player-question-roster { grid-row: auto; }
+
 .player-round-screen.player-remote .player-round-error { grid-row: 3; }
 .player-remote .player-question-dock {
   position: static;
@@ -338,10 +336,8 @@
   border-radius: 12px 12px 0 0;
   padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
-@media (max-width: 650px) {
-  .player-round-screen.player-remote { grid-template-columns: minmax(0, 1fr); }
-  .player-round-screen.player-remote .player-question-scroll { display: flex; flex-direction: column; align-items: stretch; gap: 9px; }
-  .player-remote .player-question-dock { grid-column: 1; }
+@media (max-width: 650px) and (max-height: 600px) {
+  .player-signal-button { width: 96px; height: 96px; font-size: 14px; }
 }
 
 .player-question-card, .player-event-head, .player-final-status { text-align:center; }

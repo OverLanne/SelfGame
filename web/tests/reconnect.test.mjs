@@ -661,3 +661,94 @@ test('Разминка собирает активные колоды по сл�
   await page.locator('.warmup-deck [data-column="1"].just-played svg').waitFor()
   assert.equal(await page.locator('.flight-row .dealt-solution').count(),1)
 })
+
+test('Поле игрока и ведущего, смена хода и автоматическое раскрытие по таймеру', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const rows = ['Еда из ленты', 'На репите', 'В чате', 'Ещё одну катку'].map((name, i) => ({
+    name, cells: Array.from({ length: 5 }, (_, j) => ({ points: 100 * (j + 1), used: i === 1 && j === 2 })),
+  }))
+  for (const role of ['player', 'host']) {
+    const player = role === 'player'
+    const page = await browser.newPage(player ? { ...devices['iPhone 13'], deviceScaleFactor: 1, viewport: { width: 390, height: 665 } } : {})
+    page.setDefaultTimeout(4000)
+    const snapshot = {
+      roomId: 'abcd', role, revision: 1, playerId: player ? 'one' : undefined, packName: 'Вечер пятницы', hostName: 'Ведущий',
+      players: [{ id: 'one', name: 'Аня', connected: true, seat: 0 }, { id: 'two', name: 'Макс', connected: true, seat: 1 }],
+      game: {
+        phase: 'field', phaseId: 'field', remainingMs: null, canChoose: true, chooser: 'one',
+        settings: { read: 5, buzz: 10, answer: 10 }, scores: { one: 300, two: 0 }, round: 1, rounds: 2,
+        participants: ['one', 'two'], rows, roundQuestions: 20, roundTopics: 4, played: 1,
+      },
+    }
+    if (player) await page.route('http://localhost/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/api/v1/rooms/abcd/state') return route.fulfill({ json: snapshot })
+      return serveAsset(route, path === '/join/abcd' ? '/index.html' : path)
+    })
+    else await serveHost(page, snapshot)
+    let send
+    await page.routeWebSocket('**/live?*', socket => {
+      send = () => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: snapshot }))
+      send()
+    })
+    await page.goto('http://localhost/' + (player ? 'join/abcd' : ''))
+    const board = page.locator('.price-board')
+    const first = board.locator('.game-row button').first()
+    await first.waitFor()
+    const fill = () => first.evaluate(el => getComputedStyle(el).backgroundColor)
+    const active = await fill()
+    const colors = () => board.locator('.game-row').evaluateAll(rows => rows.map(row => {
+      const title = getComputedStyle(row.querySelector('strong'))
+      const cell = getComputedStyle(row.querySelector('button'))
+      return { stripe: title.borderLeftColor, ink: cell.color, fill: cell.backgroundColor }
+    }))
+    const topics = await colors()
+    assert.equal(new Set(topics.map(row => row.fill)).size, rows.length)
+    assert.ok(topics.every(row => row.stripe === row.ink))
+    assert.equal(await page.locator('.game-roster').count(), player ? 0 : 1)
+    assert.ok(await first.isEnabled())
+    assert.ok(await board.locator('button.spent').isDisabled())
+    const label = await board.locator('.game-row strong').first().boundingBox()
+    const price = await first.boundingBox()
+    assert.ok(player ? price.y >= label.y + label.height : price.x >= label.x + label.width)
+    async function capture(name) {
+      if (!process.env.SG_CAPTURE) return
+      await page.waitForTimeout(600)
+      await page.screenshot({ path: '../mockups/board/' + name + '.png' })
+    }
+    await capture(role)
+    if (player) {
+      snapshot.revision++
+      Object.assign(snapshot.game, { canChoose: false, chooser: 'two' })
+      send()
+      await board.locator('.game-row button:enabled').first().waitFor({ state: 'detached' })
+      await first.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)))
+      assert.notEqual(await fill(), active)
+      const waiting = await colors()
+      assert.equal(new Set(waiting.map(row => row.fill)).size, 1)
+      assert.deepEqual(waiting.map(row => row.stripe), topics.map(row => row.stripe))
+      await capture('wait')
+    }
+    snapshot.revision++
+    Object.assign(snapshot.game, {
+      phase: 'buzz', phaseId: 'buzz', canChoose: false, remainingMs: 10000,
+      question: { prompt: 'Из чего делают гуакамоле?', topic: rows[0].name, points: 100 },
+    })
+    send()
+    await page.locator('.deck-card .deck-text').first().waitFor()
+    await page.locator('.deck-flight').waitFor({ state: 'detached' })
+    snapshot.revision++
+    Object.assign(snapshot.game, { phase: 'review', phaseId: 'review', autoReveal: 'timeout', remainingMs: 1600 })
+    send()
+    await page.locator('.answer-cue[data-reason="timeout"]').getByText('Время вышло').waitFor()
+    await capture(role + '-timeout')
+    assert.equal(await page.locator('.deck-card.solution').count(), 0)
+    snapshot.revision++
+    Object.assign(snapshot.game, { autoReveal: null, publicAnswer: true, remainingMs: null })
+    snapshot.game.question.answer = 'Авокадо'
+    send()
+    await page.locator('.deck-card.solution').getByText('Авокадо').first().waitFor()
+    assert.equal(await page.locator('.answer-cue').count(), 0)
+  }
+})

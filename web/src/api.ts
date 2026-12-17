@@ -125,6 +125,7 @@ export interface GameView {
   remainingMs: number | null
   paused: boolean
   startReview?: boolean
+  autoReveal?: 'timeout' | 'skip' | null
   publicAnswer: boolean
   finalRound: FinalView | null
   finalAvailable?: boolean | null

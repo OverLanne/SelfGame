@@ -73,7 +73,7 @@ function placeBid() {
       <div v-if="canNominate" class="player-cards player-cat-candidates" role="group" aria-label="Получатель вопроса">
         <button v-for="player in candidates" :key="player.id" type="button" class="player-card" :class="{ highlighted: candidate === player.id }" :aria-pressed="candidate === player.id"
           :disabled="!connected || !player.connected" @click="candidate = player.id">
-          <small>{{ player.name }}</small><strong>{{ scoreLabel(game.scores[player.id] ?? 0) }}<UiIcon v-if="candidate === player.id" name="check"/></strong>
+          <strong>{{ player.name }}<UiIcon v-if="candidate === player.id" name="check"/></strong>
         </button>
       </div>
       <div class="player-event-actions">

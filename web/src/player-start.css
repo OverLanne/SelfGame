@@ -151,8 +151,6 @@
   gap: 6px;
   border-bottom: 1px solid #35353f;
 }
-.player-lobby-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 22px; }
-.player-lobby-body.no-theme { grid-template-columns: 1fr; }
 .player-lobby .player-lobby-theme {
   min-height: 108px;
   margin: 0;
@@ -249,15 +247,7 @@
 .player-announcement,.playing-surface .player-board { width: min(900px, 100%); align-self: center; }
 .player-announcement .announcement .round-size { margin: 6px 0 0; }
 .player-announcement .announcement .firstTurn { margin-top: 20px; }
-.player-board .round-columns { grid-template-columns: minmax(0, 200px) minmax(0, 1fr); align-items: start; }
-.player-board .player-round .game-roster { padding: 0; border: 0; background: transparent; border-radius: 0; }
-.player-board .game-roster summary { font-size: 15px; }
-.player-board .game-roster summary small { margin: 0; font-weight: 650; }
-.player-board .player-roster-scroll { max-height: min(270px, 47svh); }
-.player-board .round-roster { margin: 0; }
-.player-board .player-roster-scroll .round-roster li { min-height: 36px; }
-.player-board .round-roster li > span:first-child { gap: 9px; }
-.player-board .round-roster b { color: #b7b7c7; font-size: 13px; }
+.player-board .round-columns { grid-template-columns: minmax(0, 1fr); align-items: start; }
 .player-board .game-board { gap: 7px; padding: 19px; border-radius: 13px; }
 .player-field-head { margin-bottom: 9px; }
 .player-field-head h2 {

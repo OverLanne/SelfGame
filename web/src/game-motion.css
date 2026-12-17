@@ -93,15 +93,15 @@ main[data-special] :is(.clock-ring,.player-signal-ring):not(.expired) {
 .speaker-toast[data-state="risk"] { --accent-color:#a1e3c5; --surface:#1c332f }
 @media (max-width:700px) {
   .toast-region-top .speaker-toast:is([data-state="risk"],[data-state="auction"]) {
-    width:100%; min-height:46px; padding:4px 8px;
+    width:100%; min-width:0; min-height:46px; padding:4px 8px; grid-template-columns:minmax(0,1fr);
   }
-  .toast-region-top .speaker-content { gap:7px }
+  .toast-region-top .speaker-content { gap:7px; min-width:0 }
   .toast-region-top .speaker-icon { width:26px; height:26px }
   .toast-region-top .speaker-text small { margin:0; font-size:11px }
   .toast-region-top .speaker-toast .speaker-text strong {
-    font-size:13px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden;
+    font-size:13px; white-space:normal; overflow-wrap:anywhere; min-width:0;
   }
-  .toast-region-top .speaker-value { font-size:11px }
+  .toast-region-top .speaker-value { font-size:11px; max-width:44%; overflow-wrap:anywhere }
 }
 
 /* Question deck and non-interactive transition artwork */

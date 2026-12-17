@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Своя игра · Пять вариантов поля</title>
+<link rel="stylesheet" href="../../web/src/price-board.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b10;color:#f1f1f7;font:15px/1.4 system-ui,sans-serif}
+main{max-width:1110px;margin:auto;padding:24px 16px}
+h1,h2,p{margin:0} h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.045em}
+h2{font-size:19px;letter-spacing:-.03em} p,small{color:#bdbecc}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}
+button{font:inherit;color:inherit;background:#1b1b24;border:1px solid #363745;border-radius:10px;padding:9px 14px}
+button:enabled{cursor:pointer}nav button[aria-pressed=true]{background:#c2cbff;color:#191b32}
+header{display:flex;align-items:center;gap:12px;justify-content:space-between;margin:18px 0 8px}
+.phones{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,344px),1fr))}
+.panel{background:#16161d;border:1px solid #333441;padding:12px;border-radius:14px}
+.game-row{display:grid;align-items:center;--questions:5}
+.game-row strong{overflow-wrap:anywhere}
+.kicker{color:#bec5ff;font-size:13px}
+.phones p{font-size:14px;margin-bottom:6px}
+.phones h2{font-size:21px}
+.playing-surface .price-board .game-row button.spent{font-size:19px}
+main:not(#spectrum) .game-row strong{border:0;padding:0}
+#classic .game-row{--cell-ink:#edf0ff;--cell-fill:#333f82;--cell-edge:#505fa9}
+#classic .game-row + .game-row,#outline .game-row + .game-row{border-top:1px solid #30303b}
+#matrix .game-row{gap:1px;padding:1px 0 0;border:none}
+#matrix .game-row button{border:none;border-radius:0;box-shadow:none}
+#matrix .game-row strong{padding:7px}
+#matrix .game-row button:enabled{background:#203956;color:#9de5ff}
+#tickets .game-row{border:none}
+#tickets .game-row button{border:none;border-radius:6px;mask:radial-gradient(circle at left,transparent 4px,black 4.5px) left/51% 100% no-repeat,radial-gradient(circle at right,transparent 4px,black 4.5px) right/51% 100% no-repeat}
+#tickets .game-row button:enabled{color:#2f2114;background:linear-gradient(#ffe8a1,#f7be73)}
+#outline .game-row button{border-radius:100px;box-shadow:none;background:transparent}
+#outline .game-row button:enabled{border-color:#a3d6cf;color:#a3e7da}
+#outline .game-row button.spent{border-color:transparent}
+main[id] .game-row button:enabled:hover{filter:brightness(1.3)}
+@media(max-width:480px){main{padding:14px 10px}nav button{font-size:14px;padding:7px 9px}}
+</style>
+<main id="classic" class="playing-surface">
+<h1>Игровое поле</h1>
+<nav aria-label="Вариант оформления"></nav>
+<p>Выберите цену на активном поле. Сыгранный вопрос отметится на всех трёх экранах.</p>
+<header><h2>Ведущий</h2><button id="reset">Сбросить</button></header>
+<div class="panel"><header style="margin-top:0"><h2>Игровое поле</h2><small id="count"></small></header><section class="price-board game-board"></section></div>
+<header><h2>Телефон игрока</h2></header>
+<div class="phones">
+<div class="panel"><div class="kicker">Ваш ход</div><h2>Игровое поле</h2><p>Выберите тему и стоимость вопроса.</p><section class="price-board game-board"></section></div>
+<div class="panel"><div class="kicker">Выбирает Макс</div><h2>Игровое поле</h2><p>Ожидайте выбора вопроса.</p><section class="price-board game-board" data-wait></section></div>
+</div>
+</main>
+<script>
+const main = document.querySelector('main')
+const designs = {classic:'Плитки',matrix:'Матрица',spectrum:'Цвет темы',tickets:'Билеты',outline:'Контуры'}
+Object.entries(designs).forEach(([id,name],i)=>{
+  const btn = document.createElement('button')
+  btn.textContent = (i+1)+' · '+name
+  btn.onclick = ()=>{
+    main.id = id
+    document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)))
+  }
+  document.querySelector('nav').append(btn)
+  if (!i) btn.click()
+})
+const used = new Set([7])
+function render(){
+  document.querySelector('#count').textContent = used.size+' / 20 сыграно'
+  for (const board of document.querySelectorAll('section')){
+    board.replaceChildren()
+    for(const [i,topic] of ['Еда из ленты','На репите','В чате','Ещё одну катку'].entries()){
+      const row = document.createElement('div')
+      row.className = 'game-row'
+      const title = document.createElement('strong')
+      title.textContent = topic
+      row.append(title)
+      for(let j=0;j<5;j++){
+        const cell = document.createElement('button'), id = 5*i+j, price = 100*(j+1)
+        cell.textContent = used.has(id)?'✓':price
+        cell.classList.toggle('spent',used.has(id))
+        cell.disabled = used.has(id)||board.hasAttribute('data-wait')
+        cell.setAttribute('aria-label',topic+', '+price+(used.has(id)?', сыгран':''))
+        cell.onclick = ()=>{used.add(id);render()}
+        row.append(cell)
+      }
+      board.append(row)
+    }
+  }
+}
+document.querySelector('#reset').onclick = ()=>{used.clear();render()}
+render()
+</script>
+</html>

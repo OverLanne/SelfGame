@@ -7,6 +7,7 @@ import MediaView from './MediaView.vue'
 const props = defineProps<{
   question: NonNullable<GameView['question']>
   published: boolean
+  autoReveal?: GameView['autoReveal']
   reading: boolean
   boardPosition?: GameView['boardPosition']
   position?: number
@@ -21,7 +22,7 @@ const isClip = computed(() => !!(props.question.cutoffMs || props.question.promp
 
 <template>
   <article class="player-question-card">
-    <DeckCard :question="question" :position="boardPosition" :published="published"/>
+    <DeckCard :auto-reveal="autoReveal" :question="question" :position="boardPosition" :published="published"/>
     <figure v-if="published ? question.answerPhoto : question.promptPhoto" class="player-question-media"
       :class="{ 'player-question-photo': !published && !audio && !video }">
       <MediaView v-if="published && question.answerPhoto" :key="'answer:' + question.answerPhoto"
