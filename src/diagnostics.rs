@@ -10,7 +10,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -119,7 +119,69 @@ pub fn page_id(raw: Option<&str>) -> Option<Uuid> {
         .and_then(|value| Uuid::parse_str(value).ok())
 }
 
-pub async fn request(State(log): State<Logger>, request: Request, next: Next) -> Response {
+#[derive(Clone)]
+pub struct Operation(Arc<OperationLog>);
+
+struct OperationLog {
+    log: Logger,
+    id: Uuid,
+    route: String,
+    started: Instant,
+    last: Mutex<(&'static str, Value)>,
+}
+
+impl Operation {
+    pub fn id(&self) -> Uuid {
+        self.0.id
+    }
+
+    pub fn stage(&self, stage: &'static str, details: Value) {
+        self.checkpoint(stage, details.clone());
+        self.0.log.event(
+            "operation.stage",
+            json!({
+                "operationId":self.0.id, "route":self.0.route, "stage":stage,
+                "elapsedMs":self.0.started.elapsed().as_millis(), "details":details
+            }),
+        );
+    }
+
+    pub fn checkpoint(&self, stage: &'static str, details: Value) {
+        *self.0.last.lock().unwrap() = (stage, details);
+    }
+
+    pub fn progress(&self) -> (&'static str, Value) {
+        self.0.last.lock().unwrap().clone()
+    }
+
+    pub fn background(&self, event: &str, details: Value) {
+        self.0.log.event(event, json!({"operationId":self.0.id,"elapsedMs":self.0.started.elapsed().as_millis(),"details":details}));
+    }
+
+    fn end(&self, outcome: &str, status: Option<u16>, code: Option<&&'static str>) {
+        let last = self.0.last.lock().unwrap();
+        self.0.log.event(
+            "operation.end",
+            json!({
+                "operationId":self.0.id, "route":self.0.route, "outcome":outcome,
+                "status":status, "code":code, "stage":last.0, "details":last.1,
+                "elapsedMs":self.0.started.elapsed().as_millis()
+            }),
+        );
+    }
+}
+
+struct RequestOperation(Option<Operation>);
+
+impl Drop for RequestOperation {
+    fn drop(&mut self) {
+        if let Some(operation) = &self.0 {
+            operation.end("interrupted", None, None);
+        }
+    }
+}
+
+pub async fn request(State(log): State<Logger>, mut request: Request, next: Next) -> Response {
     let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -163,6 +225,34 @@ pub async fn request(State(log): State<Logger>, request: Request, next: Next) ->
         .get("sec-fetch-user")
         .is_some_and(|value| value == "?1");
     let navigation = (document_route && method == Method::GET).then(Uuid::new_v4);
+    let tracked = matches!(
+        (&method, route.as_str()),
+        (
+            &Method::POST,
+            "/api/v1/rooms"
+                | "/api/v1/rooms/{room}/check"
+                | "/api/v1/drafts/import"
+                | "/api/v1/drafts/{id}/play"
+                | "/api/v1/drafts/{id}/assets"
+                | "/api/v1/drafts/{id}/exports"
+        ) | (
+            &Method::GET,
+            "/api/v1/drafts/{id}" | "/api/v1/drafts/{id}/exports/{ticket}"
+        ) | (&Method::DELETE, "/api/v1/rooms/import/{id}")
+    );
+    let mut operation = RequestOperation(tracked.then(|| {
+        let id = ["x-selfgame-operation", "x-selfgame-import"].into_iter().find_map(|name| {
+            page_id(request.headers().get(name).and_then(|value| value.to_str().ok()))
+        }).unwrap_or_else(Uuid::new_v4);
+        let op = Operation(Arc::new(OperationLog {
+            log: log.clone(), id, route: route.clone(), started,
+            last: Mutex::new(("accepted", Value::Null)),
+        }));
+        op.stage("accepted", json!({"method":method.as_str(),"pageId":page,"bytes":request.headers()
+            .get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok())}));
+        request.extensions_mut().insert(op.clone());
+        op
+    }));
     if document_route || route.ends_with("/join") || route.ends_with("/live") {
         log.event(
             "http.request",
@@ -179,11 +269,23 @@ pub async fn request(State(log): State<Logger>, request: Request, next: Next) ->
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     let status = response.status();
+    let operation_id = operation.0.take().map(|op| {
+        op.end(
+            if status.is_success() {
+                "response"
+            } else {
+                "failed"
+            },
+            Some(status.as_u16()),
+            response.extensions().get::<&'static str>(),
+        );
+        op.id()
+    });
     if !route.contains("/media/") || status.is_client_error() || status.is_server_error() {
         log.event(
             "http.response",
             json!({"peer":peer,"method":method.as_str(),"route":route,
-            "pageId":page,"navigationId":navigation,"userNavigation":user_navigation,"status":status.as_u16(),"elapsedMs":started.elapsed().as_millis(),
+            "pageId":page,"operationId":operation_id,"navigationId":navigation,"userNavigation":user_navigation,"status":status.as_u16(),"elapsedMs":started.elapsed().as_millis(),
             "code":response.extensions().get::<&'static str>()}),
         );
     }

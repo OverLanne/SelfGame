@@ -9,6 +9,39 @@ async function serveAsset(route, asset) {
     asset.endsWith('.css') ? 'text/css' : asset.endsWith('.html') ? 'text/html' : 'image/png' })
 }
 
+test('Приглашение на низком экране доступно целиком и переносит длинное название пака', { timeout: 15000 }, async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({
+    ...devices['iPhone 13'], viewport: { width: 320, height: 320 }, reducedMotion: 'reduce',
+  })
+  const packName = 'ДлинноеНазваниеПака'.repeat(5)
+  await page.route('http://localhost/**', route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/state')) return route.fulfill({ status: 401 })
+    if (pathname.endsWith('/invitation')) return route.fulfill({
+      json: { packName, hostName: 'Ведущий', acceptingPlayers: true, playerCount: 0, playerLimit: 10 },
+    })
+    return serveAsset(route, pathname === '/join/abcd' ? '/index.html' : pathname)
+  })
+  await page.goto('http://localhost/join/abcd')
+  const title = page.getByRole('heading', { name: packName })
+  await title.waitFor()
+  const ticket = await page.locator('.invitation-ticket').boundingBox()
+  const main = await page.locator('main').boundingBox()
+  assert.ok(ticket.y >= main.y)
+  assert.ok(ticket.height > main.height)
+  const titleBox = await title.boundingBox()
+  assert.ok(titleBox.x + titleBox.width <= ticket.x + ticket.width)
+  const form = await page.locator('.player-join-form').boundingBox()
+  const ticketTop = await page.locator('.ticket-top').boundingBox()
+  assert.notEqual(form.height, ticketTop.height)
+  const join = page.getByRole('button', { name: 'Войти в лобби' })
+  await join.scrollIntoViewIfNeeded()
+  const button = await join.boundingBox()
+  assert.ok(button.y >= main.y && button.y + button.height <= main.y + main.height)
+})
+
 for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 664 }, { width: 1280, height: 800 }]) {
   test('Личный счёт, зазор над карточкой и заголовок поля, ширина ' + viewport.width, { timeout: 15000 }, async t => {
     const browser = await chromium.launch()

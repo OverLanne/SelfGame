@@ -17,3 +17,6 @@ tokio-util = { version = "0.7", features = ["io"] }
 tempfile = "3"
 futures-util = { version = "0.3", default-features = false }
 tower = { version = "0.5", features = ["util"] }
+
+[profile.dev.package.sha2]
+opt-level = 3

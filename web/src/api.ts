@@ -32,6 +32,7 @@ export interface Snapshot {
   packName: string | null
   packTopics?: string[]
   importProgress?: [number, string | null, topics?: [number, number] | null] | null
+  importOperationId?: string
   recoveryCode?: string | null
   recoveryRequests?: SeatRecovery[]
 }
@@ -45,33 +46,50 @@ export class ApiError extends Error {
 interface RequestOptions {
   signal?: AbortSignal
   timeoutMs?: number
+  operationId?: string
+}
+
+// Older browsers support cancellation without exposing the abort reason.
+const abortReasons = new WeakMap<AbortSignal, unknown>()
+export function abortReason(signal?: AbortSignal): unknown {
+  return signal?.reason ?? (signal && abortReasons.get(signal)) ?? new DOMException('Операция отменена', 'AbortError')
+}
+
+export function abortRequest(controller: AbortController, reason: unknown) {
+  if (controller.signal.aborted) return
+  abortReasons.set(controller.signal, reason)
+  controller.abort(reason)
+}
+
+export function throwIfAborted(signal: AbortSignal) {
+  if (signal.aborted) throw abortReason(signal)
 }
 
 export async function withRequestDeadline<T>(
   request: (signal: AbortSignal) => Promise<T>,
   { signal, timeoutMs = 12000 }: RequestOptions = {},
 ): Promise<T> {
-  if (signal?.aborted) throw signal.reason
+  if (signal?.aborted) throw abortReason(signal)
   const controller = new AbortController()
   let abort!: (reason: unknown) => void
   const interrupted = new Promise<never>((_, reject) => {
     abort = reason => {
-      controller.abort(reason)
-      reject(controller.signal.reason)
+      abortRequest(controller, reason)
+      reject(abortReason(controller.signal))
     }
   })
-  const cancel = () => abort(signal?.reason)
+  const cancel = () => abort(abortReason(signal))
   signal?.addEventListener('abort', cancel, { once: true })
   const timer = window.setTimeout(() => abort(new ApiError(0, 'REQUEST_TIMEOUT')), timeoutMs)
   try {
     const result = await Promise.race([Promise.resolve().then(() => {
-      if (controller.signal.aborted) throw controller.signal.reason
+      throwIfAborted(controller.signal)
       return request(controller.signal)
     }), interrupted])
-    if (controller.signal.aborted) throw controller.signal.reason
+    throwIfAborted(controller.signal)
     return result
   } catch (failure) {
-    throw controller.signal.aborted ? controller.signal.reason : failure
+    throw controller.signal.aborted ? abortReason(controller.signal) : failure
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', cancel)
@@ -80,6 +98,7 @@ export async function withRequestDeadline<T>(
 
 export async function api<T>(path: string, body?: unknown, method = 'POST', options?: RequestOptions): Promise<T> {
   const headers = new Headers({ 'X-SelfGame-Page': pageId })
+  if (options?.operationId) headers.set('X-SelfGame-Operation', options.operationId)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   const verb = body === undefined && method === 'POST' ? 'GET' : method
   const area = ['/host/', '/rooms/', '/drafts'].find(prefix => path.startsWith(prefix)) ?? 'other'
@@ -109,8 +128,29 @@ export async function api<T>(path: string, body?: unknown, method = 'POST', opti
   }
 }
 
-export interface WarmupSettings { enabled: boolean; topic: string | null; counts: number[] }
-export interface WarmupTopic { id: string; name: string; counts: number[] }
+export interface WarmupSettings { enabled: boolean; topic: string | null; counts: number[]; replacement?: string | null }
+export interface WarmupReplacement { id: string; name: string; eventCapacity: number }
+export interface WarmupTopic {
+  id: string
+  name: string
+  counts: number[]
+  round?: number | null
+  doublePoints?: boolean
+  replacementIndices?: number[] | null
+  replacements?: WarmupReplacement[] | null
+}
+export function warmupReplacements(topics: WarmupTopic[], topic?: WarmupTopic, eventCapacity = 0): WarmupReplacement[] {
+  if (!topic) return []
+  if (!topic.replacementIndices) return topic.replacements ?? []
+  const available = eventCapacity + Number(!!topic.doublePoints)
+  return topic.replacementIndices.flatMap(index => {
+    const replacement = topics[index]
+    return replacement ? [{
+      id: replacement.id, name: replacement.name,
+      eventCapacity: available - Number(!!replacement.doublePoints),
+    }] : []
+  })
+}
 export interface PlaybackState { playing: boolean; positionMs: number }
 
 export type SpecialKind = 'double' | 'risk' | 'cat' | 'auction'

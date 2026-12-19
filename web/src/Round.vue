@@ -27,7 +27,7 @@ import PlayerRoster from './PlayerRoster.vue'
 import PlayerRoundScreen from './PlayerRoundScreen.vue'
 import { quantity } from './gameLabels'
 
-const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; buzzSent: boolean; receivedAt: number }>()
+const props = defineProps<{ snapshot: Snapshot; game: GameView; connected: boolean; buzzSent: boolean; receivedAt: number; playerRoundScreen: boolean; playerBoard: boolean }>()
 const emit = defineEmits<{ command: [type: string, payload?: object, phaseId?: string]; lobby: [] }>()
 let activeCell: GameView['boardPosition']
 const lastCell = ref<GameView['boardPosition']>()
@@ -46,9 +46,8 @@ function advanceAnnouncement(event: MouseEvent | KeyboardEvent) {
     'button, a[href], input, select, textarea, label, summary, [contenteditable], [role="button"], [role="link"]',
   )
   if (event instanceof KeyboardEvent) {
-    if (event.repeat || event.isComposing || event.ctrlKey || event.altKey || event.metaKey
-      || ['Tab', 'Escape', 'Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return
-    if (control && ['Enter', ' '].includes(event.key)) return
+    if (control || event.repeat || event.isComposing || event.ctrlKey || event.altKey || event.metaKey
+      || !['Enter', ' ', 'ArrowRight'].includes(event.key)) return
   } else if (control || event.detail > 1) return
   event.preventDefault()
   emit('command', 'phase.advance')
@@ -128,7 +127,6 @@ const displayStatus = computed(() => {
   }
 })
 const playerView = computed(() => props.snapshot.role === 'player')
-const playerBoard = computed(() => playerView.value && ['building', 'waiting', 'field'].includes(props.game.phase))
 const hostFinalReview = computed(() => host.value && props.game.finalRound?.stage === 'reveal')
 const desktop = matchMedia('(min-width: 641px)')
 const wideScreen = ref(desktop.matches)
@@ -199,15 +197,30 @@ function sharePlayback(asset: string, answer: boolean) {
 }
 const promptBroadcast = computed(() => hostPromptMedia.value ? sharePlayback(hostPromptMedia.value, reviewing.value && sharedRecording.value) : undefined)
 const answerBroadcast = computed(() => hostAnswerMedia.value ? sharePlayback(hostAnswerMedia.value.id, true) : undefined)
-const answerVisible = ref(false)
 const showPrompt = computed(() => props.game.publicAnswer && !props.game.question?.options?.length && !props.game.question?.explanation)
+const privateAnswer = ref<boolean>()
+const privatePrompt = ref(true)
+const questionKey = computed(() => {
+  const { question, round, boardPosition } = props.game
+  if (!question) return null
+  return JSON.stringify([props.snapshot.roomId, round, boardPosition?.row, boardPosition?.column, question.prompt])
+})
+watch(questionKey, () => {
+  privateAnswer.value = undefined
+  privatePrompt.value = true
+})
+const answerVisible = computed({
+  get: () => showPrompt.value ? privatePrompt.value :
+    privateAnswer.value ?? (props.game.publicAnswer || !props.game.question?.options?.length),
+  set: (visible: boolean) => {
+    if (showPrompt.value) privatePrompt.value = visible
+    else privateAnswer.value = visible
+  },
+})
 const eyeLabel = computed(() => {
   const subject = showPrompt.value ? 'вопрос' : 'ответ'
   return answerVisible.value ? 'Скрыть ' + subject + ' у ведущего' : 'Показать ' + subject + ' только ведущему'
 })
-watch([() => props.game.phaseId, () => props.game.publicAnswer], () => {
-  answerVisible.value = props.game.publicAnswer || !props.game.question?.options?.length
-}, { immediate: true })
 const transferOpen = ref(false)
 const turnRecipient = ref('')
 const participants = computed(() => props.snapshot.players.filter(player => props.game.participants?.includes(player.id) ?? true))
@@ -368,7 +381,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
   <Teleport v-if="playerView && connected && showSpecialNotice" :to="topToastRegion">
     <SpecialQuestionToast :game="game" :snapshot="snapshot"/>
   </Teleport>
-  <PlayerRoundScreen v-if="playerView && (game.paused || game.event || game.question || game.phase === 'preparing')" :game="game"
+  <PlayerRoundScreen v-if="playerRoundScreen" :game="game"
     :snapshot="snapshot" :connected="connected" :remaining="remaining" :buzz-sent="buzzSent" @command="(type, payload) => emit('command', type, payload)"/>
   <section v-else-if="game.paused && playerView" class="panel pause-stage">
     <span class="pause-symbol"><UiIcon name="pause"/></span><h1>Игра на паузе</h1><p>Ведущий приостановил игру.</p>
@@ -483,7 +496,9 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
         </div>
       </section>
       <DisplayStage :closing="closing" v-else-if="display && (game.event || game.question)" :game="game" :snapshot="snapshot" :remaining="remaining"/>
-      <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board" :class="{ building: game.phase === 'building', 'price-board': game.round !== 0 && !display }">
+      <div v-else-if="['field','building','waiting'].includes(game.phase)" class="game-board"
+        :class="{ building: game.phase === 'building', 'field-board': game.round !== 0 && !!game.rows?.length,
+          'price-board': game.round !== 0 && !display, 'compact-price-board': game.round !== 0 && !display && (game.rows?.length ?? 0) < 5 }">
         <WarmupDecks v-if="game.round === 0" :last-column="lastCell?.column" :player="playerView" :game="game" :connected="connected" :turn="game.phase === 'field' && !playerView ? 'Выбирает ' + (game.chooser ? playerName(game.chooser) : snapshot.hostName) : playerBoardTitle" @choose="column => emit('command','board.choose',{row:0,column})"/>
         <template v-else><div v-if="playerBoard" class="player-field-head">
           <small class="player-kicker" role="status">{{ playerBoardTitle }}</small><h2>Игровое поле</h2><p>{{ playerBoardHint }}</p>

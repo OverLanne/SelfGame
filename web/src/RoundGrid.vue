@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { clampUnit as clamp, smoothStep as ease, splitCell, splitCellDuration } from './splitCellMotion'
 
 const props = defineProps<{ rows: number; columns: number }>()
 const progress = ref(1)
 const previous = ref([props.rows, props.columns])
-const clamp = (x: number) => Math.min(1, Math.max(0, x))
-const ease = (x: number) => x * x * (3 - 2 * x)
 watch(() => [props.rows, props.columns], ([rows, cols], old, cleanup) => {
   progress.value = 1
   if (matchMedia('(prefers-reduced-motion: reduce)').matches || (rows !== old[0] && cols !== old[1])) return
@@ -14,7 +13,7 @@ watch(() => [props.rows, props.columns], ([rows, cols], old, cleanup) => {
   progress.value = 0
   let frame = requestAnimationFrame(tick)
   function tick(now: number) {
-    progress.value = clamp((now - start) / 740)
+    progress.value = clamp((now - start) / splitCellDuration)
     if (progress.value < 1) frame = requestAnimationFrame(tick)
   }
   cleanup(() => cancelAnimationFrame(frame))
@@ -43,17 +42,12 @@ const shapes = computed(() => {
       const travel = ease(birth)
       if (i) pos += pitch * travel
       const stretch = i < high - 1 ? Math.sin(Math.PI * clamp(step - i + low - 1)) : 0
-      const along = travel ** 4 * (1 + .08 * stretch)
-      const across = ease(clamp(birth * 1.18)) * (1 - .12 * stretch)
       const x = vertical ? w / 2 + lane * (w + 4) : pos
       const y = vertical ? pos : 55 + (lane - (lanes - 1) / 2) * 19
-      const neck = (vertical ? w : 15) * .47 * ease(clamp((birth - .12) * 4)) * (1 - ease(clamp((birth - .84) * 7)))
-      const d = pitch * travel
+      const { along, across, radius, glow, bridge } = splitCell(birth, stretch, vertical ? w : 15, pitch * travel)
       cells.push({
         x, y, w, sx: vertical ? across : along, sy: vertical ? along : across,
-        radius: 4 + 8 * Math.sin(Math.PI * birth),
-        glow: Math.sin(Math.PI * birth) + .6 * stretch,
-        bridge: neck ? `M0 ${-neck} Q${-d/2} 0 ${-d} ${-neck} v${2*neck} Q${-d/2} 0 0 ${neck}Z` : '',
+        radius, glow, bridge,
         rotation: vertical ? 90 : 0,
       })
     }

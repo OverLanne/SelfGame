@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Подсказки и состав разминки · настройки лобби</title>
+<style>
+:root{color-scheme:dark;font:15px/1.45 system-ui,sans-serif;color:#f1f1f4;background:#0b0b0d;--surface:#17171d;--field:#19191c;--line:#303036;--secondary:#adaeb9;--accent-soft:#bac1ff;--accent-bg:#272d54;--accent-line:#5965a5}
+*{box-sizing:border-box}
+body{margin:0}
+main{max-width:884px;margin:auto;padding:20px 14px 32px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(22px,5vw,30px);letter-spacing:-.03em}
+h2{font-size:18px}
+h3{font-size:14px}
+button{font:inherit;color:inherit;cursor:pointer;background:var(--field);border:1px solid #35353d;border-radius:8px;padding:6px 9px}
+button[aria-pressed=true]{color:var(--accent-soft);border-color:var(--accent-line);background:var(--accent-bg);font-weight:650}
+button:not([aria-pressed=true]):hover{border-color:var(--accent-line)}
+:focus-visible{outline:2px solid var(--accent-soft);outline-offset:2px}
+.columns{display:grid;grid-template-columns:repeat(2,minmax(0,390px));gap:18px;margin-top:14px}
+section{min-width:0}
+nav{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 10px;font-size:12px}
+.window{min-width:0;background:var(--surface);border:1px solid #39394a;border-radius:15px;padding:clamp(12px,3vw,21px);min-height:300px}
+.window h3{margin-bottom:6px}
+.sample{display:grid;gap:5px;margin-bottom:12px}
+.sample b{font-size:13px}
+.hint{font-size:12px;color:var(--secondary)}
+[data-hint=rule] .hint{padding:3px 0 3px 8px;border-inline-start:2px solid var(--accent-line)}
+[data-hint=panel] .hint{padding:7px 9px;background:var(--accent-bg);border:1px solid var(--accent-line);border-radius:7px;color:#d6daf8}
+[data-hint=caption] .hint{color:#bfc2c6}
+[data-hint=dot] .hint{display:flex;align-items:baseline;gap:7px}
+[data-hint=dot] .hint::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent-soft);align-self:start;margin-top:6px}
+[data-hint=note] .hint{padding-top:5px;border-top:1px dashed var(--accent-line)}
+.quantity-row{display:grid;grid-template-columns:67px minmax(0,1fr);gap:5px;align-items:center;margin-bottom:6px}
+.quantity-row b{font-size:12px}
+.strip{--gap:3px;position:relative;display:flex;gap:var(--gap);min-width:0;padding:2px;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;scrollbar-color:var(--accent-line) transparent;border:1px solid var(--line);border-radius:7px;background:#101014}
+.strip button{min-width:0;flex:0 0 calc((100% - 5 * var(--gap)) / 6);padding:4px 0;border:1px solid transparent;border-radius:5px;background:transparent;font-size:13px;font-weight:650;font-variant-numeric:tabular-nums}
+.strip button[aria-pressed=true]{border-color:var(--accent-line);background:var(--accent-bg)}
+.strip button:focus-visible{outline-offset:-2px}
+[data-count=rail] .strip{border:0;border-radius:0;border-bottom:1px solid var(--line);background:transparent}
+[data-count=rail] .strip button{border-radius:0}
+[data-count=rail] .strip button[aria-pressed=true]{background:transparent;border-color:transparent;border-bottom:2px solid var(--accent-soft)}
+[data-count=pills] .strip{border:0;background:transparent}
+[data-count=pills] .strip button{border-radius:20px;background:#242427}
+[data-count=pills] .strip button[aria-pressed=true]{background:var(--accent-soft);color:#181d37}
+[data-count=ticks] .strip{border:0;background:transparent}
+[data-count=ticks] .strip button{border:0;position:relative;padding:4px 0 7px}
+[data-count=ticks] .strip button::after{content:"";position:absolute;bottom:1px;left:50%;width:1px;height:5px;background:#5b6260}
+[data-count=ticks] .strip button[aria-pressed=true]::after{height:7px;background:var(--accent-soft)}
+[data-count=outline] .strip{background:transparent}
+[data-count=outline] .strip button{border:1px solid var(--line)}
+[data-count=outline] .strip button[aria-pressed=true]{background:transparent;border-color:var(--accent-soft)}
+.total{display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding:7px 9px;border:1px solid var(--accent-line);border-radius:7px;background:var(--accent-bg)}
+.total small{color:var(--secondary)}
+@media(max-width:720px){.columns{grid-template-columns:minmax(0,390px);justify-content:center}h1{text-align:center}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Подсказки и состав разминки</h1>
+  <div class="columns">
+    <section>
+      <h2>Подсказки в настройках</h2>
+      <nav id="hint-nav" aria-label="Оформление подсказок"></nav>
+      <div class="window" id="hints">
+        <h3>Разминка</h3>
+        <div class="sample"><b>Тема разминки</b><p class="hint">Жеребьёвка берёт свободную тему. Тему с поля можно выбрать вручную, если для неё есть замена.</p></div>
+        <h3>Особые события</h3>
+        <div class="sample"><b>Аукцион</b><p class="hint">Игроки делают ставки. Победитель торгов отвечает за свою ставку.</p></div>
+      </div>
+    </section>
+    <section>
+      <h2>Выбор количества</h2>
+      <nav id="count-nav" aria-label="Оформление выбора количества"></nav>
+      <div class="window" id="counts">
+        <h3>Подробная настройка · Состав</h3>
+        <div id="pickers"></div>
+        <div class="total"><b aria-live="polite"></b><small>По 100 очков</small></div>
+      </div>
+    </section>
+  </div>
+</main>
+<script type="module">
+const hints = [['rule','Полоса'],['panel','Плашка'],['caption','Подпись'],['dot','Маркер'],['note','Сноска']]
+const counts = [['segments','Сегменты'],['rail','Рейка'],['pills','Капсулы'],['ticks','Шкала'],['outline','Рамки']]
+const levels = [['Лёгкие',10,3],['Средние',8,3],['Сложные',6,2]]
+const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+for (const [kind,variants,navId,sampleId] of [['hint',hints,'hint-nav','hints'],['count',counts,'count-nav','counts']]) {
+  const nav = document.getElementById(navId)
+  const sample = document.getElementById(sampleId)
+  let current = variants[0][0]
+  function render() {
+    sample.dataset[kind] = current
+    nav.innerHTML = variants.map(([id,name])=>`<button data-variant="${id}" aria-pressed="${id===current}">${name}</button>`).join('')
+  }
+  nav.addEventListener('click',event=>{
+    const button = event.target.closest('button')
+    if (!button) return
+    current = button.dataset.variant
+    render()
+    nav.querySelector('[aria-pressed="true"]').focus({preventScroll:true})
+  })
+  render()
+}
+const pickers = document.getElementById('pickers')
+const total = document.querySelector('.total b')
+pickers.innerHTML = levels.map(([label,max,value],i)=>`<div class="quantity-row"><b>${label}</b>
+  <div class="strip" role="group" aria-label="${label}" data-lane="${i}">${Array.from({length:max+1},(_,n)=>
+    `<button data-value="${n}" aria-label="${label} · ${n}" aria-pressed="${n===value}" tabindex="${n===value?0:-1}">${n}</button>`).join('')}</div></div>`).join('')
+const plural = new Intl.PluralRules('ru')
+function updateTotal() {
+  const n = levels.reduce((sum,[,,value])=>sum+value,0)
+  const suffix = {one:'вопрос',few:'вопроса',many:'вопросов'}
+  total.textContent = n+' '+(suffix[plural.select(n)]??suffix.many)
+}
+function select(strip,value,focus=false) {
+  const i = Number(strip.dataset.lane)
+  const previous = strip.querySelector('[aria-pressed="true"]')
+  const next = strip.querySelector('[data-value="'+value+'"]')
+  previous.setAttribute('aria-pressed','false')
+  previous.tabIndex = -1
+  next.setAttribute('aria-pressed','true')
+  next.tabIndex = 0
+  levels[i][2] = value
+  updateTotal()
+  if (focus) next.focus({preventScroll:true})
+  strip.scrollTo({left:next.offsetLeft-(strip.clientWidth-next.offsetWidth)/2,behavior:reduced.matches?'auto':'smooth'})
+}
+pickers.addEventListener('click',event=>{
+  const button = event.target.closest('button')
+  if (button) select(button.parentElement,Number(button.dataset.value))
+})
+pickers.addEventListener('keydown',event=>{
+  const strip = event.target.closest('.strip')
+  if (!strip || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
+  event.preventDefault()
+  const [,max,value] = levels[Number(strip.dataset.lane)]
+  const next = event.key==='Home'?0:event.key==='End'?max:Math.max(0,Math.min(max,value+(event.key==='ArrowLeft'?-1:1)))
+  select(strip,next,true)
+})
+updateTotal()
+</script>
+</body>
+</html>

@@ -12,6 +12,7 @@
   border-radius:0;
   box-shadow:none;
   padding:12px 0;
+  gap:5px;
   gap:clamp(5px,1cqw,10px);
   grid-template-columns:minmax(110px,22%) repeat(var(--questions),minmax(0,1fr));
 }
@@ -19,8 +20,11 @@
 .price-board .game-row {
   --topic-color:#9dafff;
   --cell-ink:var(--topic-color);
-  --cell-fill:color-mix(in srgb,var(--topic-color) 17%,#14131d);
+  --cell-fill:#2c2e42;
   --cell-edge:transparent;
+}
+@supports (background:color-mix(in srgb,white,black)) {
+  .price-board .game-row { --cell-fill:color-mix(in srgb,var(--topic-color) 17%,#14131d) }
 }
 .price-board .game-row:nth-child(6n+2 of .game-row) { --topic-color:#e1a6f4 }
 .price-board .game-row:nth-child(6n+3 of .game-row) { --topic-color:#ffbf83 }
@@ -28,10 +32,10 @@
 .price-board .game-row:nth-child(6n+5 of .game-row) { --topic-color:#ff9eb6 }
 .price-board .game-row:nth-child(6n of .game-row) { --topic-color:#91d5ff }
 .price-board .game-row strong { border-left:3px solid var(--topic-color); padding-left:10px }
-.price-board .game-row strong { line-height:1.22; font-size:clamp(14px,2.1cqw,18px); overflow-wrap:anywhere; text-wrap:pretty }
+.price-board .game-row strong { line-height:1.22; font-size:14px; font-size:clamp(14px,2.1cqw,18px); overflow-wrap:break-word; overflow-wrap:anywhere; text-wrap:pretty }
 .playing-surface .price-board .game-row button {
   min-width:0; min-height:46px; padding:3px 0; border-radius:10px;
-  font-size:clamp(14px,2.3cqw,21px); font-weight:650; font-variant-numeric:tabular-nums;
+  font-size:14px; font-size:clamp(14px,2.3cqw,21px); font-weight:650; font-variant-numeric:tabular-nums;
   opacity:1; -webkit-text-fill-color:currentColor;
 }
 .playing-surface .game-board.price-board .game-row button:not(.spent) {
@@ -56,6 +60,17 @@
   .playing-surface .price-board .game-row.dense button { font-size:clamp(10px,3.28cqw,15px); letter-spacing:-.035em }
   .playing-surface .price-board .game-row.dense { column-gap:3px }
 }
+@supports not (container-type:inline-size) {
+  @media (max-width:700px) {
+    .phone-layout .price-board .game-row {
+      grid-template-columns:repeat(var(--questions),minmax(0,1fr)); gap:6px 5px; padding:9px 0;
+    }
+    .phone-layout .price-board .game-row strong { grid-column:1/-1; text-align:left }
+    .phone-layout .price-board .game-row button { min-height:42px; font-size:clamp(11px,3.6vw,16px); border-radius:8px }
+    .phone-layout .price-board .game-row.dense button { font-size:clamp(10px,2.9vw,15px); letter-spacing:-.035em }
+    .phone-layout .price-board .game-row.dense { column-gap:3px }
+  }
+}
 @media(max-height:760px) and (max-width:700px) {
   .playing-surface .price-board .game-row { padding:5px 0; row-gap:4px }
   .playing-surface .price-board .game-row button { min-height:36px }
@@ -67,5 +82,5 @@
 }
 /* Keep full-size targets on shorter phones when only four topics are shown. */
 @media(max-width:700px) and (min-height:620px) and (max-height:760px) {
-  .playing-surface .price-board:not(:has(.game-row:nth-last-child(5))) .game-row button { min-height:44px }
+  .playing-surface .compact-price-board .game-row button { min-height:44px }
 }

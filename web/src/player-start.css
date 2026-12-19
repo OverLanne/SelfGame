@@ -1,5 +1,6 @@
 .player-room-id {
-  display: flex;
+  display: grid;
+  grid-auto-flow: column;
   align-items: center;
   gap: 10px;
   color: #b1b1bf;
@@ -14,19 +15,26 @@
   position: relative;
   isolation: isolate;
   place-items: center;
+  overflow: hidden;
   overflow: clip;
   padding: 28px 20px;
 }
-.player-start-surface:has(.player-lobby) { padding-bottom: 105px; }
+.player-start-surface.player-lobby-surface { padding-bottom: 105px; }
 .player-start-surface > .ambient-shapes {
   position: absolute;
   z-index: -1;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   overflow: hidden;
   background: #0b0b0f;
 }
 .player-start-surface > .ambient-shapes::before {
-  inset: -12%;
+  top: -12%;
+  right: -12%;
+  bottom: -12%;
+  left: -12%;
   width: auto;
   height: auto;
   border: 0;
@@ -72,6 +80,7 @@
   font-size: clamp(27px, 3vw, 37px);
   line-height: 1.12;
   letter-spacing: -.05em;
+  overflow-wrap: break-word;
   overflow-wrap: anywhere;
 }
 .player-join-form { align-self: center; }
@@ -139,10 +148,10 @@
 .seat-recovery #seat-code { font-family: ui-monospace, monospace; }
 .seat-recovery .seat-actions { margin-top: 17px; padding-top: 14px; border-top: 1px solid #33333c; }
 .seat-recovery .seat-actions .primary { margin: 0; }
-.player-start-surface:has(.seat-recovery) > .ambient-shapes {
+.player-start-surface.seat-recovery-surface > .ambient-shapes {
   background: radial-gradient(ellipse at top, #1b1d35, #0b0b0f 64%);
 }
-.player-start-surface:has(.seat-recovery) > .ambient-shapes::before { content: none; }
+.player-start-surface.seat-recovery-surface > .ambient-shapes::before { content: none; }
 
 .player-lobby-card { width: 100%; border-radius: 15px; }
 .player-lobby-head {
@@ -210,6 +219,7 @@
 .player-roster-disclosure[open] summary .ui-icon { transform: rotate(180deg); }
 .player-roster-disclosure[open] summary { border-bottom: 1px solid #33333e; }
 .player-roster-scroll {
+  max-height: min(220px, 35vh);
   max-height: min(220px, 35svh);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -272,10 +282,14 @@
 .player-board .game-board.building .game-row { animation-delay: calc(var(--row-index) * 120ms); }
 
 @media (max-width: 650px) {
-  .app-header:has(.player-room-id) { min-height: 54px; padding-inline: 20px; }
-  .app-header:has(.player-room-id) .brand { font-size: 17px; }
+  .app-header.player-header { min-height: 54px; padding-left: 20px; padding-right: 20px; }
+  .app-header.player-header .brand { font-size: 17px; }
   .player-room-id { font-size: 12px; }
-  .player-start-surface,.player-start-surface:has(.player-lobby) { min-height: calc(100svh - 54px); padding: 20px 15px; }
+  .player-start-surface,.player-start-surface.player-lobby-surface {
+    min-height: calc(var(--legacy-viewport-height, 100vh) - 54px);
+    min-height: calc(100svh - 54px);
+    padding: 20px 15px;
+  }
   .player-entry,.player-lobby-body,.player-board .round-columns { grid-template-columns: minmax(0, 1fr); }
   .player-entry-intro { min-height: 0; border-right: 0; border-bottom: 1px solid #35353f; }
   .player-entry-intro,.player-join-form,.player-lobby-head,.player-lobby-body { padding: 20px; }
@@ -300,7 +314,7 @@
     font-size: clamp(10px, 3.2vw, 13px);
     white-space: nowrap;
   }
-  .player-lobby .player-roster-scroll { max-height: min(172px, 31svh); }
+  .player-lobby .player-roster-scroll { max-height: min(172px, 31vh); max-height: min(172px, 31svh); }
   .player-board .round-columns { gap: 10px; }
   .player-board .game-board { padding: 15px; }
   .player-board .game-row { grid-template-columns: minmax(51px, 1.25fr) repeat(var(--questions,5), minmax(0, 1fr)); gap: 3px; }
@@ -308,7 +322,7 @@
   .player-board .game-row button { font-size: 13px; }
 }
 @media (max-width:640px) and (max-height:740px) {
-  .phone-layout.playing-surface:has(.player-board) { padding-block:8px }
+  .phone-layout.playing-surface.player-board-surface { padding-top:8px; padding-bottom:8px }
   .player-board .player-round-meta { margin-bottom:6px }
   .player-board .round-columns { gap:6px }
   .player-board .game-board { padding:10px 8px; gap:5px }
@@ -328,7 +342,7 @@
 
 .panel.invitation-ticket {grid-template-columns:minmax(0,1fr);width:min(100%,400px);padding:0;background:radial-gradient(at 95% 0%,#292d49,#19191e 70%);border-radius:15px}
 .invitation-ticket .ticket-top span > svg {display:block;width:22px;height:22px}
-.invitation-ticket .ticket-top h1 {margin:0;overflow-wrap:anywhere}
+.invitation-ticket .ticket-top h1 {min-width:0;margin:0;overflow-wrap:break-word;overflow-wrap:anywhere}
 .invitation-ticket .ticket-top > small {margin-bottom:10px}
 .invitation-ticket .player-join-form {align-self:stretch}
 .invitation-ticket .player-join-form .seat-link {min-height:30px;justify-content:center;margin-top:5px}

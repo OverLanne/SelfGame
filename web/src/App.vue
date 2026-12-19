@@ -12,7 +12,7 @@ import UiDialog from './UiDialog.vue'
 import { newId } from './draft'
 import { closeOnBackdrop, trackBackdropPress } from './dialogBackdrop'
 import { diagnostic, downloadDiagnostics, pageId } from './diagnostics'
-import { api, ApiError, DEFAULT_PLAYER_LIMIT, mediaPath, type GameView, type Invitation, type Player, type Snapshot } from './api'
+import { api, ApiError, DEFAULT_PLAYER_LIMIT, mediaPath, warmupReplacements, type GameView, type Invitation, type Player, type Snapshot } from './api'
 
 const screen = ref<'game' | 'builder'>('game')
 const builderOpened = ref(false)
@@ -115,9 +115,17 @@ const importStages = ['Загрузка архива', 'Проверка тем 
 const uploadCancelling = ref(false)
 const uploadNotice = ref('')
 const uploadFailure = ref('')
-let activeUpload: { id: string; request?: XMLHttpRequest } | undefined
+let activeUpload: { id: string; request?: XMLHttpRequest; finishTransfer?: () => void; reportedPercent?: number } | undefined
 watch(() => snapshot.value?.importProgress, value => {
-  if (!value || uploadProgress.value === undefined || uploadFailure.value) return
+  if (!value || !activeUpload || snapshot.value?.importOperationId !== activeUpload.id ||
+      uploadProgress.value === undefined || uploadFailure.value) return
+  // The server reports progress only after it has received the whole ZIP.
+  activeUpload?.finishTransfer?.()
+  if (activeUpload && value[0] !== activeUpload.reportedPercent &&
+      (value[0] === 94 || value[0] - (activeUpload.reportedPercent ?? 0) >= 5)) {
+    activeUpload.reportedPercent = value[0]
+    diagnostic('pack.preparing', { operationId: activeUpload.id, percent: value[0], topics: value[2] })
+  }
   uploadProgress.value = Math.max(uploadProgress.value, Math.min(99, value[0]))
   if (value[1]) uploadDetail.value = value[1]
   if (value[2]) uploadTopics.value = value[2]
@@ -134,7 +142,7 @@ async function cancelUpload() {
   if ((uploadProgress.value ?? 0) < 30) { operation.request?.abort(); return }
   uploadCancelling.value = true
   try {
-    await api('/rooms/import/' + operation.id, undefined, 'DELETE', { timeoutMs: 5000 })
+    await api('/rooms/import/' + operation.id, undefined, 'DELETE', { timeoutMs: 5000, operationId: operation.id })
   } catch (failure) {
     if (activeUpload !== operation) return
     // The server may have committed the pack while its POST response is still in flight.
@@ -284,18 +292,61 @@ const topicIndex = ref(0)
 const visibleTheme = computed(() => snapshot.value?.packTopics?.[topicIndex.value % (snapshot.value.packTopics?.length || 1)])
 const playerToastPlacement = computed(() => snapshot.value?.role === 'player' && snapshot.value.game ? 'top' : undefined)
 const isHost = computed(() => snapshot.value?.role === 'host')
+const isPlayer = computed(() => snapshot.value?.role === 'player')
+const playerLayout = computed(() => !!room || isPlayer.value)
+const phoneLayout = computed(() => playerLayout.value || ticketOpen.value)
 const playStage = computed(() => screen.value === 'game' && !!snapshot.value?.game && snapshot.value.game.phase !== 'lobby')
 const waitingStage = computed(() => screen.value === 'game' && !playStage.value)
-const playerSurface = computed(() => (room || snapshot.value?.role === 'player') && (
+const roundScene = computed(() => playStage.value && ['round', 'themes', 'roundComplete'].includes(snapshot.value?.game?.phase ?? ''))
+const playerInRound = computed(() => isPlayer.value && playStage.value && !restoringSeat.value)
+const playerRoundScreen = computed(() => {
+  const game = snapshot.value?.game
+  return playerInRound.value && !!(game?.paused || game?.event || game?.question || game?.phase === 'preparing')
+})
+const playerRemote = computed(() => playerRoundScreen.value && !snapshot.value?.game?.paused)
+const playerBoard = computed(() => playerInRound.value && !playerRoundScreen.value &&
+  ['building', 'waiting', 'field'].includes(snapshot.value?.game?.phase ?? ''))
+const playerLobby = computed(() => isPlayer.value && waitingStage.value && !restoringSeat.value)
+const playerGame = computed(() => playerInRound.value && !roundScene.value && !playerRoundScreen.value)
+const playerSurface = computed(() => playerLayout.value && (
   !playStage.value || restoringSeat.value || snapshot.value?.game?.paused || snapshot.value?.game?.question || snapshot.value?.game?.event
   || ['round', 'themes', 'building', 'waiting', 'field', 'preparing', 'roundComplete', 'roundSummary', 'final', 'finished'].includes(snapshot.value?.game?.phase ?? '')
 ))
+const mainSurface = ref<HTMLElement>()
+watch([playerLobby, joinMode], () => {
+  if (phoneLayout.value && mainSurface.value) mainSurface.value.scrollTop = 0
+}, { flush: 'post' })
+const legacyViewportHeight = ref<number>()
+watch(phoneLayout, (enabled, _, onCleanup) => {
+  if (!enabled || CSS.supports('height', '100dvh')) return
+  const viewport = window.visualViewport
+  function measure() {
+    if (!viewport || viewport.scale === 1) legacyViewportHeight.value = viewport?.height ?? window.innerHeight
+  }
+  measure()
+  window.addEventListener('resize', measure)
+  viewport?.addEventListener('resize', measure)
+  onCleanup(() => {
+    window.removeEventListener('resize', measure)
+    viewport?.removeEventListener('resize', measure)
+    legacyViewportHeight.value = undefined
+  })
+}, { immediate: true })
 const ownName = computed(() => snapshot.value?.players.find(player => player.id === snapshot.value?.playerId)?.name)
 const lobbyStatus = computed(() => !connected.value ? 'Подключаемся…' : snapshot.value?.game?.startReview ? 'Ведущий проверяет пак' : 'Ожидаем старта игры')
 const recoveryCodeGroups = computed(() => snapshot.value?.recoveryCode?.match(/.{1,8}/g) ?? [])
 const groupedRecovery = computed(() => recoveryCodeGroups.value.join('–'))
 const firstName = computed(() => snapshot.value?.players.find(player =>
   player.connected && player.id === snapshot.value?.game?.settings.first)?.name)
+const plannedWarmup = computed(() => {
+  const game = snapshot.value?.game
+  const warmup = game?.settings.warmup
+  if (!warmup?.enabled) return
+  const topics = game?.warmupTopics ?? []
+  const topic = topics.find(t => t.id === warmup.topic)
+  const replacement = warmupReplacements(topics, topic, game?.eventCapacity).find(t => t.id === warmup.replacement)
+  return { topic, replacement }
+})
 
 function openRename() {
   hostNameDraft.value = snapshot.value?.hostName ?? ''
@@ -949,7 +1000,7 @@ async function join() {
   try {
     const base = '/rooms/' + room
     const mode = joinMode.value
-    const payload = mode === 'code' ? { code: recovery.value.replaceAll('–', '').trim() } : { name: name.value.trim() }
+    const payload = mode === 'code' ? { code: recovery.value.replace(/–/g, '').trim() } : { name: name.value.trim() }
     const path = mode === 'code' ? '/recover' : mode === 'request' ? '/recover/name' : '/join'
     const fingerprint = JSON.stringify([room, mode, payload])
     if (entryAttempt?.fingerprint !== fingerprint) entryAttempt = { fingerprint, id: newId() }
@@ -1033,41 +1084,70 @@ function transferPack(file: File, operation: NonNullable<typeof activeUpload>) {
   return new Promise<{ status: number; body: (Snapshot & {error?: {code?: string}}) | null }>((resolve, reject) => {
     const request = new XMLHttpRequest()
     let progressTimer: number | undefined
-    function timeout() {
-      reject(new ApiError(0, 'UPLOAD_TIMEOUT'))
+    let transferred = false
+    function timeout(code: 'UPLOAD_TIMEOUT' | 'REQUEST_TIMEOUT') {
+      diagnostic('pack.upload_timeout', { operationId: operation.id, code, percent: uploadProgress.value })
+      reject(new ApiError(0, code))
       request.abort()
     }
-    function waitForProgress(time: number) {
+    function waitForUploadProgress() {
       clearTimeout(progressTimer)
-      progressTimer = window.setTimeout(timeout, time)
+      progressTimer = window.setTimeout(() => timeout('UPLOAD_TIMEOUT'), 35000)
+    }
+    function finishTransfer() {
+      if (transferred) return
+      transferred = true
+      clearTimeout(progressTimer)
+      uploadProgress.value = Math.max(30, uploadProgress.value ?? 0)
+      diagnostic('pack.uploaded', { operationId: operation.id, bytes: file.size })
     }
     request.open('POST', '/api/v1/rooms')
     operation.request = request
+    operation.finishTransfer = finishTransfer
     request.responseType = 'json'
-    request.timeout = 17 * 60 * 1000
+    // Let the server report its own receive/preparation deadline first.
+    request.timeout = 19 * 60 * 1000
     request.setRequestHeader('X-SelfGame-Page', pageId)
     request.setRequestHeader('X-SelfGame-Import', operation.id)
+    let reported = 0
     request.upload.onprogress = event => {
-      waitForProgress(35000)
+      if (transferred) return
       if (event.lengthComputable && event.total) {
         uploadProgress.value = Math.max(uploadProgress.value ?? 0, Math.min(29, Math.round(event.loaded / event.total * 30)))
         uploadBytes.value = uploadSize(event.loaded) + ' / ' + uploadSize(event.total)
+        if (event.loaded - reported >= 32 * 1024 * 1024) {
+          reported = event.loaded
+          diagnostic('pack.uploading', { operationId: operation.id, bytes: event.loaded, total: file.size })
+        }
+        if (event.loaded >= event.total) { finishTransfer(); return }
       }
+      waitForUploadProgress()
     }
-    request.upload.onload = () => {
-      uploadProgress.value = Math.max(30, uploadProgress.value ?? 0)
-      waitForProgress(135000)
-    }
+    request.upload.onload = finishTransfer
     request.onload = () => resolve({ status: request.status, body: request.response })
     request.onerror = () => reject(new ApiError(0, 'UPLOAD_FAILED'))
     request.onabort = () => reject(new DOMException('Import cancelled', 'AbortError'))
-    request.ontimeout = timeout
+    request.ontimeout = () => timeout(transferred ? 'REQUEST_TIMEOUT' : 'UPLOAD_TIMEOUT')
     request.onloadend = () => clearTimeout(progressTimer)
-    waitForProgress(35000)
+    waitForUploadProgress()
     try { request.send(file) }
     catch (failure) { clearTimeout(progressTimer); reject(failure) }
   })
 }
+function applyPreparedPack(view: Snapshot) {
+  if (snapshot.value?.role !== 'host' || view.roomId !== snapshot.value.roomId) return
+  if (view.revision > snapshot.value.revision) snapshot.value = view
+  checkResult.value = undefined
+  topicIndex.value = 0
+  uploadFailure.value = ''
+  uploadNotice.value = ''
+}
+
+function openPreparedPack(view: Snapshot) {
+  applyPreparedPack(view)
+  screen.value = 'game'
+}
+
 async function uploadPack(file?: File) {
   dragging.value = false
   if (!file || busy.value || activeUpload) return
@@ -1079,6 +1159,7 @@ async function uploadPack(file?: File) {
   uploadBytes.value = uploadSize(0) + ' / ' + uploadSize(file.size)
   const operation = { id: newId() }
   activeUpload = operation
+  diagnostic('pack.upload_started', { operationId: operation.id, bytes: file.size })
   uploadFailure.value = ''
   uploadNotice.value = ''
   error.value = ''
@@ -1086,15 +1167,16 @@ async function uploadPack(file?: File) {
     const response = await transferPack(file, operation)
     if (response.status < 200 || response.status >= 300 || !response.body) {
       const code = response.body?.error?.code
+      diagnostic('pack.upload_failed', { operationId: operation.id, status: response.status, code, percent: uploadProgress.value })
       if (code !== 'IMPORT_CANCELLED') showUploadFailure(code)
       return
     }
-    checkResult.value = undefined
-    topicIndex.value = 0
     uploadProgress.value = 100
-    if (snapshot.value?.role === 'host' && response.body.roomId === snapshot.value.roomId
-        && response.body.revision > snapshot.value.revision) snapshot.value = response.body
+    applyPreparedPack(response.body)
+    diagnostic('pack.ready', { operationId: operation.id, revision: response.body.revision })
   } catch (failure) {
+    diagnostic(failure instanceof DOMException && failure.name === 'AbortError' ? 'pack.upload_cancelled' : 'pack.upload_failed',
+      { operationId: operation.id, percent: uploadProgress.value, code: failure instanceof ApiError ? failure.code : undefined })
     if (!(failure instanceof DOMException && failure.name === 'AbortError')) {
       showUploadFailure(failure instanceof ApiError ? failure.code : 'UPLOAD_FAILED')
     }
@@ -1131,14 +1213,16 @@ function showUploadFailure(code?: string) {
     : 'Не удалось прочитать ZIP. Выберите другой архив или экспортируйте пак заново.')
 }
 
-function probeMedia(asset: CheckAsset, source: string, signal: AbortSignal): Promise<boolean> {
+type MediaProbeFailure = { reason: 'timeout' | 'cancelled' | 'load_error'; mediaCode?: number }
+
+function probeMedia(asset: CheckAsset, source: string, signal: AbortSignal): Promise<MediaProbeFailure | undefined> {
   return new Promise(resolve => {
-    if (signal.aborted) { resolve(false); return }
+    if (signal.aborted) { resolve({ reason: 'cancelled' }); return }
     const picture = asset.mime.startsWith('image/')
     const element = picture ? new Image() : document.createElement(asset.mime.startsWith('audio/') ? 'audio' : 'video')
-    const timer = window.setTimeout(() => finish(false), 10000)
-    const cancel = () => finish(false)
-    function finish(ok: boolean) {
+    const timer = window.setTimeout(() => finish({ reason: 'timeout' }), 10000)
+    const cancel = () => finish({ reason: 'cancelled' })
+    function finish(failure?: MediaProbeFailure) {
       window.clearTimeout(timer)
       signal.removeEventListener('abort', cancel)
       element.onerror = element.onload = null
@@ -1147,45 +1231,63 @@ function probeMedia(asset: CheckAsset, source: string, signal: AbortSignal): Pro
         element.removeAttribute('src')
         element.load()
       } else element.removeAttribute('src')
-      resolve(ok)
+      resolve(failure)
     }
     if (element instanceof HTMLMediaElement) {
       element.preload = 'auto'
-      element.onloadeddata = () => finish(true)
-    } else element.onload = () => finish(true)
-    element.onerror = () => finish(false)
+      element.onloadeddata = () => finish()
+    } else element.onload = () => finish()
+    element.onerror = () => finish({
+      reason: 'load_error',
+      mediaCode: element instanceof HTMLMediaElement ? element.error?.code : undefined,
+    })
     signal.addEventListener('abort', cancel, { once: true })
     element.src = source
   })
 }
 
-async function checkPack() {
+async function checkPack(deep: boolean) {
   const roomView = snapshot.value
   if (!roomView || checking.value) return
   const controller = new AbortController()
   packCheck = controller
+  const operationId = newId()
+  diagnostic('pack.check_started', { operationId, deep })
   const deadline = window.setTimeout(() => controller.abort(new ApiError(0, 'REQUEST_TIMEOUT')), 240000)
   checking.value = true
   checkResult.value = undefined
   error.value = ''
   try {
-    const result = await api<{total: number; issues: CheckIssue[]; media: CheckAsset[]}>
-      ('/rooms/' + roomView.roomId + '/check?probe=true', {}, 'POST', { signal: controller.signal, timeoutMs: 130000 })
-    checkProgress.value = { done: result.total - result.media.length, total: result.total }
+    const result = await api<{total: number; issues: CheckIssue[]; media?: CheckAsset[]}>
+      ('/rooms/' + roomView.roomId + '/check' + (deep ? '?probe=true' : ''), {}, 'POST',
+        { signal: controller.signal, timeoutMs: 140000, operationId })
+    const assets = result.media ?? []
+    checkProgress.value = { done: result.total - assets.length, total: result.total }
+    for (const issue of result.issues) {
+      diagnostic('pack.server_media_failed', { operationId, assetId: issue.id, mime: issue.mime, code: issue.code })
+    }
+    if (deep) diagnostic('pack.browser_media_check', { operationId, total: assets.length })
     let next = 0
-    await Promise.all(Array.from({length: Math.min(4, result.media.length)}, async () => {
-      while (!controller.signal.aborted && next < result.media.length) {
-        const asset = result.media[next++]
-        if (!await probeMedia(asset, mediaPath(roomView, asset.id) + '&preflight=true', controller.signal)) {
+    await Promise.all(Array.from({length: Math.min(4, assets.length)}, async () => {
+      while (!controller.signal.aborted && next < assets.length) {
+        const asset = assets[next++]
+        const failure = await probeMedia(asset, mediaPath(roomView, asset.id) + '&preflight=true', controller.signal)
+        if (failure && failure.reason !== 'cancelled') {
+          diagnostic('pack.browser_media_failed', { operationId, assetId: asset.id, mime: asset.mime, ...failure })
           result.issues.push({ id: asset.id, cards: asset.cards, mime: asset.mime, code: 'BROWSER_MEDIA_UNREADABLE' })
         }
-        if (checkProgress.value && !controller.signal.aborted) checkProgress.value.done++
+        if (checkProgress.value && !controller.signal.aborted) {
+          const done = ++checkProgress.value.done
+          if (done % 25 === 0) diagnostic('pack.browser_media_check', { operationId, done, total: result.total })
+        }
       }
     }))
     if (controller.signal.aborted) throw controller.signal.reason
     checkResult.value = result
+    diagnostic('pack.check_finished', { operationId, total: result.total, issues: result.issues.length })
     if (result.issues.length) error.value = `Проверка пака выявила проблемы с вложениями: ${result.issues.length}. Подробности — в настройках лобби.`
   } catch (failure) {
+    diagnostic('pack.check_stopped', { operationId, done: checkProgress.value?.done, code: failure instanceof ApiError ? failure.code : undefined })
     if (!controller.signal.aborted || failure instanceof ApiError) error.value = 'Проверка пака не завершилась. Повторите попытку.'
   } finally {
     clearTimeout(deadline)
@@ -1195,9 +1297,9 @@ async function checkPack() {
   }
 }
 
-function togglePackCheck() {
+function togglePackCheck(deep = false) {
   if (packCheck) packCheck.abort()
-  else void checkPack()
+  else void checkPack(deep)
 }
 
 async function copyInvite() {
@@ -1220,10 +1322,12 @@ async function copyInvite() {
 </script>
 
 <template>
-  <header class="app-header"><strong class="brand"><img src="/icon-packs.png" alt="">Своя игра</strong><nav v-if="snapshot?.role === 'host' && !playStage" class="mode-control" aria-label="Раздел приложения">
+  <div class="app-layout" :class="{ 'waiting-layout': waitingStage, 'phone-app': phoneLayout, 'player-remote-layout': playerRemote }"
+    :style="{ '--legacy-viewport-height': legacyViewportHeight === undefined ? undefined : legacyViewportHeight + 'px' }">
+  <header class="app-header" :class="{ 'player-header': playerLayout }"><strong class="brand"><img src="/icon-packs.png" alt="">Своя игра</strong><nav v-if="snapshot?.role === 'host' && !playStage" class="mode-control" aria-label="Раздел приложения">
     <button :aria-pressed="screen === 'game'" @click="screen = 'game'">Игра</button>
     <button :aria-pressed="screen === 'builder'" @click="builderOpened = true; screen = 'builder'">Конструктор</button>
-  </nav><small v-if="room || snapshot?.role === 'player'" class="header-context player-room-id">Комната <strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
+  </nav><small v-if="playerLayout" class="header-context player-room-id">Комната <strong>{{ (room || snapshot?.roomId || '').slice(0,4).toUpperCase() }}</strong></small><small v-else-if="displayRoom || snapshot?.role === 'display'" class="header-context">Общий экран</small><small v-else-if="playStage && isHost" class="header-context">Ведущий · {{ snapshot?.hostName }}</small></header>
   <UiToast v-if="error" :placement="playerToastPlacement" :message="error" @close="error = ''"/>
   <UiToast v-if="reconnectExhausted || reconnecting" placement="top" require-action
     :message="reconnectExhausted ? 'Связь с сервером потеряна.' : waitingForNetwork ? 'Ожидаем подключения к сети.' : 'Восстанавливаем связь с сервером…'">
@@ -1234,11 +1338,15 @@ async function copyInvite() {
   </UiToast>
   <UiToast v-if="settingsSaveError" :message="settingsSaveError" @close="settingsSaveError = ''"/>
   <UiToast v-if="uploadNotice" :message="uploadNotice" @close="uploadNotice = ''"/>
-  <main :data-special="playStage ? snapshot?.game?.question?.specialKind ?? snapshot?.game?.specialIntro?.kind ?? (snapshot?.game?.event ? snapshot.game.phase : undefined) : undefined" :class="{ 'phone-layout': room || snapshot?.role === 'player' || ticketOpen, 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface, 'round-scene-surface': playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '') }">
-    <div v-if="playerSurface || waitingStage || playStage && ['round','themes','roundComplete'].includes(snapshot?.game?.phase ?? '')" class="ambient-shapes" aria-hidden="true"></div>
+  <main ref="mainSurface" :data-special="playStage ? snapshot?.game?.question?.specialKind ?? snapshot?.game?.specialIntro?.kind ?? (snapshot?.game?.event ? snapshot.game.phase : undefined) : undefined"
+    :class="{ 'phone-layout': phoneLayout, 'waiting-surface': waitingStage, 'playing-surface': playStage, 'player-start-surface': playerSurface,
+      'round-scene-surface': roundScene, 'player-lobby-surface': playerLobby, 'player-game-surface': playerGame,
+      'player-board-surface': playerBoard, 'player-meta-surface': playerLobby || playerInRound,
+      'seat-recovery-surface': !snapshot && room && joinMode !== 'name' && joinError !== 'NAME_TAKEN' }">
+    <div v-if="playerSurface || waitingStage || roundScene" class="ambient-shapes" aria-hidden="true"></div>
     <input v-if="snapshot?.role === 'host'" ref="packInput" type="file" accept=".zip,application/zip" hidden @change="uploadPack(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">
     <div v-if="builderOpened" v-show="screen === 'builder' && !!snapshot" class="builder-surface">
-      <Builder :active="screen === 'builder' && !!snapshot" />
+      <Builder :active="screen === 'builder' && !!snapshot" @play="openPreparedPack" />
     </div>
     <Transition name="pack-ticket" @before-leave="el => el.setAttribute('inert', '')">
       <section v-if="screen === 'game' && isHost && waitingStage && uploadProgress !== undefined"
@@ -1275,8 +1383,9 @@ async function copyInvite() {
       <div v-if="ownName" class="saved-seat"><span class="player-avatar" aria-hidden="true">{{ ownName.slice(0, 1).toUpperCase() }}</span><div><strong>{{ ownName }}</strong><small>Ваше сохранённое место</small></div></div>
       <div class="seat-activity" aria-hidden="true"></div>
     </section>
-    <Round v-else-if="screen === 'game' && snapshot?.game && snapshot.game.phase !== 'lobby'"
-      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" :buzz-sent="buzzPhase === snapshot.game.phaseId" @command="send" @lobby="returnToLobby">
+    <Round v-else-if="playStage && snapshot?.game"
+      :snapshot="snapshot" :game="snapshot.game" :received-at="receivedAt" :connected="connected" :buzz-sent="buzzPhase === snapshot.game.phaseId"
+      :player-round-screen="playerRoundScreen" :player-board="playerBoard" @command="send" @lobby="returnToLobby">
       <template #display-link><button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button></template>
     </Round>
     <template v-else-if="screen === 'game' && isHost && uploadProgress !== undefined"></template>
@@ -1302,6 +1411,9 @@ async function copyInvite() {
           <span>Финал · {{ snapshot.game.settings.finalEnabled === false ? 'Выкл.' : 'Вкл.' }}</span><span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span><span v-if="snapshot.game.settings.riskFree">Без риска · {{ snapshot.game.settings.riskFree }}</span>
         </div>
         <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</p>
+        <p v-if="plannedWarmup?.topic" class="firstTurn">
+          Разминка · {{ plannedWarmup.topic.name }}<template v-if="plannedWarmup.replacement"> · В раунде {{ plannedWarmup.topic.round }} её заменит «{{ plannedWarmup.replacement.name }}»</template>
+        </p>
         <p v-if="!startPlayers.length" class="start-no-players">{{ snapshot.game.settings.riskFree ? 'Для вопроса без риска подключите игрока или отключите событие в настройках лобби.' : 'Игра начнётся без игроков. Вопросы выбирает ведущий.' }}</p>
         <div class="start-actions">
           <button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button>
@@ -1310,7 +1422,7 @@ async function copyInvite() {
         </div>
       </section>
     </div>
-    <section v-else-if="snapshot?.role === 'player' && screen === 'game'" class="player-lobby">
+    <section v-else-if="playerLobby && snapshot" class="player-lobby">
       <PlayerStatus class="player-lobby-status player-identity" :snapshot="snapshot" :connected="connected" lobby/>
       <button v-if="groupedRecovery" type="button" class="recovery-block" title="Скопировать код"
         :aria-label="'Скопировать код восстановления места ' + groupedRecovery" @click="copyRecovery">
@@ -1369,14 +1481,17 @@ async function copyInvite() {
         <div class="host-lobby-roster"><h2>Игроки <small>{{ snapshot.players.length }} / {{ playerLimit }}</small></h2><LobbyPlayers :players="snapshot.players" :capacity="playerLimit" host @remove="playerToRemove = $event" /></div>
       </div>
       <DisplayLobby v-if="snapshot.role === 'display'" :snapshot="snapshot" :status="lobbyStatus" :capacity="playerLimit"/>
-      <dialog v-if="settingsBox && snapshot.role === 'host' && snapshot.game" ref="settingsDialog" class="settings-dialog"
+      <dialog v-if="settingsBox && snapshot.role === 'host' && snapshot.game" ref="settingsDialog" class="settings-dialog lobby-settings-dialog"
         aria-labelledby="settings-title" @close="settingsBox = false" @pointerdown="trackBackdropPress" @click="closeOnBackdrop">
         <LobbySettings :game="snapshot.game" :players="snapshot.players"
           :pack-status="checking ? 'Идёт проверка…' : checkResult ? (checkResult.issues.length ? 'Есть замечания' : checkResult.total ? 'Вложения доступны' : 'Вложений нет') : undefined"
           @close="hideSettings" @save="saveSettings">
           <div class="pack-preflight">
-            <div><h3>Быстрая проверка пака</h3><p>Загрузка и воспроизведение фото, видео и аудио.</p></div>
-            <button type="button" @click="togglePackCheck">{{ checking ? 'Отменить проверку' : checkResult ? 'Повторить' : 'Проверить' }}</button>
+            <div><h3>Проверка пака</h3><p>Быстрая проверка сверяет файлы на сервере. Проверка воспроизведения открывает их в этом браузере.</p></div>
+            <div class="preflight-actions">
+              <button type="button" @click="togglePackCheck()">{{ checking ? 'Отменить проверку' : 'Проверить файлы' }}</button>
+              <button v-if="!checking" type="button" @click="togglePackCheck(true)">Проверить воспроизведение</button>
+            </div>
             <div v-if="checkProgress || checkResult" class="preflight-result">
               <progress aria-label="Проверено вложений" :value="checkProgress?.done ?? (checkResult?.total || 1)" :max="checkProgress?.total || checkResult?.total || 1"></progress>
               <p v-if="checkProgress" role="status">Проверяем вложения · {{ checkProgress.done }} из {{ checkProgress.total }}</p>
@@ -1508,4 +1623,5 @@ async function copyInvite() {
     </div>
   </main>
   <footer v-if="isHost" class="diagnostic-footer diagnostic-footer-fixed"><button type="button" @click="downloadDiagnostics" aria-label="Скачать журнал диагностики"><UiIcon name="download"/><span>Скачать журнал диагностики</span></button></footer>
+  </div>
 </template>

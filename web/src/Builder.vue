@@ -3,7 +3,7 @@ import RoundGrid from './RoundGrid.vue'
 import UiToast from './UiToast.vue'
 import ArchiveCover from './ArchiveCover.vue'
 import ArchiveProgress from './ArchiveProgress.vue'
-import { archiveTimeoutMs, exportZip, importZip, type ArchiveJob, type SaveHandle } from './archiveTransfer'
+import { archiveTimeoutMs, exportZip, importZip, type ArchiveJob, type ExportMode, type MediaQuality, type SaveHandle } from './archiveTransfer'
 import { optionLabel, quantity } from './gameLabels'
 import QuizOptions from './QuizOptions.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -15,10 +15,12 @@ import { useTopicDrag } from './useTopicDrag'
 import AttachmentTile from './AttachmentTile.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
-import { api, ApiError, withRequestDeadline } from './api'
+import { api, ApiError, throwIfAborted, withRequestDeadline, type Snapshot } from './api'
+import { diagnostic, pageId } from './diagnostics'
 import { newId, type MediaClip, type Difficulty, type DraftView, type Mode, type Question, type Topic } from './draft'
 
 const { active } = defineProps<{ active: boolean }>()
+const emit = defineEmits<{ play: [snapshot: Snapshot] }>()
 const stages = ['Раунды', 'Темы', 'Вопросы', 'Проверка и экспорт']
 const difficulties: Difficulty[] = ['easy', 'medium', 'hard']
 const difficultyLabel = { easy: 'Лёгкие', medium: 'Средние', hard: 'Сложные' }
@@ -994,16 +996,21 @@ const roundQuestionProgress = computed(() => roundCards.value.map(card => {
 }))
 const mediaLabels = { audio: 'Аудио', video: 'Видео', photo: 'Фото' }
 function questionMedia(item: Topic) {
-  const counts = { audio: 0, video: 0, photo: 0 }
-  for (const { promptPhoto, promptMime } of item.questions) {
-    if (!promptPhoto) continue
-    // Older packs may omit the MIME type for a photo.
-    const kind = promptMime?.startsWith('audio/') ? 'audio' : promptMime?.startsWith('video/') ? 'video' : 'photo'
-    counts[kind]++
+  const prompt = { audio: 0, video: 0, photo: 0 }
+  const answer = { audio: 0, video: 0, photo: 0 }
+  // Older packs may omit the MIME type for a photo.
+  const kindOf = (mime?: string | null) =>
+    mime?.startsWith('audio/') ? 'audio' : mime?.startsWith('video/') ? 'video' : 'photo'
+  for (const question of item.questions) {
+    if (question.promptPhoto) prompt[kindOf(question.promptMime)]++
+    if (question.answerPhoto) answer[kindOf(question.answerMime)]++
   }
-  return (['audio', 'video', 'photo'] as const).filter(kind => counts[kind]).map(kind => ({
-    kind, label: mediaLabels[kind] + ' · ' + questionLabel(counts[kind]),
-  }))
+  return (['audio', 'video', 'photo'] as const).flatMap(kind => {
+    const sides = []
+    if (prompt[kind]) sides.push('В вопросах (' + prompt[kind] + ')')
+    if (answer[kind]) sides.push('В ответах (' + answer[kind] + ')')
+    return sides.length ? [{ kind, label: [mediaLabels[kind], ...sides].join(' · ') }] : []
+  })
 }
 const topicCards = computed(() => topics.value.filter(item => item.name.trim() || item.questions.length).map(item => ({
   ...topicProgress(item), media: questionMedia(item),
@@ -1084,11 +1091,26 @@ async function attachSelectedMedia(event: Event) {
 }
 
 async function uploadMedia(file: File) {
-  return await withRequestDeadline(async signal => {
-    const response = await fetch('/api/v1' + path.value + '/assets', { method: 'POST', body: file, signal })
-    if (!response.ok) throw new Error('Upload')
-    return await response.json() as { id: string; mime: string }
-  }, { timeoutMs: archiveTimeoutMs })
+  const operationId = newId()
+  diagnostic('media.upload_started', { operationId, bytes: file.size })
+  try {
+    const result = await withRequestDeadline(async signal => {
+      const response = await fetch('/api/v1' + path.value + '/assets', {
+        method: 'POST', body: file, signal,
+        headers: { 'X-SelfGame-Operation': operationId, 'X-SelfGame-Page': pageId },
+      })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new ApiError(response.status, body?.error?.code ?? 'UPLOAD_FAILED')
+      }
+      return await response.json() as { id: string; mime: string }
+    }, { timeoutMs: archiveTimeoutMs })
+    diagnostic('media.uploaded', { operationId, bytes: file.size, mime: result.mime })
+    return result
+  } catch (failure) {
+    diagnostic('media.upload_failed', { operationId, code: failure instanceof ApiError ? failure.code : undefined })
+    throw failure
+  }
 }
 
 const questionEditor = ref<HTMLElement>()
@@ -1179,17 +1201,24 @@ function showExistingArchive() {
   return true
 }
 
-function startArchive(kind: ArchiveJob['kind'], name: string, total = 0) {
+function startArchive(kind: ArchiveJob['kind'], name: string, total = 0, id = newId()) {
   operation = new AbortController()
   archiveKey++
   minimized.value = !active
   retryArchive.value = undefined
   const successMotion = (['relay', 'tear', 'seal'] as const)[Math.floor(Math.random() * 3)]
-  archive.value = { kind, name, successMotion, stage: 0, state: 'running', summary: '', bytes: 0, total, error: '' }
+  archive.value = { id, kind, name, successMotion, stage: 0, state: 'running', summary: '', bytes: 0, total, error: '' }
+  diagnostic('archive.started', { operationId: id, kind, total })
   return { job: archive.value, signal: operation.signal }
 }
 
 function archiveFailure(job: ArchiveJob, signal: AbortSignal, failure: unknown) {
+  diagnostic(signal.aborted ? 'archive.cancelled' : 'archive.failed', {
+    operationId: job.id, kind: job.kind, stage: job.stage, bytes: job.bytes, total: job.total,
+    code: failure instanceof ApiError ? failure.code : undefined,
+    status: failure instanceof ApiError ? failure.status : undefined,
+    error: failure instanceof Error ? failure.name : undefined,
+  })
   if (signal.aborted) {
     job.state = 'cancelled'
     retryArchive.value = undefined
@@ -1210,22 +1239,68 @@ function archiveFailure(job: ArchiveJob, signal: AbortSignal, failure: unknown) 
   }
 }
 
-const archiveSummary = computed(() => [
-  quantity(draft.value?.draft.rounds.length ?? 0, 'раунд', 'раунда', 'раундов'),
-  quantity(activeTopics.value.length, 'тема', 'темы', 'тем'),
-  quantity(activeTopics.value.reduce((n, item) => n + item.questions.length, 0), 'вопрос', 'вопроса', 'вопросов'),
-].join(' · '))
+const exportMode = ref<ExportMode>('draft')
+const openingGame = ref(false)
+const archiveSummary = computed(() => {
+  if (!draft.value) return ''
+  const pack = draft.value.draft
+  const rounds = quantity(pack.rounds.length, 'раунд', 'раунда', 'раундов')
+  if (exportMode.value === 'game') {
+    return [rounds, topicLabel(draft.value.playableCount ?? 0)].join(' · ')
+  }
+  const topics = [...pack.topics, ...pack.warmup.topics]
+  return [rounds, topicLabel(topics.length), questionLabel(topics.reduce((count, topic) => count + topic.questions.length, 0))].join(' · ')
+})
 
-function saveArchive() {
+function saveArchive(mode: ExportMode = 'draft') {
   if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
   clearArchive()
+  exportMode.value = mode
   exportOpen.value = true
 }
 
-async function writeArchive(filename: string) {
+async function flushArchiveEdits() {
+  if (!draft.value) return false
+  if (step.value === 1 && !await flushTopicNames()) return false
+  if (!await saveQuestion()) return false
+  if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
+      !await patch('setInfo', { title: title.value })) return false
+  if (step.value === 0 && roundsChanged.value && !await updateRounds()) return false
+  await draftEdits
+  return true
+}
+
+async function playDraft() {
+  if (!draft.value?.playableCount || openingGame.value || saving.value) return
+  const target = path.value
+  const operationId = newId()
+  openingGame.value = true
+  diagnostic('draft.play_started', { operationId })
+  try {
+    if (!await flushArchiveEdits() || !draft.value || target !== path.value) {
+      diagnostic('draft.play_cancelled', { operationId, stage: 'saving_edits' })
+      return
+    }
+    const view = await api<Snapshot>(target + '/play', { revision: draft.value.revision }, 'POST',
+      { timeoutMs: 140000, operationId })
+    diagnostic('draft.play_ready', { operationId, revision: view.revision })
+    emit('play', view)
+  } catch (failure) {
+    const code = failure instanceof ApiError ? failure.code : undefined
+    diagnostic('draft.play_failed', { operationId, code })
+    error.value = code === 'GAME_ACTIVE' ? 'Партия уже идёт. Завершите её перед сменой пака.'
+      : code === 'PACK_INCOMPLETE' ? 'Для игры пока недостаточно готовых тем.'
+      : code === 'REVISION_CONFLICT' ? 'Версия пака изменилась. Проверьте правки и повторите.'
+      : code === 'ASSET_NOT_FOUND' || code === 'UNSUPPORTED_MEDIA' || code === 'MEDIA_CORRUPT' ? 'Не удалось открыть одно из вложений. Проверьте медиа в конструкторе.'
+      : 'Не удалось открыть пак в игре. Проверьте соединение и повторите.'
+  } finally { openingGame.value = false }
+}
+
+async function writeArchive(filename: string, quality: MediaQuality) {
   if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
   error.value = ''
   const target = path.value
+  const mode = exportMode.value
   let handle: SaveHandle | undefined
   picking.value = true
   try {
@@ -1255,14 +1330,8 @@ async function writeArchive(filename: string) {
   await nextTick()
   exportOpen.value = false
   try {
-    if (step.value === 1 && !await flushTopicNames()) return clearArchive()
-    if (!await saveQuestion()) return clearArchive()
-    if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
-        !await patch('setInfo', { title: title.value })) return clearArchive()
-    if (step.value === 0 && roundsChanged.value &&
-        !await updateRounds()) return clearArchive()
-    await draftEdits
-    signal.throwIfAborted()
+    if (!await flushArchiveEdits() || !draft.value) return clearArchive()
+    throwIfAborted(signal)
     if (target !== path.value) return clearArchive()
     const revision = draft.value.revision
     const summary = archiveSummary.value
@@ -1274,7 +1343,7 @@ async function writeArchive(filename: string) {
         void runExport(next.job, next.signal)
       }
       try {
-        await exportZip(current, target, revision, handle, controller)
+        await exportZip(current, target, revision, mode, quality, handle, controller)
         retryArchive.value = undefined
       }
       catch (failure) { archiveFailure(current, controller, failure) }
@@ -1283,15 +1352,16 @@ async function writeArchive(filename: string) {
   } catch (failure) { archiveFailure(job, signal, failure) }
 }
 
-async function readArchive(file: File) {
+async function readArchive(file: File, operationId = newId()) {
   if (showExistingArchive()) return
   error.value = ''
-  const { job, signal } = startArchive('import', file.name, file.size)
-  retryArchive.value = () => void readArchive(file)
+  const { job, signal } = startArchive('import', file.name, file.size, operationId)
+  retryArchive.value = () => void readArchive(file, operationId)
   try {
     const imported = await importZip(file, job, signal)
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     job.stage = 2
+    diagnostic('archive.imported', { operationId: job.id, bytes: file.size })
     job.summary = imported.draft.title
     retryArchive.value = undefined
     // A package opened while the upload was minimized must stay in the editor.
@@ -1375,7 +1445,7 @@ async function close() {
         <button :aria-pressed="draft.draft.topicMode === 'sharedPool'" @click="setMode('sharedPool')">Общий пул</button>
       </div>
       <button v-if="step === 3 && matrix" class="matrix-filter" :aria-pressed="matrixOnlyIssues" @click="matrixOnlyIssues = !matrixOnlyIssues">Только с пропусками</button>
-      <button class="icon-button archive-button" type="button" :disabled="saving && step !== 1" title="Сохранить архив…" aria-label="Сохранить архив…" @click="saveArchive"><UiIcon name="download"/></button>
+      <button class="icon-button archive-button" type="button" :disabled="saving && step !== 1" title="Сохранить архив…" aria-label="Сохранить архив…" @click="saveArchive()"><UiIcon name="download"/></button>
     </div>
     <form v-if="step === 0" class="edit" @submit.prevent="go(1)">
       <label>Название пака<input v-model="title" required maxlength="120" placeholder="Вечер викторин"></label>
@@ -1414,6 +1484,9 @@ async function close() {
       </section>
       <div class="size-footer">
         <small>Для финала в каждой теме нужны ещё 2 сложных вопроса.</small>
+        <button v-if="draft.playableCount" type="button" :disabled="openingGame || saving" @click="playDraft">
+          {{ openingGame ? 'Подготавливаем лобби…' : 'Открыть в игре' }}
+        </button>
         <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
       </div>
     </form>
@@ -1452,11 +1525,14 @@ async function close() {
                 <button v-if="item && (item.name || topics.length > minimumTopics)" type="button" class="entry-cross" :class="{ 'remove-entry': !item.name }" :aria-label="item.name ? 'Очистить название' : 'Удалить тему'" :title="item.name ? 'Очистить название' : 'Удалить тему'" @click="topicAction(item, slot)"><UiIcon name="close"/></button>
               </div>
             </div>
+            <div class="topic-add-slot">
+              <div v-if="remainingTopics && topicSlots.length < topicLimit" class="topic-number" id="next-topic-number">
+                <span>Тема {{ topicSlots.length + 1 }}</span>
+              </div>
+              <button type="button" class="add-topic" :aria-describedby="remainingTopics && topicSlots.length < topicLimit ? 'next-topic-number' : undefined" :disabled="!remainingTopics || orderingTopics" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
+            </div>
           </div>
         </section>
-      </div>
-      <div class="topic-actions" :class="{ 'with-rounds': !pooled }">
-        <button class="add-topic" :disabled="!remainingTopics || orderingTopics" @click="addTopic">{{ pooled ? '+ Добавить ещё тему' : '+ Запасная тема' }}</button>
       </div>
       <aside class="topic-sidebar" :aria-label="pooled ? 'Как работает общий пул' : 'Как устроены раунды'">
         <div class="builder-panel topic-guide">
@@ -1678,10 +1754,16 @@ async function close() {
         <div>
           <strong>{{ draft.playableCount ? 'Пак готов к игре' : 'Черновик' }}</strong>
           <p v-if="draft.ready">Все обязательные данные заполнены.</p>
-          <p v-else-if="draft.playableCount">В игре останется {{ topicLabel(draft.playableCount) }}. Незавершённые темы сохранятся в ZIP и скроются при запуске.</p>
+          <p v-else-if="draft.playableCount">Для игры доступны {{ topicLabel(draft.playableCount) }}. Полный черновик можно сохранить отдельно.</p>
           <p v-else>Для запуска нужно больше готовых тем. Проверьте пропуски в карточках.</p>
         </div>
-        <button class="primary" @click="saveArchive">{{ draft.ready ? 'Экспортировать игровой пак…' : draft.playableCount ? 'Сохранить ZIP…' : 'Экспортировать черновик…' }}</button>
+        <div class="export-options">
+          <button v-if="draft.playableCount" class="primary" :disabled="openingGame || saving" @click="playDraft">
+            {{ openingGame ? 'Подготавливаем лобби…' : 'Открыть в игре' }}
+          </button>
+          <button v-if="draft.playableCount" :disabled="openingGame" @click="saveArchive('game')">Экспортировать игровой пак…</button>
+          <button :disabled="openingGame" @click="saveArchive('draft')">Экспортировать черновик…</button>
+        </div>
       </section>
     </div>
     <footer v-if="step > 0" class="fill"><span>Заполнение пака</span><progress :value="percent" max="100"></progress><strong>{{ draft.progress.ready }} из {{ draft.progress.required }} вопросов　·　{{ percent }}%</strong></footer>
@@ -1834,5 +1916,5 @@ async function close() {
   <ArchiveProgress v-if="archive && active" :key="archiveKey" :job="archive" v-model:minimized="minimized"
     :intro="exportOpen ? cover?.fly : undefined" :retryable="!!retryArchive" @retry="retryArchive?.()" @cancel="operation?.abort()" @close="clearArchive"/>
   <ArchiveCover v-if="active && exportOpen" ref="cover" :title="title" :summary="archiveSummary"
-    :picker="!!savePicker" :busy="picking" @close="exportOpen = false" @save="writeArchive"/>
+    :picker="!!savePicker" :busy="picking" :game="exportMode === 'game'" @close="exportOpen = false" @save="writeArchive"/>
 </template>

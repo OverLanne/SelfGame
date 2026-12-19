@@ -80,6 +80,9 @@ async fn serve(
         if version < 4 {
             tx.execute_batch(include_str!("../migrations/004.sql"))?;
         }
+        if version < 5 {
+            tx.execute_batch(include_str!("../migrations/005.sql"))?;
+        }
         tx.commit()?;
         live_store::LiveStore::open(&data)
     })
@@ -215,7 +218,14 @@ async fn api_deadline(request: Request, next: middleware::Next) -> Response {
             &Method::POST,
             Some("/api/v1/rooms" | "/api/v1/drafts/import" | "/api/v1/drafts/{id}/assets"),
         ) => 18 * 60,
-        (&Method::POST, Some("/api/v1/rooms/{room}/check" | "/api/v1/drafts/{id}/exports")) => 135,
+        (
+            &Method::POST,
+            Some(
+                "/api/v1/rooms/{room}/check"
+                | "/api/v1/drafts/{id}/exports"
+                | "/api/v1/drafts/{id}/play",
+            ),
+        ) => 135,
         _ => 8,
     };
     let mut response =

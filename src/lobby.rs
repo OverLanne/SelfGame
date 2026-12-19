@@ -334,6 +334,8 @@ pub struct Snapshot {
     recovery_code: Option<String>,
     pack_topics: Vec<String>,
     import_progress: Option<ImportStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    import_operation_id: Option<Uuid>,
     recovery_requests: Vec<RecoveryNotice>,
 }
 
@@ -540,6 +542,11 @@ impl Lobby {
             pack_name: room.pack_name.clone(),
             import_progress: if role == "host" {
                 room.import_progress.clone()
+            } else {
+                None
+            },
+            import_operation_id: if role == "host" {
+                room.active_import.as_ref().map(|active| active.id)
             } else {
                 None
             },
@@ -1740,94 +1747,136 @@ pub async fn cancel_import(
 
 pub async fn load_pack(
     State(state): State<Lobby>,
+    axum::Extension(trace): axum::Extension<crate::diagnostics::Operation>,
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> Result<(StatusCode, Json<Snapshot>), ApiError> {
-    state.verify_host(&headers).await?;
     let photos = state.photos.clone();
-    let permit = state
-        .pack_import
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "IMPORT_BUSY"))?;
-    let import_id = headers
-        .get("x-selfgame-import")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .unwrap_or_else(Uuid::new_v4);
-    let cancelled = CancellationToken::new();
-    let generation = Uuid::new_v4();
-    let original_game = {
-        let mut room = state.inner.clone().lock_owned().await;
-        check_pack_replacement(&room)?;
-        room.active_import = Some(ActiveImport {
-            id: import_id,
-            generation,
-            cancelled: cancelled.clone(),
-        });
-        room.import_progress = None;
-        room.game.as_ref().map(Game::phase_id)
-    };
-    let _progress = ImportProgress(state.clone(), generation);
-    let prepare = async {
-        let file = archive::receive(body, &photos).await?;
-        {
-            let mut room = state.inner.lock().await;
-            report_import(&state, &mut room, generation, 32, None)?;
-        }
-        let worker = state.clone();
-        archive::prepare(move |check| {
-            let pack =
-                archive::decode_with_progress(file, &photos, true, check, |percent, topic| {
-                    check()?;
-                    report_import(
-                        &worker,
-                        &mut worker.inner.blocking_lock(),
-                        generation,
-                        percent,
-                        topic,
+    state
+        .replace_pack(
+            &headers,
+            trace,
+            move |worker, generation, trace, permit| async move {
+                let file = archive::receive_tracked(body, &photos, Some(&trace)).await?;
+                {
+                    let mut room = worker.inner.lock().await;
+                    report_import(&worker, &mut room, generation, 32, None)?;
+                }
+                archive::prepare(move |check| {
+                    let _permit = permit;
+                    archive::decode_traced(
+                        file,
+                        &photos,
+                        true,
+                        check,
+                        |percent, topic| {
+                            check()?;
+                            report_import(
+                                &worker,
+                                &mut worker.inner.blocking_lock(),
+                                generation,
+                                percent,
+                                topic,
+                            )
+                        },
+                        Some(&trace),
                     )
-                })?;
-            report_import(
-                &worker,
-                &mut worker.inner.blocking_lock(),
-                generation,
-                94,
-                None,
-            )?;
-            let ids = pack_attachments(&pack);
-            let board = Board::from_pack(pack.clone());
-            Ok((pack, board, ids, permit))
-        })
+                })
+                .await
+            },
+        )
         .await
-    };
-    let (pack, board, ids, _permit) = tokio::select! {
-        biased;
-        _ = cancelled.cancelled() => return Err(ApiError::new(StatusCode::CONFLICT, "IMPORT_CANCELLED")),
-        result = prepare => result?,
-    };
-    let id = {
-        let mut room = state.inner.clone().lock_owned().await;
-        if cancelled.is_cancelled() {
-            return Err(ApiError::new(StatusCode::CONFLICT, "IMPORT_CANCELLED"));
-        }
-        check_pack_replacement(&room)?;
-        if room.game.as_ref().map(Game::phase_id) != original_game {
-            return Err(ApiError::new(StatusCode::CONFLICT, "GAME_CHANGED"));
-        }
-        room.active_import = None;
-        room.import_progress = None;
-        room.game = Some(Game::new(board));
-        room.pack_name = Some(pack.title.clone());
-        room.pack = Some(Arc::new(pack));
-        room.pack_photos = ids;
-        room.revision += 1;
-        let id = room.id.clone();
-        state.commit(room, None, true).await?;
-        id
-    };
-    let view = state.view(&id, &Role::default().session(&headers)?).await?;
-    Ok((StatusCode::CREATED, Json(view)))
+}
+
+impl Lobby {
+    pub(crate) async fn replace_pack<F, Fut>(
+        &self,
+        headers: &HeaderMap,
+        trace: crate::diagnostics::Operation,
+        load: F,
+    ) -> Result<(StatusCode, Json<Snapshot>), ApiError>
+    where
+        F: FnOnce(
+                Lobby,
+                Uuid,
+                crate::diagnostics::Operation,
+                Arc<tokio::sync::OwnedSemaphorePermit>,
+            ) -> Fut
+            + Send,
+        Fut: std::future::Future<Output = Result<crate::pack::Draft, ApiError>> + Send,
+    {
+        self.verify_host(headers).await?;
+        let permit = Arc::new(
+            self.pack_import
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::new(StatusCode::CONFLICT, "IMPORT_BUSY"))?,
+        );
+        let import_id = trace.id();
+        let cancelled = CancellationToken::new();
+        let generation = Uuid::new_v4();
+        let original_game = {
+            let mut room = self.inner.clone().lock_owned().await;
+            check_pack_replacement(&room)?;
+            room.active_import = Some(ActiveImport {
+                id: import_id,
+                generation,
+                cancelled: cancelled.clone(),
+            });
+            room.import_progress = None;
+            room.game.as_ref().map(Game::phase_id)
+        };
+        let _progress = ImportProgress(self.clone(), generation);
+        let prepare = async {
+            let pack = load(self.clone(), generation, trace.clone(), permit.clone()).await?;
+            trace.stage(
+                "building_board",
+                serde_json::json!({"topics":pack.topics.len()}),
+            );
+            {
+                let mut room = self.inner.lock().await;
+                report_import(self, &mut room, generation, 94, None)?;
+            }
+            let board_permit = permit.clone();
+            archive::prepare(move |check| {
+                let _permit = board_permit;
+                check()?;
+                let ids = pack_attachments(&pack);
+                let board = Board::from_pack(pack.clone());
+                Ok((pack, board, ids))
+            })
+            .await
+        };
+        let (pack, board, ids) = tokio::select! {
+            biased;
+            _ = cancelled.cancelled() => return Err(ApiError::new(StatusCode::CONFLICT, "IMPORT_CANCELLED")),
+            result = prepare => result?,
+        };
+        trace.stage("saving_lobby", serde_json::json!({"assets":ids.len()}));
+        let id = {
+            let mut room = self.inner.clone().lock_owned().await;
+            if cancelled.is_cancelled() {
+                return Err(ApiError::new(StatusCode::CONFLICT, "IMPORT_CANCELLED"));
+            }
+            check_pack_replacement(&room)?;
+            if room.game.as_ref().map(Game::phase_id) != original_game {
+                return Err(ApiError::new(StatusCode::CONFLICT, "GAME_CHANGED"));
+            }
+            room.active_import = None;
+            room.import_progress = None;
+            room.game = Some(Game::new(board));
+            room.pack_name = Some(pack.title.clone());
+            room.pack = Some(Arc::new(pack));
+            room.pack_photos = ids;
+            room.revision += 1;
+            let id = room.id.clone();
+            self.commit(room, None, true).await?;
+            id
+        };
+        let view = self.view(&id, &Role::default().session(headers)?).await?;
+        trace.stage("lobby_ready", serde_json::json!({"revision":view.revision}));
+        Ok((StatusCode::CREATED, Json(view)))
+    }
 }
 
 fn check_pack_replacement(room: &Room) -> Result<(), ApiError> {
@@ -2042,6 +2091,7 @@ pub async fn check_pack(
     State(state): State<Lobby>,
     Path(id): Path<String>,
     Query(query): Query<CheckQuery>,
+    axum::Extension(operation): axum::Extension<crate::diagnostics::Operation>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.verify_host(&headers).await?;
@@ -2060,6 +2110,11 @@ pub async fn check_pack(
         room.pack_photos.clone()
     };
     let total = photos.len();
+    let deep = query.probe == Some(true);
+    operation.stage(
+        "checking_media",
+        serde_json::json!({"checked":0,"total":total,"deep":deep}),
+    );
     let mut checks = futures_stream::iter(photos)
         .map(|(id, attachment)| {
             let folder = state.photos.clone();
@@ -2067,7 +2122,11 @@ pub async fn check_pack(
             async move {
                 archive::prepare(move |check| {
                     let _permit = permit;
-                    let loaded = assets::inspect(&folder, &id, check);
+                    let loaded = if deep {
+                        assets::inspect(&folder, &id, check)
+                    } else {
+                        assets::inspect_cached(&folder, &id, check)
+                    };
                     Ok((id, attachment, loaded))
                 })
                 .await
@@ -2077,6 +2136,7 @@ pub async fn check_pack(
     let mut result = tokio::time::timeout(Duration::from_secs(120), async {
         let mut issues = Vec::new();
         let mut media = Vec::new();
+        let mut checked = 0;
         while let Some(result) = checks.next().await {
             match result? {
                 (id, attachment, Ok(asset)) if id == asset.id => {
@@ -2084,9 +2144,18 @@ pub async fn check_pack(
                         media.push(serde_json::json!({"id":id,"mime":asset.mime,"cards":attachment.cards}));
                     }
                 }
-                (id, attachment, _) => {
+                (id, attachment, result) => {
+                    operation.stage("media_check_failed", serde_json::json!({
+                        "assetId":id,"mime":attachment.mime, "code":result.err().map_or("MEDIA_HASH_MISMATCH", |error| error.1)
+                    }));
                     issues.push(serde_json::json!({"id": id, "cards": attachment.cards, "mime": attachment.mime, "code": "MEDIA_UNREADABLE"}))
                 }
+            }
+            checked += 1;
+            if checked % 25 == 0 || checked == total {
+                operation.stage("checking_media", serde_json::json!({"checked":checked,"total":total,"issues":issues.len()}));
+            } else {
+                operation.checkpoint("checking_media", serde_json::json!({"checked":checked,"total":total,"issues":issues.len()}));
             }
         }
         Ok::<_, ApiError>(serde_json::json!({"total":total,"issues":issues,"media":media}))

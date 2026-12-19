@@ -15,14 +15,15 @@ const rows = computed(() => {
     return { ...player, rank, score, final: props.game.finalScores?.[player.id] ?? 0 }
   })
 })
+const podiumRows = computed(() => rows.value.filter(row => row.rank <= 3))
 const scale = computed(() => Math.max(1, ...rows.value.map(row => Math.abs(row.final))))
 </script>
 
 <template>
   <div class="results">
     <p v-if="host && game.riskFreeOpened != null">Вопросы без риска · открыто {{ game.riskFreeOpened }} из {{ game.settings.riskFree }}</p>
-    <div class="podium">
-      <article v-for="row in rows.filter(item => item.rank <= 3)" :key="row.id" class="result" :class="'rank-' + row.rank"
+    <div class="podium" :class="{ 'three-ranks': podiumRows.length === 3 && podiumRows[1]?.rank === 2 && podiumRows[2]?.rank === 3 }">
+      <article v-for="row in podiumRows" :key="row.id" class="result" :class="'rank-' + row.rank"
         :style="{ '--delay': resultDelay(row.rank, Math.min(3, rows.length)) + 'ms' }">
         <svg v-if="row.rank === 1" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" aria-label="Первое место">
           <path d="m2 7 5.5 4L12 4l4.5 7L22 7l-2 11H4Z" stroke-linejoin="round"/><path d="M5 21h14"/>

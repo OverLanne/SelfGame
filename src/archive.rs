@@ -1,6 +1,8 @@
 use crate::{
     assets::{self, Media},
+    diagnostics::Operation,
     lobby::ApiError,
+    media_compaction::{Quality, Variant, Variants},
     pack::Draft,
 };
 use axum::{
@@ -84,17 +86,34 @@ fn too_large() -> ApiError {
     ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "ARCHIVE_TOO_LARGE")
 }
 
-pub async fn receive(body: Body, folder: &Path) -> Result<File, ApiError> {
-    receive_limited(body, folder, UPLOAD_LIMIT).await
+pub async fn receive_tracked(
+    body: Body,
+    folder: &Path,
+    operation: Option<&Operation>,
+) -> Result<File, ApiError> {
+    receive_limited(body, folder, UPLOAD_LIMIT, operation).await
 }
 
-pub async fn receive_limited(body: Body, folder: &Path, limit: usize) -> Result<File, ApiError> {
-    tokio::time::timeout(UPLOAD_TOTAL, receive_stream(body, folder, limit))
+pub async fn receive_limited(
+    body: Body,
+    folder: &Path,
+    limit: usize,
+    operation: Option<&Operation>,
+) -> Result<File, ApiError> {
+    if let Some(op) = operation {
+        op.stage("receiving", serde_json::json!({}));
+    }
+    tokio::time::timeout(UPLOAD_TOTAL, receive_stream(body, folder, limit, operation))
         .await
         .map_err(|_| upload_timeout())?
 }
 
-async fn receive_stream(body: Body, folder: &Path, limit: usize) -> Result<File, ApiError> {
+async fn receive_stream(
+    body: Body,
+    folder: &Path,
+    limit: usize,
+    operation: Option<&Operation>,
+) -> Result<File, ApiError> {
     let folder = folder.to_owned();
     let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(folder))
         .await
@@ -103,6 +122,7 @@ async fn receive_stream(body: Body, folder: &Path, limit: usize) -> Result<File,
     let mut file = BufWriter::with_capacity(256 * 1024, tokio::fs::File::from_std(file));
     let mut stream = body.into_data_stream();
     let mut size = 0usize;
+    let mut reported = 0usize;
     while let Some(chunk) = tokio::time::timeout(UPLOAD_IDLE, stream.next())
         .await
         .map_err(|_| upload_timeout())?
@@ -113,9 +133,21 @@ async fn receive_stream(body: Body, folder: &Path, limit: usize) -> Result<File,
             .filter(|size| *size <= limit)
             .ok_or_else(too_large)?;
         file.write_all(&chunk).await.map_err(|_| storage())?;
+        if let Some(op) = operation {
+            let details = serde_json::json!({"bytes":size});
+            if size - reported >= 16 * 1024 * 1024 {
+                op.stage("receiving", details);
+                reported = size;
+            } else {
+                op.checkpoint("receiving", details);
+            }
+        }
     }
     file.flush().await.map_err(|_| storage())?;
     file.rewind().await.map_err(|_| storage())?;
+    if let Some(op) = operation {
+        op.stage("received", serde_json::json!({"bytes":size}));
+    }
     Ok(file.into_inner().into_std().await)
 }
 
@@ -136,10 +168,17 @@ pub async fn response(
     size: u64,
     filename: &str,
     permit: tokio::sync::OwnedSemaphorePermit,
+    operation: Operation,
 ) -> Result<Response, ApiError> {
     let mut file = tokio::fs::File::from_std(file);
     file.rewind().await.map_err(|_| storage())?;
-    let body = stream_download(file, permit, DOWNLOAD_IDLE, DOWNLOAD_TOTAL);
+    let body = stream_download(
+        file,
+        permit,
+        DOWNLOAD_IDLE,
+        DOWNLOAD_TOTAL,
+        Some((operation, size)),
+    );
     Ok((download_headers(size, filename), body).into_response())
 }
 
@@ -148,28 +187,60 @@ fn stream_download(
     permit: tokio::sync::OwnedSemaphorePermit,
     idle: std::time::Duration,
     total: std::time::Duration,
+    operation: Option<(Operation, u64)>,
 ) -> Body {
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
         let _permit = permit;
         let mut reader = ReaderStream::with_capacity(file, 64 * 1024);
         let deadline = tokio::time::Instant::now() + total;
-        loop {
+        if let Some((op, size)) = &operation {
+            op.stage(
+                "sending_archive",
+                serde_json::json!({"bytes":0,"total":size}),
+            );
+        }
+        let mut sent = 0u64;
+        let mut reported = 0u64;
+        let outcome = loop {
+            if operation.as_ref().is_some_and(|(_, total)| sent == *total) {
+                break "finished";
+            }
             let read_until = deadline.min(tokio::time::Instant::now() + idle);
             let chunk = tokio::select! {
-                _ = sender.closed() => break,
+                _ = sender.closed() => break "client_disconnected",
                 result = tokio::time::timeout_at(read_until, reader.next()) => match result {
-                    Ok(Some(chunk)) => chunk,
-                    _ => break,
+                    Ok(Some(Ok(chunk))) => chunk,
+                    Ok(Some(Err(error))) => {
+                        let _ = tokio::time::timeout_at(read_until, sender.send(Err(error))).await;
+                        break "read_error";
+                    }
+                    Ok(None) => break if operation.is_some() { "truncated" } else { "finished" },
+                    Err(_) => break "read_timeout",
                 }
             };
             let write_until = deadline.min(tokio::time::Instant::now() + idle);
-            if !matches!(
-                tokio::time::timeout_at(write_until, sender.send(chunk)).await,
-                Ok(Ok(()))
-            ) {
-                break;
+            let size = chunk.len() as u64;
+            match tokio::time::timeout_at(write_until, sender.send(Ok(chunk))).await {
+                Ok(Ok(())) => sent += size,
+                Ok(Err(_)) => break "client_disconnected",
+                Err(_) => break "write_timeout",
             }
+            if sent - reported >= 32 * 1024 * 1024 {
+                if let Some((op, size)) = &operation {
+                    op.stage(
+                        "sending_archive",
+                        serde_json::json!({"bytes":sent,"total":size}),
+                    );
+                }
+                reported = sent;
+            }
+        };
+        if let Some((op, size)) = &operation {
+            op.stage(
+                "archive_transfer_ended",
+                serde_json::json!({"bytes":sent,"total":size,"outcome":outcome}),
+            );
         }
     });
     Body::from_stream(futures_util::stream::unfold(
@@ -262,14 +333,55 @@ fn write_media(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn encode(
-    mut pack: Draft,
+    pack: Draft,
     folder: &Path,
     check: &dyn Fn() -> Result<(), ApiError>,
 ) -> Result<File, ApiError> {
+    encode_mode(
+        pack,
+        folder,
+        ExportMode::Auto,
+        Quality::Compact,
+        check,
+        None,
+        None,
+    )
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportMode {
+    #[default]
+    Auto,
+    Draft,
+    Game,
+}
+
+pub fn incomplete() -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "PACK_INCOMPLETE")
+}
+
+pub fn encode_mode(
+    mut pack: Draft,
+    folder: &Path,
+    mode: ExportMode,
+    quality: Quality,
+    check: &dyn Fn() -> Result<(), ApiError>,
+    operation: Option<&Operation>,
+    variants: Option<&Variants>,
+) -> Result<File, ApiError> {
     // The editor keeps the full draft. A playable ZIP only needs visible topics.
-    let draft = !pack.ready();
-    if !draft {
+    let draft = match mode {
+        ExportMode::Draft => true,
+        ExportMode::Game => {
+            pack = pack.game_copy().ok_or_else(incomplete)?;
+            false
+        }
+        ExportMode::Auto => !pack.ready(),
+    };
+    if !draft && matches!(mode, ExportMode::Auto) {
         let playable: HashSet<_> = pack.active_topics().map(|topic| topic.id).collect();
         pack.topics.retain(|topic| playable.contains(&topic.id));
         pack.warmup.topics.retain(|topic| !topic.hidden);
@@ -287,68 +399,84 @@ pub fn encode(
         });
     }
     let mut ids: Vec<_> = pack.photo_ids().into_iter().map(str::to_owned).collect();
-    ids.sort_unstable();
+    // Queue uncached attachments with the largest potential impact first.
+    ids.sort_by_cached_key(|id| {
+        let size = std::fs::metadata(folder.join(id)).map_or(0, |meta| meta.len());
+        (std::cmp::Reverse(size), id.clone())
+    });
     let mut photos = Vec::new();
     let mut replacements = HashMap::new();
     let mut written = HashSet::new();
     let mut bytes = 0;
     let mut writer = ZipWriter::new(tempfile::tempfile_in(folder).map_err(|_| storage())?);
-    // Timed excerpts refer to the timeline of the original file.
-    let timed_ids: HashSet<_> = pack
-        .topics
-        .iter()
-        .chain(&pack.warmup.topics)
-        .flat_map(|t| &t.questions)
-        .flat_map(|q| {
-            [
-                (q.clip(false) != Default::default())
-                    .then_some(q.prompt_photo.as_deref())
-                    .flatten(),
-                (q.clip(true) != Default::default())
-                    .then_some(q.answer_photo.as_deref())
-                    .flatten(),
-            ]
-            .into_iter()
-            .flatten()
-        })
-        .collect();
-    let optimization_until = std::time::Instant::now() + std::time::Duration::from_secs(25);
-    let optimization_check = || {
-        check()?;
-        if std::time::Instant::now() >= optimization_until {
-            return Err(preparation_timeout());
+    let timed_ids = pack.timed_photo_ids();
+    let total = ids.len();
+    let mut variants_used = 0;
+    if let Some(op) = operation {
+        op.stage(
+            "encoding_media",
+            serde_json::json!({"files":0,"total":total}),
+        );
+    }
+    for (index, id) in ids.into_iter().enumerate() {
+        if let Some(op) = operation {
+            let details =
+                serde_json::json!({"file":index+1,"total":total,"bytes":bytes,"assetId":id});
+            if index % 25 == 0 {
+                op.stage("encoding_media", details);
+            } else {
+                op.checkpoint("encoding_media", details);
+            }
         }
-        Ok(())
-    };
-    for id in ids {
         check()?;
-        let mut original = assets::open(folder, &id)?;
+        let original = assets::open(folder, &id)?;
         let mime = assets::media_type(folder, &id)?;
         let size = original.metadata().map_err(|_| storage())?.len();
-        let mut compact = if !timed_ids.contains(id.as_str()) && optimization_check().is_ok() {
-            crate::media_compaction::smaller_file(
-                &folder.join(&id),
-                mime,
-                size,
-                &optimization_check,
-            )
+        let compact = if !matches!(mode, ExportMode::Draft) {
+            variants.and_then(|cache| {
+                let use_compact =
+                    matches!(quality, Quality::Compact) && !timed_ids.contains(id.as_str());
+                let variant = if use_compact {
+                    let prepared = cache.get(&id, Variant::Compact, check);
+                    if let (None, Some(op)) = (&prepared, operation) {
+                        cache.schedule(&id, Variant::Compact, op);
+                    }
+                    prepared
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    if mime != "video/mp4" {
+                        return None;
+                    }
+                    let prepared = cache.get(&id, Variant::Faststart, check);
+                    if let (None, Some(op)) = (&prepared, operation) {
+                        cache.schedule(&id, Variant::Faststart, op);
+                    }
+                    prepared
+                });
+                variant.filter(|(media, _)| media.bytes <= UNPACKED_LIMIT - bytes)
+            })
         } else {
             None
         };
-        let optimized = compact.as_mut().and_then(|file| {
-            let media =
-                assets::copy_and_hash(&mut *file, std::io::sink(), assets::MEDIA_LIMIT, check)
-                    .ok()?;
-            file.rewind().ok()?;
-            Some(media)
-        });
-        if optimized.is_none() {
-            compact = None;
+        // Validate the source even when ZIP will contain a previously prepared rendition.
+        if compact.is_some() && assets::inspect_cached(folder, &id, check)?.id != id {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "MEDIA_CORRUPT",
+            ));
         }
-        let photo = optimized.unwrap_or_else(|| Media {
-            id: id.clone(),
-            mime: mime.to_owned(),
-            bytes: size as usize,
+        variants_used += usize::from(compact.is_some());
+        let (photo, mut source) = compact.unwrap_or_else(|| {
+            (
+                Media {
+                    id: id.clone(),
+                    mime: mime.to_owned(),
+                    bytes: size as usize,
+                },
+                original,
+            )
         });
         if photo.id != id || photo.mime == "image/avif" {
             replacements.insert(id, (photo.id.clone(), photo.mime.clone()));
@@ -356,13 +484,12 @@ pub fn encode(
         if !written.insert(photo.id.clone()) {
             continue;
         }
-        let source = compact.as_mut().unwrap_or(&mut original);
         write_media(
             &mut writer,
-            source,
+            &mut source,
             &photo,
             UNPACKED_LIMIT - bytes,
-            std::time::Instant::now() < optimization_until,
+            false,
             check,
         )?;
         bytes += photo.bytes;
@@ -385,6 +512,12 @@ pub fn encode(
         }
     }
     check()?;
+    if let Some(op) = operation {
+        op.stage(
+            "writing_manifest",
+            serde_json::json!({"files":total,"bytes":bytes,"variantsUsed":variants_used}),
+        );
+    }
     let body = serde_json::to_vec(&Manifest {
         format_version: 1,
         draft,
@@ -407,26 +540,44 @@ pub fn encode(
 
 type ImportTopic<'a> = (&'a str, usize, usize);
 
+#[cfg(test)]
 pub fn decode_with_progress(
     file: File,
     folder: &Path,
     play: bool,
     check: &dyn Fn() -> Result<(), ApiError>,
-    mut notify: impl FnMut(u8, Option<ImportTopic<'_>>) -> Result<(), ApiError>,
+    notify: impl FnMut(u8, Option<ImportTopic<'_>>) -> Result<(), ApiError>,
 ) -> Result<Draft, ApiError> {
+    decode_traced(file, folder, play, check, notify, None)
+}
+
+pub fn decode_traced(
+    file: File,
+    folder: &Path,
+    play: bool,
+    check: &dyn Fn() -> Result<(), ApiError>,
+    mut notify: impl FnMut(u8, Option<ImportTopic<'_>>) -> Result<(), ApiError>,
+    operation: Option<&Operation>,
+) -> Result<Draft, ApiError> {
+    if let Some(op) = operation {
+        op.stage("reading_manifest", serde_json::json!({}));
+    }
     let mut archive = ZipArchive::new(file).map_err(|_| invalid())?;
     let body = entry(&mut archive, "manifest.json", MANIFEST_LIMIT)?;
-    let mut manifest = read(&body, &mut notify)?;
-    if play {
-        // The draft flag describes the export. Only the game copy hides unfinished topics.
-        let playable = manifest
-            .pack
-            .playable_topics()
-            .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "PACK_INCOMPLETE"))?;
-        for topic in &mut manifest.pack.topics {
-            topic.hidden |= !playable.contains(&topic.id);
+    let mut previous = 0;
+    let manifest = read(&body, &mut |percent, topic| {
+        if let Some(op) = operation {
+            let details = serde_json::json!({"percent":percent,"topics":topic.map(|(_, done, total)| (done,total))});
+            if percent >= previous + 5 {
+                op.stage("validating_topics", details);
+                previous = percent;
+            } else {
+                op.checkpoint("validating_topics", details);
+            }
         }
-    } else if !manifest.pack.favorites_fit() {
+        notify(percent, topic)
+    })?;
+    if !play && !manifest.pack.favorites_fit() {
         return Err(invalid());
     }
     if archive.len() != manifest.media.len() + 1 {
@@ -434,14 +585,33 @@ pub fn decode_with_progress(
     }
     let mut declared = HashSet::new();
     let required = manifest.pack.photo_ids();
+    let game = if play {
+        Some(manifest.pack.clone().game_copy().ok_or_else(incomplete)?)
+    } else {
+        None
+    };
+    let game_assets = game.as_ref().map(Draft::photo_ids);
     let mut unpacked = body.len();
     let mut staged = Vec::new();
     let mut types = std::collections::HashMap::new();
     let mut legacy_images = HashSet::new();
+    let mut reused = 0;
+    let mut skipped = 0;
     notify(65, None)?;
     for (index, media) in manifest.media.iter().enumerate() {
+        let percent = (65 + index * 28 / manifest.media.len()) as u8;
+        if let Some(op) = operation {
+            let details = serde_json::json!({"percent":percent,"file":index+1,"total":manifest.media.len(),
+                "bytesAccounted":unpacked - body.len(), "fileBytes":media.bytes,"reused":reused,"skipped":skipped});
+            if percent != previous {
+                op.stage("validating_media", details);
+                previous = percent;
+            } else {
+                op.checkpoint("validating_media", details);
+            }
+        }
         if index > 0 {
-            notify((65 + index * 28 / manifest.media.len()) as u8, None)?;
+            notify(percent, None)?;
         }
         if !assets::valid_id(&media.id)
             || !declared.insert(media.id.as_str())
@@ -456,6 +626,17 @@ pub fn decode_with_progress(
         if !file.is_file() || file.size() > limit as u64 {
             return Err(too_large());
         }
+        if file.size() != media.bytes as u64 {
+            return Err(invalid());
+        }
+        if game_assets
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(media.id.as_str()))
+        {
+            skipped += 1;
+            unpacked += media.bytes;
+            continue;
+        }
         // Legacy exports grouped EBML as WebM and all ftyp containers as MP4.
         let matches_declaration = |actual: &Media| {
             actual.id == media.id
@@ -464,7 +645,7 @@ pub fn decode_with_progress(
                     || (actual.mime == "image/avif" && media.mime == "video/mp4")
                     || (actual.mime == assets::MATROSKA_MIME && media.mime == "video/webm"))
         };
-        let existing = assets::inspect(folder, &media.id, check)
+        let existing = assets::inspect_cached(folder, &media.id, check)
             .is_ok_and(|current| matches_declaration(&current));
         check()?;
         let mut staging = if existing {
@@ -480,6 +661,7 @@ pub fn decode_with_progress(
             return Err(invalid());
         }
         unpacked += actual.bytes;
+        reused += usize::from(existing);
         if media.mime == "video/mp4" && actual.mime == "image/avif" {
             legacy_images.insert(media.id.as_str());
         }
@@ -491,7 +673,7 @@ pub fn decode_with_progress(
     if declared != required {
         return Err(invalid());
     }
-    let mut pack = manifest.pack;
+    let mut pack = game.unwrap_or(manifest.pack);
     for card in pack
         .topics
         .iter_mut()
@@ -549,6 +731,13 @@ pub fn decode_with_progress(
         })
     {
         return Err(invalid());
+    }
+    notify(93, None)?;
+    if let Some(op) = operation {
+        op.stage(
+            "installing_media",
+            serde_json::json!({"new":staged.len(),"reused":reused,"skipped":skipped}),
+        );
     }
     for (staging, media) in staged {
         assets::install(staging, &media, folder, check)?;
@@ -671,6 +860,7 @@ mod tests {
             permit,
             std::time::Duration::from_millis(30),
             std::time::Duration::from_secs(2),
+            None,
         );
         assert!(slots.try_acquire().is_err());
         assert!(
@@ -686,7 +876,7 @@ mod tests {
         let never = futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
         let result = tokio::time::timeout(
             std::time::Duration::from_millis(20),
-            receive(Body::from_stream(never), folder.path()),
+            receive_tracked(Body::from_stream(never), folder.path(), None),
         )
         .await;
         assert!(result.is_err());
@@ -776,6 +966,57 @@ mod tests {
             entry.read_to_end(&mut restored).unwrap();
             assert_eq!(restored, data);
         }
+    }
+
+    #[tokio::test]
+    async fn cached_rendition_cannot_hide_a_corrupted_original() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("variants");
+        let check = || Ok(());
+        let source = b"GIF89aoriginal";
+        let prepared = b"GIF89aother";
+        let original =
+            assets::copy_and_hash(&source[..], std::io::sink(), assets::PHOTO_LIMIT, &check)
+                .unwrap();
+        let variant =
+            assets::copy_and_hash(&prepared[..], std::io::sink(), assets::PHOTO_LIMIT, &check)
+                .unwrap();
+        let path = folder.path().join(&original.id);
+        std::fs::write(&path, source).unwrap();
+        let cached = root.join(format!("compact-{}", original.id));
+        std::fs::create_dir_all(&cached).unwrap();
+        std::fs::write(cached.join("media"), prepared).unwrap();
+        serde_json::to_writer(File::create(cached.join("meta.json")).unwrap(), &variant).unwrap();
+        // Reconstruct the cache from disk, as at startup.
+        let cache = Variants::new(root, folder.path().to_owned());
+        let mut input = tempfile::tempfile().unwrap();
+        input
+            .write_all(include_bytes!("../web/tests/fixtures/mobile-round.zip"))
+            .unwrap();
+        let mut draft =
+            decode_with_progress(input, folder.path(), false, &check, |_, _| Ok(())).unwrap();
+        draft.topics[0].questions[0].prompt_photo = Some(original.id);
+        let encode = || {
+            encode_mode(
+                draft.clone(),
+                folder.path(),
+                ExportMode::Game,
+                Quality::Compact,
+                &check,
+                None,
+                Some(&cache),
+            )
+        };
+        let file = encode().unwrap();
+        let mut zip = ZipArchive::new(file).unwrap();
+        assert!(zip.by_name(&format!("media/{}", variant.id)).is_ok());
+        std::fs::write(path, b"GIF89aoriginaL").unwrap();
+        let failure = encode().unwrap_err().into_response();
+        assert_eq!(failure.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            failure.extensions().get::<&'static str>(),
+            Some(&"MEDIA_CORRUPT")
+        );
     }
 
     #[test]

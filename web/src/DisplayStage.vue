@@ -58,7 +58,7 @@ const rail = computed(() => {
 </script>
 
 <template>
-  <article class="game-board display-stage" :class="{ 'event-option': cat || auction }">
+  <article class="game-board display-stage" :class="{ 'event-option': cat || auction, 'answer-with-visual': published && media && !mime?.startsWith('audio/') }">
     <div class="game-panel-head"><h2>{{ published ? 'Разбор вопроса' : 'Вопрос' }}</h2>
       <SignalClock v-if="game.phase === 'buzz' && !game.paused && remaining !== null" :remaining="remaining" :seconds="game.settings.buzz"/>
       <small>{{ game.played }} / {{ game.roundQuestions }} сыграно</small></div>
@@ -86,7 +86,7 @@ const rail = computed(() => {
     </div>
     </div>
     <template v-if="q">
-      <div class="display-deck" :style="readTiming(game.settings.read)" :class="rail">
+      <div class="display-deck" :style="readTiming(game.settings.read)" :class="[rail, { 'with-media': media }]">
         <DeckCard :auto-reveal="game.autoReveal" :question="q" :position="game.boardPosition" :published="published"><DeckLayers/></DeckCard>
         <Transition name="withdraw" :css="!game.publicAnswer"><AnswerRail v-if="rail || closing" :mode="closing ? 'right' : rail" :game="game" :snapshot="snapshot" :remaining="remaining"/></Transition>
       </div>
@@ -104,14 +104,15 @@ const rail = computed(() => {
 </template>
 
 <style scoped>
-.display-question-media { max-width: min(720px,100%); margin:12px auto 0; overflow:hidden; background:#16171f; border:1px solid #37394a; border-radius:8px; }
-.display-stage:has(.remote-playback) .phase-stage { min-height:92px; padding:14px; }
-.display-question-media :deep(video) { max-height: min(36vh, 320px); object-fit:contain; }
+.display-question-media { width:fit-content; max-width:min(720px,100%); margin:12px auto 0; overflow:hidden; background:#16171f; border:1px solid #37394a; border-radius:8px; }
+.display-question-media :deep(.audio-view) { width:min(560px,75vw); max-width:100%; }
+.display-question-media :deep(img),.display-question-media :deep(video) {
+  display:block; width:auto; height:auto; max-width:100%; max-height:min(27vh,380px);
+  margin:0 auto; object-fit:contain;
+}
+.display-question-media :deep(.video-playback) { display:grid; justify-items:center; }
 .display-question-media figcaption { padding:8px 12px; color:#c8cadd; border-top:1px solid #343544; font-size:13px; }
 .q-tag { display: inline-flex; align-items: center; gap: 9px; color: #c4cbff; font-size: 14px; font-weight: 600; }
-.phase-stage { display: grid; min-height: 228px; align-content: center; justify-items: center; gap: 12px; text-align: center; border: 1px solid #343749; border-radius: 9px; padding: 24px 16px; background: radial-gradient(ellipse at 50% 120%,#292e4c,#1a1b23 76%); }
-.stage-icon { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid #454b6d; border-radius: 9px; color: #c5ccff; background: #292d46; }
-.stage-icon .ui-icon { width: 23px; height: 23px; }
 .phase-timer { margin: 0 0 13px; }
 .phase-timer > div:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .phase-timer > div:first-child { margin-bottom: 5px; color: #c4c6d7; font-size: 14px; }
@@ -143,12 +144,11 @@ const rail = computed(() => {
   .cat-route { gap: 6px; }
   .cat-route .person-box { padding: 10px; min-width: 0; }
   .cat-route .person-box b { font-size: 16px; }
-  .phase-stage { min-height: 195px; }
 }
 /* One animated width drives the track and its contents, including reversals. */
 @property --rail-span {syntax:"<number>";inherits:true;initial-value:0}
 .display-stage{container-type:inline-size}
-.display-deck{display:grid;overflow:clip;--rail-span:0;grid-template-columns:minmax(0,1fr) minmax(0,calc(var(--rail-span) * 1%))}
+.display-deck{display:flex;flex:none;min-width:0;--rail-span:0}
 .display-deck:is(.reading,.answer,.wrong){--rail-span:31}
 .display-deck.right{--rail-span:69}
 @media(prefers-reduced-motion:no-preference){
@@ -166,6 +166,15 @@ const rail = computed(() => {
 @container(max-width:540px){
   .display-deck{display:block}
 }
+@media(min-width:1100px){
+  .display-stage.answer-with-visual {
+    display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); align-items:center; column-gap:clamp(12px,1.5vw,24px);
+  }
+  .answer-with-visual .game-panel-head { grid-column:1 / -1; }
+  .answer-with-visual .display-question-media { margin:0 auto; }
+  .answer-with-visual .display-question-media :deep(img),
+  .answer-with-visual .display-question-media :deep(video) { max-height:min(43vh,540px); }
+}
 .nominees{display:flex;justify-content:center;gap:10px;margin:20px 0;flex-wrap:wrap}
 .nominees b,.bid-history li{padding:10px;background:#ffffff08;border-radius:8px}
 .nominated{color:var(--tone);box-shadow:inset 0 0 0 1px currentColor}
@@ -175,7 +184,7 @@ const rail = computed(() => {
 .event-hero h3{font-size:clamp(36px,7cqw,84px)}
 
 .display-stage .match {
-  display:grid; gap:1.4cqw; padding:2cqw 4cqw; min-height:42cqw; margin-top:4cqw; position:relative;
+  display:grid; gap:1.4cqw; padding:2cqw 4cqw; min-height:clamp(225px,45vh,450px); margin-top:4cqw; position:relative;
   background:radial-gradient(ellipse at top left,var(--glow),#191921 75%); font-size:clamp(15px,2.2cqw,28px);
   border-radius:1.5cqw; border:1px solid color-mix(in srgb,var(--tone) 28%,#191921);
 }

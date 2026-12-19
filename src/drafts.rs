@@ -1,11 +1,13 @@
 mod layout;
 use crate::{
     archive, assets,
+    diagnostics::Operation,
     lobby::{ApiError, Lobby},
+    media_compaction::{Quality, Variant, Variants},
     pack::{Difficulty, Draft, Question, Topic, TopicMode},
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -36,6 +38,15 @@ struct Store {
     archives: Arc<Semaphore>,
     downloads: Arc<Semaphore>,
     prepared: Arc<Mutex<HashMap<Uuid, PreparedExport>>>,
+    variants: Arc<Variants>,
+    imports: Arc<Mutex<HashMap<Uuid, Operation>>>,
+}
+
+struct DraftImport(Arc<Mutex<HashMap<Uuid, Operation>>>, Uuid);
+impl Drop for DraftImport {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
 }
 
 struct PreparedExport {
@@ -44,9 +55,11 @@ struct PreparedExport {
     size: u64,
     filename: String,
     permit: OwnedSemaphorePermit,
+    operation: Operation,
 }
 
 pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
+    let variants = Variants::new(photos.join(".variants-v1"), photos.clone());
     let store = Store {
         lobby,
         path,
@@ -57,11 +70,14 @@ pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
         archives: Arc::new(Semaphore::new(2)),
         downloads: Arc::new(Semaphore::new(2)),
         prepared: Arc::default(),
+        variants: Arc::new(variants),
+        imports: Arc::default(),
     };
     Router::new()
         .route("/api/v1/drafts", post(create).get(list))
         .route("/api/v1/drafts/{id}", get(read).patch(update))
         .route("/api/v1/drafts/{id}/exports", post(export))
+        .route("/api/v1/drafts/{id}/play", post(play))
         .route(
             "/api/v1/drafts/{id}/exports/{ticket}",
             get(download).head(download_metadata),
@@ -69,6 +85,7 @@ pub fn routes(lobby: Lobby, path: PathBuf, photos: PathBuf) -> Router {
         .route("/api/v1/drafts/{id}/assets", post(upload_photo))
         .route("/api/v1/drafts/{id}/assets/{photo}", get(preview_photo))
         .route("/api/v1/drafts/import", post(import))
+        .route("/api/v1/drafts/import/{operation}", get(import_status))
         .route(
             "/api/v1/drafts/{id}/questions/{question}",
             get(read_question),
@@ -88,6 +105,41 @@ fn database(error: impl std::fmt::Display) -> ApiError {
 }
 
 impl Store {
+    fn prepare_media(&self, id: &str, mime: Option<&str>, compact: bool, operation: &Operation) {
+        if mime == Some("video/mp4") {
+            self.variants.schedule(id, Variant::Faststart, operation);
+        }
+        if compact {
+            self.variants.schedule(id, Variant::Compact, operation);
+        }
+    }
+
+    fn prepare_draft_media(&self, draft: &Draft, operation: &Operation) {
+        let timed = draft.timed_photo_ids();
+        let mut seen = std::collections::HashSet::new();
+        for card in draft
+            .topics
+            .iter()
+            .chain(&draft.warmup.topics)
+            .filter(|topic| !topic.hidden)
+            .flat_map(|topic| {
+                topic
+                    .questions
+                    .iter()
+                    .filter(|question| question.ready_for(topic.quiz_count))
+            })
+        {
+            for (id, mime) in [
+                (&card.prompt_photo, &card.prompt_mime),
+                (&card.answer_photo, &card.answer_mime),
+            ] {
+                if let Some(id) = id.as_deref().filter(|id| seen.insert(*id)) {
+                    self.prepare_media(id, mime.as_deref(), !timed.contains(id), operation);
+                }
+            }
+        }
+    }
+
     async fn archive_slot(&self, headers: &HeaderMap) -> Result<OwnedSemaphorePermit, ApiError> {
         self.lobby.verify_host(headers).await?;
         self.archives
@@ -244,11 +296,14 @@ async fn create(
 async fn read(
     State(store): State<Store>,
     Path(id): Path<Uuid>,
+    Extension(operation): Extension<Operation>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     store
         .access(headers, false, move |db, store| {
-            Ok(Json(view(store.load(&db, id)?)))
+            let draft = store.load(&db, id)?;
+            store.prepare_draft_media(&draft, &operation);
+            Ok(Json(view(draft)))
         })
         .await
 }
@@ -1118,11 +1173,73 @@ async fn update(
 struct Export {
     revision: u64,
     filename: Option<String>,
+    #[serde(default)]
+    mode: archive::ExportMode,
+    #[serde(default)]
+    quality: Quality,
+}
+
+#[derive(Deserialize)]
+struct Play {
+    revision: u64,
+}
+
+async fn play(
+    State(store): State<Store>,
+    Path(id): Path<Uuid>,
+    Extension(operation): Extension<Operation>,
+    headers: HeaderMap,
+    Json(input): Json<Play>,
+) -> Result<(StatusCode, Json<crate::lobby::Snapshot>), ApiError> {
+    let read_headers = headers.clone();
+    store
+        .lobby
+        .clone()
+        .replace_pack(
+            &headers,
+            operation,
+            move |_, _, operation, permit| async move {
+                operation.stage("reading_draft", json!({"revision":input.revision}));
+                let read_permit = permit.clone();
+                let pack = store
+                    .access(read_headers, false, move |db, store| {
+                        let _permit = read_permit;
+                        let draft = store.load(&db, id)?;
+                        if draft.revision != input.revision {
+                            return Err(ApiError::new(StatusCode::CONFLICT, "REVISION_CONFLICT"));
+                        }
+                        draft.game_copy().ok_or_else(archive::incomplete)
+                    })
+                    .await?;
+                let folder = store.photos.clone();
+                archive::prepare(move |check| {
+                    let _permit = permit;
+                    let media = pack.photo_ids();
+                    operation.stage("checking_stored_media", json!({"files":media.len()}));
+                    for (index, id) in media.iter().enumerate() {
+                        operation.checkpoint(
+                            "checking_stored_media",
+                            json!({"file":index+1,"files":media.len()}),
+                        );
+                        if assets::inspect_cached(&folder, id, check)?.id != *id {
+                            return Err(ApiError::new(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "MEDIA_CORRUPT",
+                            ));
+                        }
+                    }
+                    Ok(pack)
+                })
+                .await
+            },
+        )
+        .await
 }
 
 async fn export(
     State(store): State<Store>,
     Path(id): Path<Uuid>,
+    Extension(operation): Extension<Operation>,
     headers: HeaderMap,
     Json(input): Json<Export>,
 ) -> Result<axum::response::Response, ApiError> {
@@ -1133,6 +1250,10 @@ async fn export(
         .try_acquire_owned()
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "DRAFT_BUSY"))?;
     let revision = input.revision;
+    operation.stage(
+        "reading_draft",
+        json!({"revision":revision,"mode":input.mode,"quality":input.quality}),
+    );
     let draft = store
         .access(headers, false, move |db, store| {
             let draft = store.load(&db, id)?;
@@ -1144,14 +1265,25 @@ async fn export(
         .await?;
     let photos = store.photos.clone();
     let ticketed = input.filename.is_some();
+    let worker = operation.clone();
+    let variants = store.variants.clone();
     let (content, size, ends) = archive::prepare(move |check| {
         let _permit = permit;
-        let file = archive::encode(draft, &photos, check)?;
+        let file = archive::encode_mode(
+            draft,
+            &photos,
+            input.mode,
+            input.quality,
+            check,
+            Some(&worker),
+            Some(&variants),
+        )?;
         let size = file.metadata().map_err(database)?.len();
         let ends = ticketed.then(|| archive::file_ends(&file)).transpose()?;
         Ok((file, size, ends))
     })
     .await?;
+    operation.stage("archive_ready", json!({"bytes":size,"ticketed":ticketed}));
     if let Some(filename) = input.filename {
         let ticket = Uuid::new_v4();
         store.prepared.lock().unwrap().insert(
@@ -1162,12 +1294,17 @@ async fn export(
                 size,
                 filename,
                 permit: download_permit,
+                operation: operation.clone(),
             },
         );
         let prepared = store.prepared.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            prepared.lock().unwrap().remove(&ticket);
+            if let Some(export) = prepared.lock().unwrap().remove(&ticket) {
+                export
+                    .operation
+                    .stage("download_ticket_expired", json!({"bytes":export.size}));
+            }
         });
         return Ok(Json(json!({
             "path": format!("/api/v1/drafts/{id}/exports/{ticket}"),
@@ -1176,7 +1313,7 @@ async fn export(
         }))
         .into_response());
     }
-    archive::response(content, size, "pack.zip", download_permit).await
+    archive::response(content, size, "pack.zip", download_permit, operation).await
 }
 
 async fn download_metadata(
@@ -1214,29 +1351,57 @@ async fn download(
         transfer.size,
         &transfer.filename,
         transfer.permit,
+        transfer.operation,
     )
     .await
 }
 
 async fn import(
     State(store): State<Store>,
+    Extension(operation): Extension<Operation>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    store.lobby.verify_host(&headers).await?;
+    let id = operation.id();
+    let active = {
+        let mut imports = store.imports.lock().unwrap();
+        if imports.contains_key(&id) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "IMPORT_BUSY"));
+        }
+        imports.insert(id, operation.clone());
+        DraftImport(store.imports.clone(), id)
+    };
+    if let Some(draft) = store
+        .access(headers.clone(), false, move |db, store| {
+            imported_draft(&db, store, id)
+        })
+        .await?
+    {
+        operation.stage("draft_reused", json!({}));
+        return Ok((StatusCode::CREATED, Json(view(draft))));
+    }
     let permit = store.archive_slot(&headers).await?;
     let photos = store.photos.clone();
-    let file = archive::receive(body, &photos).await?;
+    let file = archive::receive_tracked(body, &photos, Some(&operation)).await?;
+    let worker = operation.clone();
     let mut draft = archive::prepare(move |check| {
         let _permit = permit;
-        archive::decode_with_progress(file, &photos, false, check, |_, _| Ok(()))
+        archive::decode_traced(file, &photos, false, check, |_, _| check(), Some(&worker))
     })
     .await?;
     layout::normalize(&mut draft);
     draft.id = Uuid::new_v4();
     draft.revision = 0;
+    operation.stage("saving_draft", json!({"topics":draft.topics.len()}));
+    let background = operation.clone();
     let result = store
-        .access(headers, true, move |db, _| {
-            db.execute(
+        .access(headers, true, move |db, store| {
+            // Keep the active operation reserved until SQLite has committed the receipt.
+            let _active = active;
+            let mut db = db;
+            let tx = db.transaction().map_err(database)?;
+            tx.execute(
                 "INSERT INTO drafts(id, body, summary) VALUES (?, ?, ?)",
                 params![
                     draft.id.to_string(),
@@ -1245,10 +1410,69 @@ async fn import(
                 ],
             )
             .map_err(database)?;
+            tx.execute(
+                "INSERT INTO draft_import_receipts VALUES (?, ?)",
+                params![id.to_string(), draft.id.to_string()],
+            )
+            .map_err(database)?;
+            tx.commit().map_err(database)?;
+            store.prepare_draft_media(&draft, &background);
             Ok(view(draft))
         })
         .await?;
+    operation.stage("draft_ready", json!({}));
     Ok((StatusCode::CREATED, Json(result)))
+}
+
+fn imported_draft(db: &Connection, store: &Store, id: Uuid) -> Result<Option<Draft>, ApiError> {
+    let draft = db
+        .query_row(
+            "SELECT draft_id FROM draft_import_receipts WHERE operation_id = ?",
+            [id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(database)?;
+    draft
+        .map(|id| store.load(db, Uuid::parse_str(&id).map_err(database)?))
+        .transpose()
+}
+
+async fn import_status(
+    State(store): State<Store>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    store.lobby.verify_host(&headers).await?;
+    let pending = store.imports.lock().unwrap().get(&id).cloned();
+    if let Some(op) = &pending {
+        let (stage, details) = op.progress();
+        if matches!(stage, "accepted" | "receiving") {
+            let bytes = if stage == "receiving" {
+                details["bytes"].as_u64().unwrap_or(0)
+            } else {
+                0
+            };
+            return Ok(Json(json!({"state":"receiving","bytes":bytes})));
+        }
+        if !matches!(stage, "saving_draft" | "draft_ready" | "draft_reused") {
+            return Ok(Json(
+                json!({"state":"preparing","stage":stage,"details":details}),
+            ));
+        }
+    }
+    if let Some(draft) = store
+        .access(headers, false, move |db, store| {
+            imported_draft(&db, store, id)
+        })
+        .await?
+    {
+        return Ok(Json(json!({"state":"ready","draft":view(draft)})));
+    }
+    if pending.is_some() {
+        return Ok(Json(json!({"state":"preparing","stage":"saving_draft"})));
+    }
+    Err(ApiError::new(StatusCode::NOT_FOUND, "IMPORT_NOT_ACTIVE"))
 }
 
 // Upload and preview only need existence, not a full draft and media migration.
@@ -1271,15 +1495,19 @@ async fn require_draft(store: &Store, headers: HeaderMap, id: Uuid) -> Result<()
 async fn upload_photo(
     State(store): State<Store>,
     Path(id): Path<Uuid>,
+    Extension(operation): Extension<Operation>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<assets::Media>), ApiError> {
     let permit = store.archive_slot(&headers).await?;
     require_draft(&store, headers, id).await?;
     let photos = store.photos.clone();
-    let input = archive::receive_limited(body, &photos, assets::MEDIA_LIMIT).await?;
+    let input =
+        archive::receive_limited(body, &photos, assets::MEDIA_LIMIT, Some(&operation)).await?;
+    let worker = operation.clone();
     let media = archive::prepare(move |check| {
         let _permit = permit;
+        worker.stage("validating_media", json!({}));
         let mut staging = tempfile::NamedTempFile::new_in(&photos).map_err(database)?;
         let media =
             assets::copy_and_hash(input, staging.as_file_mut(), assets::MEDIA_LIMIT, check)?;
@@ -1287,6 +1515,11 @@ async fn upload_photo(
         Ok(media)
     })
     .await?;
+    operation.stage(
+        "media_ready",
+        json!({"bytes":media.bytes,"mime":media.mime}),
+    );
+    store.prepare_media(&media.id, Some(&media.mime), true, &operation);
     Ok((StatusCode::CREATED, Json(media)))
 }
 

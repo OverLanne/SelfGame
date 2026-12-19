@@ -243,18 +243,20 @@ export function useDeckMotion(game: () => GameView) {
       const nextPanel = document.querySelector<HTMLElement>(panelSelector)
       if (oldPanel && nextPanel) {
         const next = box(nextPanel)
+        // Keep the display panel large enough for the live scene throughout the deal.
+        const size = nextPanel.closest('.display-round') ? 'minHeight' : 'height'
         const before = oldPanel.height+'px', after = next.height+'px'
         const grow = oldPanel.height < next.height
         // Tall boards need room for the rotated last row before it lands.
         // The three short warm-up columns cover more vertical distance.
         const expandEarly = grow && (returning || warmup)
         const frames = expandEarly ? [
-          {height:before},
-          {height:mix(oldPanel.height,next.height,.52)+20+'px',offset:.18},
-          {height:after,offset:.5},{height:after},
+          {[size]:before},
+          {[size]:mix(oldPanel.height,next.height,.52)+20+'px',offset:.18},
+          {[size]:after,offset:.5},{[size]:after},
         ] : [
-          {height:before},{height:before,offset:grow ? 0 : warmup ? .66 : .32},
-          {height:after,offset:grow ? .62 : 1},{height:after},
+          {[size]:before},{[size]:before,offset:grow ? 0 : warmup ? .66 : .32},
+          {[size]:after,offset:grow ? .62 : 1},{[size]:after},
         ]
         animations.push(nextPanel.animate(frames,{duration:fanTime,easing:expandEarly ? 'linear' : 'ease-in-out'}))
         const title = nextPanel.querySelector('h2')

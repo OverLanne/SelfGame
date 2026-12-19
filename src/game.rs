@@ -64,6 +64,8 @@ struct WarmupSettings {
     enabled: bool,
     topic: Option<Uuid>,
     counts: [usize; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<Uuid>,
 }
 
 struct WarmupCandidate {
@@ -71,6 +73,9 @@ struct WarmupCandidate {
     id: Uuid,
     name: String,
     cards: [Vec<Question>; 3],
+    double_points: bool,
+    position: Option<(usize, usize)>,
+    replacements: Vec<Uuid>,
 }
 
 impl WarmupCandidate {
@@ -80,6 +85,13 @@ impl WarmupCandidate {
 
     fn matches(&self, settings: &WarmupSettings) -> bool {
         settings.topic.is_none_or(|id| id == self.id)
+            && match (self.position, settings.replacement) {
+                (None, None) => true,
+                (Some(_), Some(id)) => {
+                    settings.topic == Some(self.id) && self.replacements.contains(&id)
+                }
+                _ => false,
+            }
             && self
                 .counts()
                 .into_iter()
@@ -232,20 +244,86 @@ impl Board {
     }
 
     fn load_warmup_candidates(&mut self, pack: &Draft) {
-        let occupied: HashSet<_> = self
-            .rounds
-            .iter()
-            .flatten()
-            .map(|row| row.name.trim().to_lowercase())
+        let mut positions = HashMap::new();
+        let mut occupied_names = HashMap::new();
+        for (round, rows) in self.rounds.iter().enumerate() {
+            for (row, value) in rows.iter().enumerate() {
+                if let Some(cell) = value.cells.first() {
+                    positions.insert(cell.question.id, (round, row));
+                }
+                *occupied_names
+                    .entry(value.name.trim().to_lowercase())
+                    .or_insert(0) += 1;
+            }
+        }
+        let free: Vec<_> = pack
+            .active_topics()
+            .filter(|t| {
+                !t.name.trim().is_empty()
+                    && !occupied_names.contains_key(&t.name.trim().to_lowercase())
+            })
+            .filter(|t| pack.topic_mode != TopicMode::SharedPool || !t.favorite)
+            .map(|t| {
+                let mut counts = [0; 3];
+                for question in &t.questions {
+                    counts[question.difficulty.index()] += 1;
+                }
+                (t, counts)
+            })
             .collect();
         self.warmup_candidates = pack
             .active_topics()
-            .filter(|t| pack.topic_mode != TopicMode::SharedPool || !t.favorite)
-            .chain(pack.warmup.topics.iter().filter(|t| !t.hidden))
-            .filter(|t| {
-                !t.name.trim().is_empty() && !occupied.contains(&t.name.trim().to_lowercase())
-            })
-            .filter_map(|t| {
+            .map(|t| (t, false))
+            .chain(
+                pack.warmup
+                    .topics
+                    .iter()
+                    .filter(|t| !t.hidden)
+                    .map(|t| (t, true)),
+            )
+            .filter_map(|(t, dedicated)| {
+                let name = t.name.trim().to_lowercase();
+                let position = (!dedicated)
+                    .then(|| {
+                        t.questions
+                            .iter()
+                            .find_map(|q| positions.get(&q.id).copied())
+                    })
+                    .flatten();
+                let occupied = occupied_names.get(&name).copied().unwrap_or(0);
+                if name.is_empty()
+                    || occupied > usize::from(position.is_some())
+                    || (!dedicated
+                        && position.is_none()
+                        && pack.topic_mode == TopicMode::SharedPool
+                        && t.favorite)
+                {
+                    return None;
+                }
+                let replacements = position.map_or_else(Vec::new, |(round, row)| {
+                    let quota = field_quota(
+                        round,
+                        self.rounds.len(),
+                        self.rounds[round][row].cells.len(),
+                    );
+                    free.iter()
+                        .filter(|(free, _)| {
+                            pack.topic_mode == TopicMode::SharedPool
+                                || free.round_id == Some(pack.rounds[round])
+                        })
+                        .filter(|(_, counts)| {
+                            counts
+                                .iter()
+                                .copied()
+                                .zip(quota)
+                                .all(|(have, need)| have >= need)
+                        })
+                        .map(|(free, _)| free.id)
+                        .collect()
+                });
+                if position.is_some() && replacements.is_empty() {
+                    return None;
+                }
                 let mut cards: [Vec<Question>; 3] = Default::default();
                 for q in &t.questions {
                     cards[q.difficulty.index()].push(q.clone());
@@ -258,6 +336,9 @@ impl Board {
                         id: t.id,
                         name: t.name.clone(),
                         cards,
+                        double_points: t.double_points,
+                        position,
+                        replacements,
                     })
             })
             .collect();
@@ -271,6 +352,69 @@ impl Board {
             .flat_map(|row| &row.cells)
             .filter(|cell| !matches!(cell.event, Some(Event::Double)))
             .count()
+    }
+
+    fn replacement_capacity(
+        &self,
+        base: usize,
+        position: (usize, usize),
+        replacement: &WarmupCandidate,
+    ) -> usize {
+        let (round, row) = position;
+        base + usize::from(
+            self.rounds[round][row]
+                .cells
+                .iter()
+                .any(|c| matches!(c.event, Some(Event::Double))),
+        ) - usize::from(replacement.double_points)
+    }
+
+    fn warmup_event_capacity(&self, settings: &WarmupSettings) -> usize {
+        if settings.enabled
+            && let Some(candidate) = self
+                .warmup_candidates
+                .iter()
+                .find(|c| Some(c.id) == settings.topic)
+            && let Some(position) = candidate.position
+            && let Some(replacement) = self
+                .warmup_candidates
+                .iter()
+                .find(|c| Some(c.id) == settings.replacement)
+        {
+            return self.replacement_capacity(self.event_capacity(), position, replacement);
+        }
+        self.event_capacity()
+    }
+
+    fn warmup_topics(&self) -> Vec<Value> {
+        // The host receives this on every lobby snapshot. Reference the catalog
+        // by index so reserve names are sent once and the frame stays bounded.
+        let indices: HashMap<_, _> = self
+            .warmup_candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| (candidate.id, index))
+            .collect();
+        self.warmup_candidates
+            .iter()
+            .map(|topic| {
+                let replacements = topic.position.map(|_| {
+                    topic
+                        .replacements
+                        .iter()
+                        .filter_map(|id| indices.get(id))
+                        .collect::<Vec<_>>()
+                });
+                json!({
+                    "id":topic.id,
+                    "name":topic.name,
+                    "counts":topic.counts(),
+                    "round":topic.position.map(|(round, _)| round + 1),
+                    "doublePoints":topic.double_points,
+                    "replacementIndices":replacements,
+                })
+            })
+            .collect()
     }
 
     fn valid_warmup(&self, settings: &WarmupSettings) -> bool {
@@ -303,15 +447,52 @@ impl Board {
                 event: None,
             }));
         }
-        let used: HashSet<_> = cells.iter().map(|cell| cell.question.id).collect();
+        let (single_answer, name, position) = (
+            candidate.single_answer,
+            candidate.name.clone(),
+            candidate.position,
+        );
+        let mut used: HashSet<_> = cells.iter().map(|cell| cell.question.id).collect();
+        if let (Some((round, row)), Some(id)) = (position, settings.replacement) {
+            let replacement = self
+                .warmup_candidates
+                .iter_mut()
+                .find(|candidate| candidate.id == id)
+                .expect("validated warmup replacement");
+            let quota = field_quota(
+                round,
+                self.rounds.len(),
+                self.rounds[round][row].cells.len(),
+            );
+            let mut replacement_cells = Vec::new();
+            for (cards, count) in replacement.cards.iter_mut().zip(quota) {
+                cards.sort_by_cached_key(|_| Uuid::new_v4());
+                replacement_cells.extend(cards.iter().take(count).cloned().map(|question| Cell {
+                    question,
+                    used: false,
+                    event: None,
+                }));
+            }
+            if replacement.double_points
+                && let Some(cell) = replacement_cells.iter_mut().min_by_key(|_| Uuid::new_v4())
+            {
+                cell.event = Some(Event::Double);
+            }
+            used.extend(replacement_cells.iter().map(|cell| cell.question.id));
+            self.rounds[round][row] = Row {
+                single_answer: replacement.single_answer,
+                name: replacement.name.clone(),
+                cells: replacement_cells,
+            };
+        }
         for (_, bank) in &mut self.reserve {
             bank.retain(|q| !used.contains(&q.id));
         }
         self.rounds.insert(
             0,
             vec![Row {
-                single_answer: candidate.single_answer,
-                name: candidate.name.clone(),
+                single_answer,
+                name,
                 cells,
             }],
         );
@@ -797,7 +978,7 @@ impl Game {
                 .then(|| self.settings.final_enabled && !self.participants.is_empty() && !self.board.final_bank().is_empty()),
             "riskFreeOpened":(self.phase == Phase::Finished && self.settings.risk_free > 0).then(|| self.opened_risk_questions()),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
-            "warmupTopics":(host && self.phase == Phase::Lobby).then(|| self.board.warmup_candidates.iter().map(|t|json!({"id":t.id,"name":t.name,"counts":t.counts()})).collect::<Vec<_>>()),
+            "warmupTopics":(host && self.phase == Phase::Lobby).then(|| self.board.warmup_topics()),
             "round":self.round_number(),"warmup":self.board.warmup || (self.phase == Phase::Lobby && self.settings.warmup.enabled),"rounds":self.board.rounds.len()-usize::from(self.board.warmup),"rows":rows,"question":question,
             "roundTopics": self.board.rounds[self.round].len(),
             "roundQuestions": self.board.rounds[self.round].iter().map(|row| row.cells.len()).sum::<usize>(),
@@ -1334,7 +1515,7 @@ impl Game {
                         .cats
                         .saturating_add(settings.auctions)
                         .saturating_add(settings.risk_free)
-                        > self.board.event_capacity()
+                        > self.board.warmup_event_capacity(&settings.warmup)
                     || settings
                         .first
                         .as_ref()
@@ -1898,7 +2079,7 @@ mod tests {
     }
 
     #[test]
-    fn favorites_are_guaranteed_in_rounds_skip_warmup_and_keep_final_reserve() {
+    fn favorites_are_guaranteed_in_rounds_skip_random_warmup_and_keep_final_reserve() {
         let mut pack = Draft::new("Пул".into());
         pack.topic_mode = TopicMode::SharedPool;
         for n in 0..20 {
@@ -1918,7 +2099,12 @@ mod tests {
             assert!(!board.warmup_candidates.is_empty());
             for item in &pack.topics[1..13] {
                 assert!(names.contains(&item.name));
-                assert!(board.warmup_candidates.iter().all(|t| t.id != item.id));
+                assert!(
+                    board
+                        .warmup_candidates
+                        .iter()
+                        .all(|t| t.id != item.id || t.position.is_some())
+                );
                 assert!(
                     board
                         .reserve
@@ -1978,7 +2164,7 @@ mod tests {
         let game = load(true);
         assert!(game.ready());
         assert_eq!(game.active_topics().count(), 10);
-        assert!(game.topics[10..].iter().all(|t| t.hidden));
+        assert_eq!(game.topics.len(), 10);
         let board = Board::from_pack(game);
         assert_eq!(board.rounds.len(), 3);
         assert!(board.rounds.iter().all(|round| round.len() == 3));
@@ -1988,6 +2174,31 @@ mod tests {
         assert_eq!(editor.topics.len(), 20);
         assert!(!editor.topics[12].hidden);
         assert!(editor.topics[18].hidden);
+        for (mode, expected) in [
+            (crate::archive::ExportMode::Draft, 20),
+            (crate::archive::ExportMode::Game, 10),
+        ] {
+            let file = crate::archive::encode_mode(
+                pack.clone(),
+                folder.path(),
+                mode,
+                crate::media_compaction::Quality::Compact,
+                &|| Ok(()),
+                None,
+                None,
+            )
+            .unwrap();
+            let reopened = crate::archive::decode_with_progress(
+                file,
+                folder.path(),
+                false,
+                &|| Ok(()),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(reopened.topics.len(), expected);
+            assert_eq!(reopened.playable_topics().unwrap().len(), 10);
+        }
     }
 
     #[test]
@@ -2080,6 +2291,7 @@ mod tests {
             enabled: true,
             topic: Some(selected),
             counts: [3, 3, 3],
+            replacement: None,
         };
         command(&mut game, Action::Start {}, None, &[], &[], now).unwrap();
         assert_eq!(game.round_number(), 0);
@@ -3156,18 +3368,51 @@ mod tests {
     }
 
     #[test]
+    fn full_warmup_catalog_fits_in_a_host_websocket_frame() {
+        let mut pack = pool_with_topics(200);
+        pack.rounds = (0..20).map(|_| Uuid::new_v4()).collect();
+        pack.topics_per_round = 5;
+        for (index, topic) in pack.topics.iter_mut().enumerate() {
+            topic.name = format!("{index:03} {}", "🎲".repeat(112));
+        }
+        let game = Game::new(Board::from_pack(pack));
+        let host_view = game.view(true, None, Instant::now());
+        let catalog = host_view["warmupTopics"].as_array().unwrap();
+        assert_eq!(catalog.len(), 200);
+        let occupied = catalog
+            .iter()
+            .find(|topic| topic["round"].is_number())
+            .unwrap();
+        let replacements = occupied["replacementIndices"].as_array().unwrap();
+        assert_eq!(replacements.len(), 100);
+        assert!(replacements.iter().all(|index| {
+            let entry = &catalog[index.as_u64().unwrap() as usize];
+            entry["round"].is_null() && entry["name"].is_string()
+        }));
+        assert!(serde_json::to_vec(&host_view).unwrap().len() < 200 * 1024);
+    }
+
+    #[test]
     fn warmup_never_reuses_a_round_or_final_topic() {
         let settings = WarmupSettings {
             enabled: true,
             topic: None,
             counts: [3, 3, 3],
+            replacement: None,
         };
         let full = Board::from_pack(pool_with_topics(4));
         assert!(!full.valid_warmup(&settings));
         for count in [5, 6, 9] {
             for _ in 0..8 {
                 let mut game = Game::new(Board::from_pack(pool_with_topics(count)));
-                assert_eq!(game.board.warmup_candidates.len(), count - 4);
+                assert_eq!(
+                    game.board
+                        .warmup_candidates
+                        .iter()
+                        .filter(|t| t.position.is_none())
+                        .count(),
+                    count - 4
+                );
                 game.board.start_warmup(&settings);
                 let warm = game.board.rounds[0][0].name.clone();
                 let names = game
@@ -3194,6 +3439,123 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn warmup_swaps_an_occupied_topic_only_with_a_confirmed_reserve() {
+        let mut pack = pool_with_topics(6);
+        for topic in &mut pack.topics[..4] {
+            topic.favorite = true;
+        }
+        pack.topics[4].double_points = true;
+        pack.topics[4].single_answer = true;
+        let (target, reserve, other_occupied) = (&pack.topics[0], &pack.topics[4], &pack.topics[1]);
+        let now = Instant::now();
+        let mut game = Game::new(Board::from_pack(pack.clone()));
+        assert!(game.topic_names().contains(&target.name.as_str()));
+        let mut settings = Settings::default();
+        settings.warmup = WarmupSettings {
+            enabled: true,
+            topic: Some(target.id),
+            counts: [3, 3, 3],
+            replacement: None,
+        };
+        assert!(!game.board.valid_warmup(&settings.warmup));
+        settings.warmup.replacement = Some(other_occupied.id);
+        assert!(!game.board.valid_warmup(&settings.warmup));
+        settings.warmup.replacement = Some(reserve.id);
+        let capacity = game.board.warmup_event_capacity(&settings.warmup);
+        assert_eq!(capacity + 1, game.board.event_capacity());
+        let invalid = Settings {
+            cats: capacity + 1,
+            warmup: settings.warmup.clone(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            command(&mut game, Action::Settings(invalid), None, &[], &[], now),
+            Err("INVALID_SETTINGS")
+        );
+        command(&mut game, Action::Settings(settings), None, &[], &[], now).unwrap();
+        assert!(game.topic_names().contains(&target.name.as_str()));
+
+        let mut game: Game = serde_json::from_value(serde_json::to_value(game).unwrap()).unwrap();
+        game.restore_checkpoint(&pack, None, now).unwrap();
+        command(&mut game, Action::Start {}, None, &[], &[], now).unwrap();
+        assert_eq!(game.round_number(), 0);
+        let warmup = &game.board.rounds[0][0];
+        assert_eq!(warmup.name, target.name);
+        assert!(
+            warmup
+                .cells
+                .iter()
+                .all(|cell| target.questions.iter().any(|q| q.id == cell.question.id))
+        );
+        assert!(!game.topic_names().contains(&target.name.as_str()));
+        let row = game.board.rounds[1]
+            .iter()
+            .find(|row| row.name == reserve.name)
+            .unwrap();
+        assert!(row.single_answer);
+        assert_eq!(
+            row.cells
+                .iter()
+                .filter(|cell| matches!(cell.event, Some(Event::Double)))
+                .count(),
+            1
+        );
+        let ids: HashSet<_> = row.cells.iter().map(|cell| cell.question.id).collect();
+        assert!(
+            ids.iter()
+                .all(|id| reserve.questions.iter().any(|q| q.id == *id))
+        );
+        let bank = game
+            .board
+            .reserve
+            .iter()
+            .find(|(name, _)| name == &reserve.name)
+            .unwrap();
+        assert!(bank.1.iter().all(|q| !ids.contains(&q.id)));
+        assert!(
+            game.board
+                .final_bank()
+                .iter()
+                .all(|(name, _)| *name != target.name)
+        );
+    }
+
+    #[test]
+    fn warmup_replacement_respects_explicit_round_assignments() {
+        let mut pack = Draft::new("Темы по раундам".into());
+        pack.topic_mode = TopicMode::PerRound;
+        pack.rounds.truncate(2);
+        for (index, &round) in pack.rounds.iter().enumerate() {
+            for slot in 0..pack.topics_per_round + 1 {
+                let mut entry = topic(Some(round));
+                entry.name = format!("Раунд {index}, тема {slot}");
+                pack.topics.push(entry);
+            }
+        }
+        let board = Board::from_pack(pack);
+        let options = |i| {
+            board
+                .warmup_candidates
+                .iter()
+                .find(|candidate| candidate.position.is_some_and(|(round, _)| round == i))
+                .unwrap()
+        };
+        let first = options(0);
+        let second = options(1);
+        assert_eq!(first.replacements.len(), 1);
+        assert_eq!(second.replacements.len(), 1);
+        let mut settings = WarmupSettings {
+            enabled: true,
+            topic: Some(first.id),
+            counts: [1, 0, 0],
+            replacement: Some(second.replacements[0]),
+        };
+        assert!(!board.valid_warmup(&settings));
+        settings.replacement = Some(first.replacements[0]);
+        assert!(board.valid_warmup(&settings));
     }
 
     #[test]

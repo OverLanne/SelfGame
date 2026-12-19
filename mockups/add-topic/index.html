@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Запасная тема · Выбранное оформление</title>
+<style>
+*{box-sizing:border-box}
+body{background:#0b0b0d;color:#f1f1f4;font:15px/1.5 system-ui,sans-serif;margin:0}
+main{max-width:1370px;margin:auto;padding:clamp(14px,3vw,40px)}
+header,nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header{justify-content:space-between;border-bottom:1px solid #303036;padding-bottom:18px}
+h1{font-size:24px;margin:0;letter-spacing:-.04em}
+nav{padding:4px;border-radius:10px;border:1px solid #303036;background:#19191f;gap:3px}
+button{font:inherit;font-size:14px;color:#bcbcc6;background:none;border:1px solid transparent;padding:6px 12px;cursor:pointer;border-radius:6px}
+button[aria-pressed=true]{background:#272d54;color:#eff1ff;border-color:#5965a5}
+section{display:grid;grid-template-columns:minmax(0,742px);gap:22px}
+h2{font-size:17px;margin:24px 0 10px}
+span{color:#aebaff;margin-right:6px}
+img{width:100%;height:auto;display:block}
+a{display:block;border-radius:12px}a:hover{outline:1px solid #5965a5}
+p{color:#adaeb9;margin:12px 0 0;font-size:14px}
+@media(max-width:1000px){section{grid-template-columns:1fr;gap:0}article{max-width:742px;margin:auto;width:100%}img{width:auto;max-width:100%}}
+</style>
+<main>
+<header><h1>Запасная тема</h1><nav aria-label="Режим конструктора"><button data-mode="round">По раундам</button><button data-mode="pool">Общий пул</button></nav></header>
+<section>
+<article><h2>Выбранное оформление</h2><a><img alt="Кнопка добавления запасной темы в следующей ячейке"></a></article>
+</section>
+</main>
+<script>
+function select(mode){
+  document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)))
+  const image = document.querySelector('article a')
+  image.href = mode + '-selected.png'
+  image.firstElementChild.src = image.href
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>select(b.dataset.mode))
+select('round')
+</script>
+</html>

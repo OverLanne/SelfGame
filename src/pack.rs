@@ -285,6 +285,25 @@ fn bank_quota(mut quota: [usize; 3]) -> [usize; 3] {
 }
 
 impl Draft {
+    pub fn timed_photo_ids(&self) -> HashSet<&str> {
+        self.topics
+            .iter()
+            .chain(&self.warmup.topics)
+            .flat_map(|topic| &topic.questions)
+            .flat_map(|q| {
+                [
+                    (q.clip(false) != Default::default())
+                        .then_some(q.prompt_photo.as_deref())
+                        .flatten(),
+                    (q.clip(true) != Default::default())
+                        .then_some(q.answer_photo.as_deref())
+                        .flatten(),
+                ]
+            })
+            .flatten()
+            .collect()
+    }
+
     pub fn photo_ids(&self) -> std::collections::HashSet<&str> {
         self.topics
             .iter()
@@ -421,6 +440,33 @@ impl Draft {
 
     pub fn themes_ready(&self) -> bool {
         self.groups_ready(|_| true)
+    }
+
+    pub fn game_copy(mut self) -> Option<Self> {
+        let playable = self.playable_topics()?;
+        self.topics.retain(|topic| playable.contains(&topic.id));
+        self.warmup
+            .topics
+            .retain(|topic| !topic.hidden && !topic.name.trim().is_empty());
+        for topic in self.topics.iter_mut().chain(&mut self.warmup.topics) {
+            topic
+                .questions
+                .retain(|question| question.ready_for(topic.quiz_count));
+        }
+        self.warmup
+            .topics
+            .retain(|topic| !topic.questions.is_empty());
+        self.warmup.selected = self
+            .warmup
+            .selected
+            .filter(|id| self.warmup.topics.iter().any(|topic| topic.id == *id));
+        self.cursor = self.cursor.filter(|id| {
+            self.topics
+                .iter()
+                .chain(&self.warmup.topics)
+                .any(|topic| topic.questions.iter().any(|question| question.id == *id))
+        });
+        Some(self)
     }
 
     fn groups_ready(&self, include: impl Fn(&Topic) -> bool) -> bool {

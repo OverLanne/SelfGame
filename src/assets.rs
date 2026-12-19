@@ -7,9 +7,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
+    collections::HashMap,
+    fs::{File, Metadata},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 use tokio::io::AsyncReadExt;
 use tower::ServiceExt;
@@ -208,6 +211,66 @@ pub fn inspect(
     copy_and_hash(open(folder, id)?, std::io::sink(), MEDIA_LIMIT, check)
 }
 
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    inode: (u64, u64, i64, i64),
+}
+
+impl FileStamp {
+    fn of(meta: Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            size: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+type InspectedAssets = HashMap<PathBuf, (FileStamp, Media)>;
+static INSPECTED: OnceLock<Mutex<InspectedAssets>> = OnceLock::new();
+
+fn cached(path: &Path, stamp: Option<&FileStamp>) -> Option<Media> {
+    let stamp = stamp?;
+    let cache = INSPECTED.get_or_init(Mutex::default).lock().ok()?;
+    let (known, media) = cache.get(path)?;
+    (known == stamp).then(|| media.clone())
+}
+
+fn remember(path: PathBuf, stamp: Option<FileStamp>, media: &Media) {
+    let (Some(stamp), Ok(mut cache)) = (stamp, INSPECTED.get_or_init(Mutex::default).lock()) else {
+        return;
+    };
+    if cache.len() >= 8192 {
+        cache.clear();
+    }
+    cache.insert(path, (stamp, media.clone()));
+}
+
+pub fn inspect_cached(
+    folder: &Path,
+    id: &str,
+    check: &dyn Fn() -> Result<(), ApiError>,
+) -> Result<Media, ApiError> {
+    check()?;
+    let mut file = open(folder, id)?;
+    let path = folder.join(id);
+    let stamp = file.metadata().ok().and_then(FileStamp::of);
+    if let Some(media) = cached(&path, stamp.as_ref()) {
+        return Ok(media);
+    }
+    let media = copy_and_hash(&mut file, std::io::sink(), MEDIA_LIMIT, check)?;
+    if media.id == id && file.metadata().ok().and_then(FileStamp::of) == stamp {
+        remember(path, stamp, &media);
+    }
+    Ok(media)
+}
+
 pub fn media_type(folder: &Path, id: &str) -> Result<&'static str, ApiError> {
     let mut prefix = Vec::with_capacity(SIGNATURE_LIMIT);
     open(folder, id)?
@@ -224,11 +287,12 @@ pub fn install(
     check: &dyn Fn() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     let target = folder.join(&media.id);
-    if inspect(folder, &media.id, check).is_ok_and(|existing| existing == *media) {
+    if inspect_cached(folder, &media.id, check).is_ok_and(|existing| existing == *media) {
         return Ok(());
     }
     check()?;
-    incoming.persist(target).map_err(|_| storage())?;
+    let file = incoming.persist(&target).map_err(|_| storage())?;
+    remember(target, file.metadata().ok().and_then(FileStamp::of), media);
     Ok(())
 }
 
@@ -238,12 +302,20 @@ pub async fn serve(folder: &Path, id: &str, headers: &HeaderMap) -> Result<Respo
     }
     let path = folder.join(id);
     let file = tokio::fs::File::open(&path).await.map_err(|_| missing())?;
-    let mut signature = Vec::with_capacity(SIGNATURE_LIMIT);
-    file.take(SIGNATURE_LIMIT as u64)
-        .read_to_end(&mut signature)
-        .await
-        .map_err(|_| missing())?;
-    let content_type = mime(&signature)?.parse().map_err(|_| unsupported())?;
+    let content_type = if let Some(media) = cached(
+        &path,
+        file.metadata().await.ok().and_then(FileStamp::of).as_ref(),
+    ) {
+        media.mime.parse()
+    } else {
+        let mut signature = Vec::with_capacity(SIGNATURE_LIMIT);
+        file.take(SIGNATURE_LIMIT as u64)
+            .read_to_end(&mut signature)
+            .await
+            .map_err(|_| missing())?;
+        mime(&signature)?.parse()
+    }
+    .map_err(|_| unsupported())?;
     let request = Request::builder()
         .body(Body::empty())
         .map_err(|_| storage())?;

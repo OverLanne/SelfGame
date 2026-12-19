@@ -11,7 +11,7 @@ export function useTopicDrag(
   onBeforeUnmount(() => cancel?.())
 
   async function move(grid: HTMLElement, from: number, to: number, keyboard = false) {
-    if (from === to || !grid.children[to]) return
+    if (from === to || !grid.children[to]?.classList.contains('topic-slot')) return
     // Rows outside the moved interval keep their positions.
     const rows = Array.from(grid.children).slice(Math.min(from, to), Math.max(from, to) + 1) as HTMLElement[]
     const before = new Map<string, DOMRect>()

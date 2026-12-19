@@ -18,6 +18,69 @@ async function serveHost(page, home) {
   })
 }
 
+test('Серверный прогресс отменяет таймер передачи ZIP, даже если браузер пропустил окончание отправки', { timeout: 10000 }, async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  page.setDefaultTimeout(3000)
+  const home = {
+    role: 'host', roomId: 'room', hostName: 'Ведущий', players: [], game: null, packName: '', revision: 1,
+  }
+  await serveHost(page, home)
+  await page.addInitScript(() => {
+    const schedule = window.setTimeout.bind(window)
+    window.setTimeout = (fn, delay, ...args) => schedule(fn, delay === 35000 ? 750 : delay, ...args)
+    const send = XMLHttpRequest.prototype.send
+    XMLHttpRequest.prototype.send = function (body) {
+      if (body instanceof File) {
+        this.upload.onload = null
+        this.upload.onprogress = null
+      }
+      return send.call(this, body)
+    }
+  })
+  const ready = Promise.withResolvers()
+  const preparing = Promise.withResolvers()
+  const foreign = Promise.withResolvers()
+  const complete = Promise.withResolvers()
+  t.after(() => complete.resolve())
+  await page.routeWebSocket('**/live?*', socket => {
+    const snapshot = payload => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload }))
+    snapshot(home)
+    ready.resolve(socket)
+  })
+  await page.route('**/api/v1/rooms', async route => {
+    const socket = await ready.promise
+    const importOperationId = route.request().headers()['x-selfgame-import']
+    socket.send(JSON.stringify({
+      v: 1, kind: 'snapshot', payload: { ...home, revision: 2,
+        importOperationId: 'c937153b-9a05-480e-a3a3-f10d4301708b', importProgress: [76, null, null] },
+    }))
+    await foreign.promise
+    socket.send(JSON.stringify({
+      v: 1, kind: 'snapshot', payload: { ...home, revision: 3, importOperationId, importProgress: [77, null, null] },
+    }))
+    preparing.resolve()
+    await complete.promise
+    return route.fulfill({ status: 201, json: { ...home, packName: 'Готовый пак', revision: 4 } })
+  })
+  await page.goto('http://localhost/')
+  await page.getByRole('heading', { name: 'Игровой пак', exact: true }).waitFor()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'pack.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture'),
+  })
+  await page.waitForTimeout(100)
+  assert.equal(await page.locator('.upload-ticket').getByText('76%', { exact: true }).isVisible(), false)
+  foreign.resolve()
+  await preparing.promise
+  await page.locator('.upload-ticket').getByText('77%', { exact: true }).waitFor()
+  // Let the upload inactivity timer expire while the server holds its response.
+  await page.waitForTimeout(950)
+  assert.equal(await page.locator('.upload-ticket').getByText('77%', { exact: true }).isVisible(), true)
+  complete.resolve()
+  await page.getByRole('heading', { name: 'Готовый пак', exact: true }).waitFor()
+})
+
 test('Игрок возвращается в лобби после потери сети при первом входе и при ошибочном offline', { timeout: 30_000 }, async () => {
   const browser = await chromium.launch()
   try {
@@ -443,13 +506,34 @@ test('Заставка, торги и вопрос меняются без по�
       specialIntro: { kind: 'auction', topic: 'Музыка', points: 100, recipient: null } },
   }
   let socket
+  let advanceCount = 0
   await serveHost(page, home)
-  await page.routeWebSocket('**/live?*', ws => { socket = ws })
+  await page.routeWebSocket('**/live?*', ws => {
+    socket = ws
+    ws.onMessage(message => {
+      if (JSON.parse(message).type === 'phase.advance') advanceCount++
+    })
+  })
   await page.goto('http://localhost/')
   await page.locator('.special-intro').getByText('Стартовая цена').waitFor()
   const show = (phase, data) => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: {
     ...home, revision: ++home.revision, game: { ...base, phase, phaseId: phase, remainingMs: null, ...data },
   } }))
+  show('round')
+  await page.getByRole('heading', { name:'Раунд 1', exact:true }).waitFor()
+  const pause = page.getByRole('button', { name:'Пауза', exact:false })
+  await pause.focus()
+  assert.equal(await page.evaluate(() => document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', { key:'ArrowRight', bubbles:true, cancelable:true }),
+  )), true)
+  assert.equal(await page.evaluate(() => document.body.dispatchEvent(
+    new KeyboardEvent('keydown', { key:'a', bubbles:true, cancelable:true }),
+  )), true)
+  assert.equal(advanceCount, 0)
+  await pause.blur()
+  assert.equal(await page.evaluate(() => document.body.dispatchEvent(
+    new KeyboardEvent('keydown', { key:'ArrowRight', bubbles:true, cancelable:true }),
+  )), false)
   show('auction', { remainingMs: 10000, event: { topic: 'Музыка', points: 100, bids: [] } })
   await page.locator('.auction-body').waitFor()
   assert.equal(await page.locator('.special-intro').count(), 0)
@@ -466,6 +550,185 @@ test('Заставка, торги и вопрос меняются без по�
   show('finished')
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   assert.deepEqual(await totals(), ['1200', '900', '500', '-100'])
+})
+
+test('Ведущий сохраняет скрытый ответ при переходе фаз и получает обычный вид на следующем вопросе', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  page.setDefaultTimeout(4000)
+  const question = { prompt:'Первый вопрос', answer:'Первый ответ', topic:'Тест', points:100 }
+  const game = {
+    phase:'reading', phaseId:'reading', round:1, rounds:1,
+    boardPosition:{ row:0, column:0, count:2 }, remainingMs:8000, question,
+    settings:{ read:8, buzz:10, answer:10 }, scores:{},
+  }
+  const home = { role:'host', roomId:'room', packName:'Тест', hostName:'Ведущий', players:[], revision:1, game }
+  let socket
+  await serveHost(page, home)
+  await page.routeWebSocket('**/live?*', ws => { socket = ws })
+  await page.goto('http://localhost/')
+  const send = payload => socket.send(JSON.stringify({ v:1, kind:'snapshot', payload:{
+    ...home, revision:++home.revision, game:{ ...game, ...payload },
+  } }))
+  const answer = page.locator('.host-answer')
+  await answer.getByText('Первый ответ', { exact:true }).waitFor()
+  await answer.getByRole('button', { name:'Скрыть ответ у ведущего' }).click()
+  send({ phase:'buzz', phaseId:'buzz' })
+  await page.getByRole('progressbar', { name:'До конца приёма сигналов' }).waitFor()
+  await answer.getByText('Скрыт', { exact:true }).waitFor()
+  assert.equal(await answer.getByText('Первый ответ', { exact:true }).count(), 0)
+  send({ phaseId:'next', boardPosition:{ ...game.boardPosition, column:1 },
+    question:{ ...question, prompt:'Второй вопрос', answer:'Второй ответ' } })
+  await answer.getByText('Второй ответ', { exact:true }).waitFor()
+})
+
+async function openWarmupSettings(browser, context) {
+  const page = await browser.newPage(context)
+  page.setDefaultTimeout(4000)
+  const home = {
+    role:'host', roomId:'room', packName:'Тест', hostName:'Ведущий', players:[], revision:1,
+    game:{
+      phase:'lobby', phaseId:'lobby', round:1, rounds:1, eventCapacity:20, roundQuestions:20,
+      settings:{ prepare:3, read:8, buzz:10, answer:10, cats:0, auctions:0, riskFree:0, finalEnabled:true },
+      warmupTopics:[
+        { id:'free-a', name:'Кино', counts:[10,3,3] },
+        { id:'free-b', name:'Музыка', counts:[3,3,3], doublePoints:true },
+        { id:'board', name:'Города и достопримечательности разных стран', counts:[3,3,3], round:1, replacementIndices:[0,1] },
+      ],
+    },
+  }
+  await serveHost(page, home)
+  await page.route('**/api/v1/host/network', route => route.fulfill({ json:{ origin:'http://localhost' } }))
+  const sent = []
+  await page.routeWebSocket('**/live?*', ws => {
+    ws.onMessage(message => sent.push(JSON.parse(message)))
+    ws.send(JSON.stringify({ v:1, kind:'snapshot', payload:home }))
+  })
+  await page.goto('http://localhost/')
+  await page.getByRole('button', { name:'Настройки лобби' }).click()
+  await page.getByText('Разминка и финал', { exact:true }).click()
+  await page.getByRole('switch', { name:'Провести разминку' }).click()
+  return { page, sent }
+}
+
+test('Тему с поля можно сохранить для разминки только после подтверждения свободной замены', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const { page, sent } = await openWarmupSettings(browser)
+  const topic = page.getByLabel('Тема разминки', { exact:true })
+  await topic.selectOption('board')
+  const save = page.getByRole('button', { name:'Сохранить', exact:true })
+  assert.ok(await save.isDisabled())
+  await page.getByLabel('Тема на замену').selectOption('free-b')
+  await page.getByText('На её место встанет «Музыка».', { exact:false }).waitFor()
+  await page.getByRole('button', { name:'Подтвердить замену темы' }).click()
+  assert.ok(await save.isEnabled())
+  await page.getByRole('button', { name:'Подробная настройка' }).click()
+  await page.getByRole('button', { name:'Тема', exact:true }).click()
+  await page.getByText('Замена подтверждена.', { exact:false }).waitFor()
+  await page.getByRole('button', { name:'Применить', exact:true }).click()
+  await save.click()
+  await page.getByRole('dialog').waitFor({ state:'hidden' })
+  const command = sent.find(message => message.type === 'room.settings')
+  assert.deepEqual(command?.payload.warmup, { enabled:true, topic:'board', counts:[3,3,3], replacement:'free-b' })
+})
+
+test('Дорожка сохраняет положение окна и кнопок на телефоне, состав анимируется и сохраняется', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  for (const width of [320, 360, 390]) {
+    const { page, sent } = await openWarmupSettings(browser, {
+      ...devices['iPhone 13'], viewport:{ width, height:640 },
+      reducedMotion:width === 320 ? 'no-preference' : 'reduce',
+    })
+    const dialog = page.getByRole('dialog')
+    const button = name => dialog.getByRole('button', { name, exact:true })
+    const geometry = () => dialog.evaluate(dialog => {
+      const { x, y, width, height } = dialog.getBoundingClientRect()
+      const footer = dialog.querySelector('.host-actions').getBoundingClientRect()
+      return { x, y, width, height, footerY:footer.y, scrollY:window.scrollY }
+    })
+    const initial = await geometry()
+    if (width === 320) {
+      await button('К разделам настроек').click()
+      await dialog.getByText('Особые события', { exact:true }).click()
+      await dialog.getByText('Победитель торгов отвечает за свою ставку.', { exact:false }).waitFor()
+      assert.equal(await dialog.getByRole('tooltip').count(), 0)
+      await button('К разделам настроек').click()
+      await dialog.getByText('Разминка и финал', { exact:true }).click()
+    }
+    await button('К раундам →').click()
+    await dialog.getByRole('heading', { name:'Основные раунды' }).waitFor()
+    assert.deepEqual(await geometry(), initial)
+    await button('К финалу →').click()
+    await dialog.getByRole('switch', { name:'Провести финал' }).uncheck()
+    assert.deepEqual(await geometry(), initial)
+    await button('← К раундам').click()
+    await button('Разминка').click()
+    await dialog.getByLabel('Тема разминки').selectOption('board')
+    await dialog.getByLabel('Тема на замену').selectOption('free-b')
+    assert.deepEqual(await geometry(), initial)
+    await button('Подтвердить замену темы').click()
+    await button('Подробная настройка').click()
+    assert.equal(await button('Состав').getAttribute('aria-pressed'), 'true')
+    assert.deepEqual(await geometry(), initial)
+    await button('Тема').click()
+    await dialog.getByLabel('Тема разминки').selectOption('free-a')
+    await button('Состав').click()
+    const grid = dialog.locator('.warmup-question-grid svg')
+    const picker = dialog.getByRole('group', { name:'Лёгкие', exact:true })
+    assert.equal(await picker.getByRole('button').count(), 11)
+    assert.equal(await picker.evaluate(el => el.scrollLeft), 0)
+    assert.equal(await picker.evaluate(el => getComputedStyle(el).scrollbarWidth), 'none')
+    assert.equal(await grid.locator('rect').count(), 9)
+    await button('Лёгкие · 4').click()
+    if (width === 320) {
+      await grid.locator('path').first().waitFor({ state:'attached' })
+      await grid.locator('path').first().waitFor({ state:'detached' })
+    }
+    assert.equal(await grid.locator('rect').count(), 10)
+    await page.waitForFunction(() => {
+      const picker = document.querySelector('.warmup-quantity[aria-label="Лёгкие"]')
+      const button = picker?.querySelector('[aria-pressed="true"]')
+      return button && picker.scrollLeft > 0 &&
+        Math.abs(button.offsetLeft - picker.scrollLeft + button.offsetWidth / 2 - picker.clientWidth / 2) <= 2
+    })
+    await button('Лёгкие · 4').press('End')
+    assert.equal(await button('Лёгкие · 10').getAttribute('aria-pressed'), 'true')
+    await dialog.getByText('16 вопросов', { exact:true }).waitFor()
+    assert.deepEqual(await geometry(), initial)
+    await button('Применить').click()
+    await dialog.getByText('16 вопросов', { exact:true }).waitFor()
+    assert.deepEqual(await geometry(), initial)
+    await button('Сохранить').click()
+    await dialog.waitFor({ state:'hidden' })
+    const command = sent.find(message => message.type === 'room.settings')
+    assert.deepEqual(command?.payload.warmup, { enabled:true, topic:'free-a', counts:[10,3,3], replacement:null })
+    assert.equal(command?.payload.finalEnabled, false)
+    await page.close()
+  }
+})
+
+test('Шкала без видимой полосы прокручивается колесом и горизонтальным жестом', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const { page } = await openWarmupSettings(browser, { reducedMotion:'reduce' })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Тема разминки').selectOption('free-a')
+  await dialog.getByRole('button', { name:'Подробная настройка' }).click()
+  const picker = dialog.getByRole('group', { name:'Лёгкие', exact:true })
+  await picker.hover()
+  const position = () => dialog.locator('.menu-content').evaluate(el => el.scrollTop)
+  const before = await position()
+  const selector = '.warmup-quantity[aria-label="Лёгкие"]'
+  await page.mouse.wheel(0, 48)
+  await page.waitForFunction(selector => document.querySelector(selector).scrollLeft >= 47, selector)
+  const scrolled = await picker.evaluate(el => el.scrollLeft)
+  await page.mouse.wheel(-30, 0)
+  await page.waitForFunction(({selector, scrolled}) => document.querySelector(selector).scrollLeft < scrolled, { selector, scrolled })
+  assert.equal(await position(), before)
+  assert.equal(await picker.getByRole('button', { name:'Лёгкие · 3' }).getAttribute('aria-pressed'), 'true')
 })
 
 async function openDisplayScenario(t) {
@@ -562,7 +825,7 @@ test('Общий экран показывает ставку, билет, об�
   assert.equal(await spent.locator('.spent-price').textContent(), '300')
   assert.equal(await page.locator('.flight-row .dealt-solution').count(),1)
   assert.ok(await page.locator('.game-board').evaluate(panel =>
-    panel.getAnimations().some(a=>a.effect.getKeyframes().some(frame=>frame.height))))
+    panel.getAnimations().some(a=>a.effect.getKeyframes().some(frame=>frame.minHeight))))
   const mark = await spent.evaluate(async cell => {
     const stroke = cell.querySelector('path').getAnimations()[0]
     const delay = stroke.effect.getTiming().delay
@@ -611,6 +874,75 @@ test('Общий экран меняет вложение вместе с тек
   assert.match(await page.locator('.display-question-media img').getAttribute('src'), /media\/prompt/)
   await page.locator('.solution').getByText('Четыре').waitFor()
   assert.match(await page.locator('.display-question-media img').getAttribute('src'), /media\/answer/)
+})
+
+test('На широком коротком общем экране помещаются карточка, таймер и фото ответа', async t => {
+  const { page, show, question } = await openDisplayScenario(t)
+  await page.emulateMedia({ reducedMotion:'reduce' })
+  await page.route('**/media/**', route => route.fulfill({
+    contentType:'image/svg+xml',
+    body:'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1600"><rect width="1200" height="1600" fill="blue"/></svg>',
+  }))
+  const face = { ...question, prompt:'Сколько месяцев в году имеют 28 дней?' }
+  for (const viewport of [{ width:1536, height:820 }, { width:1920, height:730 }, { width:2560, height:900 }]) {
+    await page.setViewportSize(viewport)
+    show('reading', { question:face })
+    await page.locator('.read-dial').waitFor()
+    const deck = await page.locator('.display-deck').boundingBox()
+    const paper = await page.locator('.deck-paper').boundingBox()
+    const rail = await page.locator('.answer-rail').boundingBox()
+    const footer = await page.locator('.deck-paper footer').boundingBox()
+    const dialLabel = await page.locator('.read-dial > b').boundingBox()
+    assert.ok(paper.y + paper.height <= deck.y + deck.height + 1)
+    assert.ok(rail.y + rail.height <= deck.y + deck.height + 1)
+    assert.ok(footer.y + footer.height <= paper.y + paper.height)
+    assert.ok(dialLabel.y + dialLabel.height <= rail.y + rail.height)
+    assert.ok(deck.y + deck.height <= viewport.height)
+    show('buzz', { question:face })
+    await page.locator('.game-panel-head [role=progressbar]').waitFor()
+    const buzzFooter = await page.locator('.deck-paper footer').boundingBox()
+    assert.ok(buzzFooter.y + buzzFooter.height <= viewport.height)
+    show('review', { publicAnswer:true, question:{ ...face, answer:'Северный Ледовитый океан',
+      answerPhoto:'answer', answerMime:'image/png' } })
+    const image = page.locator('.display-question-media img')
+    await image.waitFor()
+    await image.evaluate(img => img.decode())
+    const answerPhoto = await image.boundingBox()
+    const card = await page.locator('.deck-paper').boundingBox()
+    assert.ok(card.x + card.width <= answerPhoto.x)
+    assert.ok(answerPhoto.y + answerPhoto.height <= viewport.height, JSON.stringify({ viewport, card, answerPhoto }))
+  }
+})
+
+test('Панели общего экрана вмещают своё содержимое при смене этапов', async t => {
+  const { page, show, base, question } = await openDisplayScenario(t)
+  await page.emulateMedia({ reducedMotion:'reduce' })
+  for (const viewport of [{ width:390, height:680 }, { width:1536, height:820 }]) {
+    await page.setViewportSize(viewport)
+    for (const [phase, patch, parts] of [
+      ['preparing', { question:undefined }, ['.question-preparation strong']],
+      ['cat', { question:undefined, event:{ topic:question.topic, points:100 } }, ['.cat-route', '.event-heading']],
+      ['auction', { question:undefined, event:{ topic:question.topic, points:100, bids:[['0',200]] } }, ['.auction-split', '.phase-timer']],
+      ['answer', { speaker:'0', remainingMs:8000 }, ['.answer-ticket .countdown', '.answer-ticket .coupon', '.deck-paper footer']],
+      ['reading', {}, ['.read-dial > b', '.deck-paper footer']],
+      ['reading', { paused:true }, ['.display-pause-card']],
+      ['field', { question:undefined, rows:[{ name:'Кино', cells:[100,200,300,400,500].map(points=>({ points, used:false })) }] }, ['.game-row']],
+    ]) {
+      show(phase, { ...base, ...patch })
+      await page.locator(parts[0]).waitFor()
+      const bounds = await page.locator('.display-round .game-board').evaluate((panel, selectors) => {
+        const outer = panel.getBoundingClientRect()
+        return selectors.map(selector => {
+          const el = panel.querySelector(selector)
+          if (!el) return [selector, false]
+          const inner = el.getBoundingClientRect()
+          return [selector, inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1 &&
+            inner.left >= outer.left - 1 && inner.right <= outer.right + 1]
+        })
+      }, parts)
+      assert.deepEqual(bounds, parts.map(selector => [selector,true]), `${phase} · ${viewport.width}px`)
+    }
+  }
 })
 
 test('Раздача следует за прокруткой и завершается при включении ограничения движения', async t => {

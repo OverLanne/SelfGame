@@ -2,13 +2,15 @@
 import { onMounted, ref } from 'vue'
 import { closeOnBackdrop, trackBackdropPress } from './dialogBackdrop'
 import { flyFolder } from './flyFolder'
+import type { MediaQuality } from './archiveTransfer'
 
-const props = defineProps<{ title: string; summary: string; picker: boolean; busy: boolean }>()
-const emit = defineEmits<{ close: []; save: [filename: string] }>()
+const props = defineProps<{ title: string; summary: string; picker: boolean; busy: boolean; game?: boolean }>()
+const emit = defineEmits<{ close: []; save: [filename: string, quality: MediaQuality] }>()
 const dialog = ref<HTMLDialogElement>()
 const form = ref<HTMLFormElement>()
 const base = (value: string) => value.trim().replace(/(\.zip)+$/i, '').trim() || 'pack'
 const name = ref(base(props.title))
+const quality = ref<MediaQuality>('compact')
 onMounted(() => dialog.value?.showModal())
 const leaving = ref(false)
 async function dismiss() {
@@ -32,7 +34,7 @@ defineExpose({
     <dialog ref="dialog" class="archive-cover" aria-labelledby="archive-title" @close="emit('close')"
       @cancel.prevent="!busy && dismiss()" @pointerdown="trackBackdropPress"
       @click="!busy && closeOnBackdrop($event, dismiss)">
-      <form ref="form" @submit.prevent="!busy && !leaving && emit('save', base(name) + '.zip')">
+      <form ref="form" @submit.prevent="!busy && !leaving && emit('save', base(name) + '.zip', game ? quality : 'original')">
         <div class="hero">
           <img class="art" src="./ArchiveFolder.svg" alt="">
           <h2 id="archive-title">{{ picker ? 'Сохранить архив' : 'Скачать архив' }}</h2>
@@ -46,6 +48,13 @@ defineExpose({
             <input id="archive-name" v-model="name" autocomplete="off" spellcheck="false" aria-describedby="archive-ext" @blur="name = base(name)">
             <span id="archive-ext">.zip</span>
           </div>
+          <label v-if="game" class="archive-quality">Качество медиа
+            <select v-model="quality" :disabled="busy">
+              <option value="compact">Компактное</option>
+              <option value="original">Исходное</option>
+            </select>
+            <small v-if="quality === 'compact'">Готовые компактные копии добавляются в ZIP. Остальные файлы сохраняются в исходном качестве.</small>
+          </label>
           <div class="hint">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/></svg>
             {{ picker ? 'Место сохранения выбирается в системном диалоге.' : 'Папку можно выбрать, если в браузере включён запрос места сохранения.' }}
@@ -61,6 +70,9 @@ defineExpose({
 </template>
 
 <style scoped>
+.archive-quality { display:grid; gap:5px; margin-top:12px }
+.archive-quality select { width:100% }
+.archive-quality small { font-size:12px }
 .archive-cover { max-width:none; width:min(568px,calc(100% - 32px)); max-height:calc(100dvh - 24px); border:1px solid #35353e; padding:0; border-radius:16px; background:#161619; box-shadow:0 24px 70px #000a }
 .archive-cover::backdrop { background:#08080bc0; backdrop-filter:blur(5px) }
 form { --pad:21px; --in:20px; --bt:113px; color:#f3f3f7; font:15px/1.45 system-ui,sans-serif }

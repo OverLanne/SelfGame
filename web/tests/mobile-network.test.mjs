@@ -71,7 +71,7 @@ async function startServer(t) {
   const exited = once(server, 'exit')
   cleanup.push(async () => { server.kill(); await exited })
   const url = await waitForHost(server)
-  return { url, cleanup }
+  return { url, cleanup, data }
 }
 
 test('Десять мобильных игроков синхронизируются при задержке и обрывах', { timeout: 150_000 }, async t => {
@@ -515,7 +515,11 @@ test('Фоновый импорт сохраняет открытый редак
   cleanup.push(() => browser.close())
   const page = await browser.newPage({ reducedMotion: 'reduce' })
   page.setDefaultTimeout(5000)
-  await page.addInitScript(() => { window.showSaveFilePicker = undefined })
+  await page.addInitScript(() => {
+    window.showSaveFilePicker = undefined
+    Reflect.deleteProperty(AbortSignal.prototype, 'throwIfAborted')
+    Reflect.deleteProperty(AbortSignal.prototype, 'reason')
+  })
   await page.goto(url.href)
   const button = name => page.getByRole('button', { name })
   await button('Конструктор').click()
@@ -670,6 +674,48 @@ test('Зависшая отправка ZIP останавливается, по
   await page.locator('.wizard-steps').waitFor()
   assert.equal(await page.evaluate(() => window.uploadAttempts), 2)
   assert.equal(await page.locator('.archive-modal').count(), 0)
+})
+
+test('Конструктор восстанавливает импорт по ID после потери событий отправки и ответа', { timeout: 15000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(() => {
+    const schedule = window.setTimeout.bind(window)
+    window.setTimeout = (fn, delay, ...args) => schedule(fn, delay === 35000 ? 750 : delay, ...args)
+    const send = XMLHttpRequest.prototype.send
+    XMLHttpRequest.prototype.send = function (body) {
+      if (body instanceof File) {
+        this.upload.onload = null
+        this.upload.onprogress = null
+      }
+      return send.call(this, body)
+    }
+  })
+  const created = Promise.withResolvers()
+  await page.route('**/api/v1/drafts/import', async route => {
+    const response = await route.fetch({ data: await readFile(pack) })
+    assert.equal(response.status(), 201)
+    const { draftId } = await response.json()
+    created.resolve({ draftId, id: route.request().headers()['x-selfgame-operation'] })
+    // The upstream request succeeded. The page never receives its response.
+    await route.abort('failed')
+  })
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор', exact: true }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  const { id, draftId } = await created.promise
+  await page.locator('.wizard-steps').waitFor()
+  assert.equal(await page.locator('.archive-panel [role=alert]').count(), 0)
+  const status = await page.request.get(url.origin + '/api/v1/drafts/import/' + id)
+  assert.equal((await status.json()).draft.draftId, draftId)
+  const retry = await page.request.post(url.origin + '/api/v1/drafts/import', {
+    headers: { 'X-SelfGame-Operation': id }, data: await readFile(pack),
+  })
+  assert.equal(retry.status(), 201)
+  assert.equal((await retry.json()).draftId, draftId)
 })
 
 async function mediaEditor(t, quiz = false, nativeDownload = false, slowWriter = false) {
@@ -1171,6 +1217,52 @@ test('Поздняя отмена не теряет ответ завершив�
   await host.locator('.upload-panel .upload-error').waitFor()
 })
 
+test('Кнопка добавления занимает место поля внутри сетки тем', { timeout: 20000 }, async t => {
+  const { url, cleanup } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(4000)
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор' }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await page.locator('.wizard-steps button').nth(1).click()
+  const add = page.locator('.topic-grid .add-topic')
+  const fields = page.locator('.topic-grid input')
+  const number = page.locator('#next-topic-number')
+  for (const pool of [false, true]) {
+    if (pool) await page.locator('.topic-mode button').last().click()
+    await page.locator(pool ? '.topic-grid.pool' : '.topic-grid:not(.pool)').waitFor()
+    for (const width of [1400, 981, 720, 375, 320]) {
+      await page.setViewportSize({ width, height: 800 })
+      const button = await add.boundingBox()
+      const field = await fields.last().boundingBox()
+      assert.equal(await number.innerText(), 'Тема ' + (await fields.count() + 1))
+      const caption = await number.boundingBox()
+      if (pool || width <= 520) {
+        assert.equal(caption.x, button.x)
+        assert.ok(caption.y + caption.height <= button.y)
+      } else {
+        assert.ok(caption.x + caption.width <= button.x)
+        assert.equal(caption.y + caption.height / 2, button.y + button.height / 2)
+      }
+      assert.equal(await add.evaluate(el => getComputedStyle(el).textAlign), 'center')
+      assert.ok(Math.abs(button.width - field.width) < 1)
+      assert.equal(button.height, field.height)
+      if (!pool) assert.equal(button.x, field.x)
+      assert.ok(await add.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    }
+    const count = await fields.count()
+    await page.locator('.topic-grip').last().press('ArrowDown')
+    await add.click()
+    await fields.nth(count).waitFor()
+    assert.equal(await fields.count(), count + 1)
+    assert.equal(await number.innerText(), 'Тема ' + (count + 2))
+    assert.equal(await fields.last().inputValue(), '')
+    assert.ok(await add.evaluate(el => el.closest('.topic-grid').lastElementChild.contains(el)))
+  }
+})
+
 test('Перенос тем сохраняет общий порядок для раунда и пула, отмена не записывает правку', { timeout: 20000 }, async t => {
   const { url, cleanup } = await startServer(t)
   const browser = await chromium.launch()
@@ -1269,19 +1361,20 @@ test('Перенос тем сохраняет общий порядок для 
   assert.deepEqual(await page.locator('.topic-card-name').allTextContents(), [c,b,a + '!',d])
 })
 
-test('Метки темы учитывают только медиа в вопросах и обновляются при переносе', async t => {
+test('Метки темы учитывают медиа на обеих сторонах и обновляются при переносе', async t => {
   const { page, answer, prompt, attach } = await mediaEditor(t)
   await attach(answer, 'blue')
   const list = page.locator('.selection-grid:not(.round-selection)')
   await page.locator('.back-to-matrix').click()
   await list.waitFor()
-  assert.equal(await list.locator('.topic-media').count(), 0)
+  await list.getByRole('img', { name: 'Фото · В ответах (1)', exact: true }).waitFor()
   await list.locator('button').first().click()
   await answer.locator('.attachment-swap').click()
   await prompt.locator('.attachment-thumb').waitFor()
   await page.locator('.back-to-matrix').click()
-  const photo = list.getByRole('img', { name: 'Фото · 1 вопрос' })
+  const photo = list.getByRole('img', { name: 'Фото · В вопросах (1)', exact: true })
   await photo.waitFor()
+  assert.equal(await list.getByRole('img', { name: /Фото.*В ответах/ }).count(), 0)
   await page.locator('.wizard-steps button').nth(1).click()
   await page.locator('.topic-mode').getByText('Общий пул').click()
   await page.locator('.favorite-count').waitFor()
@@ -1312,6 +1405,8 @@ test('Метки тем различают типы, считают вопрос
       Object.assign(topic.questions[i], { promptPhoto: 'file-' + i, promptMime })
     })
     add(mixed, 'image/jpeg', 'audio/wav', 'video/mp4', 'audio/ogg')
+    Object.assign(mixed.questions[0], { answerPhoto: 'solution', answerMime: 'video/webm' })
+    Object.assign(mixed.questions[1], { answerPhoto: 'audio-solution', answerMime: 'audio/mpeg' })
     add(audio, 'audio/mpeg')
     add(photos, undefined, 'image/png')
     Object.assign(text.questions[0], { answerPhoto: 'solution', answerMime: 'video/webm' })
@@ -1328,8 +1423,8 @@ test('Метки тем различают типы, считают вопрос
   await grid.waitFor()
   assert.deepEqual(await grid.locator('button').evaluateAll(cards => cards.map(card =>
     Array.from(card.querySelectorAll('.topic-media span'), mark => mark.title))), [
-    ['Аудио · 2 вопроса', 'Видео · 1 вопрос', 'Фото · 1 вопрос'],
-    ['Аудио · 1 вопрос'], ['Фото · 2 вопроса'], [],
+    ['Аудио · В вопросах (2) · В ответах (1)', 'Видео · В вопросах (1) · В ответах (1)', 'Фото · В вопросах (1)'],
+    ['Аудио · В вопросах (1)'], ['Фото · В вопросах (2)'], ['Видео · В ответах (1)'],
   ])
   for (const width of [1180, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 800 })
@@ -1388,8 +1483,8 @@ test('Без свободной темы разминка остаётся вы�
   await page.getByRole('button', { name: 'Настройки лобби' }).click()
   await page.getByText('Разминка и финал', { exact: true }).click()
   const toggle = page.getByRole('switch', { name: 'Провести разминку' })
-  await toggle.click()
-  await page.getByRole('alert').filter({ hasText: 'Недостаточно тем' }).waitFor()
+  assert.ok(await toggle.isDisabled())
+  await page.getByText('Добавьте в конструкторе тему в раздел «Разминка»', { exact: false }).waitFor()
   assert.equal(await toggle.isChecked(), false)
 })
 
@@ -1653,4 +1748,35 @@ test('Черновик с незаполненной запасной темой
   await button('Начать игру →').click()
   await button('Подтвердить и начать →').click()
   await page.getByRole('heading', { name: 'Раунд 1', exact: true }).waitFor()
+})
+
+test('Сохранённый черновик открывается в игре без ZIP, этапы связаны с ID операции', { timeout: 20000 }, async t => {
+  const { url, cleanup, data } = await startServer(t)
+  const browser = await chromium.launch()
+  cleanup.push(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Конструктор', exact: true }).click()
+  await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await page.locator('.wizard-steps button').nth(2).click()
+  await page.locator('.wizard-steps button').last().click()
+  const zipPosts = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/rooms') zipPosts.push(request)
+  })
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/play') && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Открыть в игре', exact: true }).click(),
+  ])
+  assert.equal(response.status(), 201)
+  const operationId = response.request().headers()['x-selfgame-operation']
+  assert.match(operationId, /^[0-9a-f-]{36}$/)
+  await page.locator('.host-lobby-roster').waitFor()
+  assert.equal(zipPosts.length, 0)
+  const entries = (await readFile(join(data, 'server.jsonl'), 'utf8')).trim().split('\n')
+    .map(line => JSON.parse(line))
+    .filter(record => record.data.operationId === operationId)
+  assert.deepEqual(entries.filter(record => record.event === 'operation.stage').map(record => record.data.stage),
+    ['accepted', 'reading_draft', 'checking_stored_media', 'building_board', 'saving_lobby', 'lobby_ready'])
+  assert.ok(entries.some(record => record.event === 'operation.end' && record.data.status === 201))
 })

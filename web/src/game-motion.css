@@ -122,7 +122,7 @@ main[data-special] :is(.clock-ring,.player-signal-ring):not(.expired) {
 :is(.game-row,.warmup-deck) .spent svg {width:1.35em;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-dasharray:1}
 .playing-surface .host-question .deck-card.question-stage {display:grid;align-content:stretch;justify-items:stretch;padding:12px 0 0;background:none;border:0;min-height:236px}
 .playing-surface .host-question .deck-paper h3 {max-inline-size:none;text-align:left;text-wrap:pretty}
-.playing-surface .player-question-card:has(.deck-card) {padding:0;background:none;border:0;min-width:0}
+.playing-surface .player-question-card {padding:0;background:none;border:0;min-width:0}
 .playing-surface .player-question-card .deck-paper {text-align:left}
 .playing-surface .player-question-card .deck-paper .answer-explanation {margin:0}
 .clock-ring {position:relative}
@@ -156,7 +156,7 @@ main[data-special] :is(.clock-ring,.player-signal-ring):not(.expired) {
 .display-round .preparation-board { container-type:inline-size;display:block }
 .display-round .preparation-board .game-panel-head {min-height:29px;margin-bottom:16px}
 .display-round .deck-opening { padding-top:4cqw }
-.display-round .interlude {min-height:42cqw}
+.display-round .interlude {min-height:clamp(225px,45vh,450px)}
 .display-stage.event-option {isolation:isolate}
 .display-round .deck-opening:before,.display-round .deck-opening:after {content:none}
 .player-remote .interlude {min-height:244px}
@@ -241,7 +241,7 @@ main[data-special=risk] :is(.host-round,.player-round-screen,.host-round .deck-c
   .player-board .game-board {gap:4px}
 }
 .dealt-solution {position:absolute;inset:0}
-.round-columns>.game-board:has(.game-row) {align-content:start;grid-auto-rows:max-content}
+.round-columns>.field-board {align-content:start;grid-auto-rows:max-content}
 .round-columns>.preparation-board {align-content:start}
 
 .host-round .round-side-panel {display:grid;gap:12px;align-self:start;min-width:0}
