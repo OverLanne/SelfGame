@@ -144,26 +144,75 @@ const finalDescriptions:Record<FinalMode,string> = {
   blitz:'Игроки распределяют ставку между тремя вопросами по 20 секунд. Заранее заданный вопрос сыграет третьим.',
   duel:'После обычного финала при разрыве до 100 очков лидеры играют на скорость за 200 очков. Нужен ещё один вопрос.',
 }
-const finalConfig = computed<FinalConfig>(() => draft.value?.draft.finalConfig ?? { source:'reserve', mode:'classic', hints:['','',''] })
+const finalConfig = computed<FinalConfig>(() => {
+  const config = draft.value?.draft.finalConfig
+  return { mode: config?.mode ?? 'classic', hints: config?.hints ?? ['','',''], source: config?.source ?? 'reserve' }
+})
 const activeTopics = computed(() => availableTopics.value.filter(item => !item.hidden))
 const selectedTopic = computed(() => activeTopics.value.find(t => t.questions.some(q=>q.specialFinal)))
 const selectedFinal = computed(() => selectedTopic.value?.questions.find(q=>q.specialFinal))
-const finalSource = computed(() => finalConfig.value.source === 'reserve' && selectedFinal.value ? 'existing' : finalConfig.value.source)
+const finalSource = computed(() => {
+  if (finalConfig.value.source !== 'reserve') return finalConfig.value.source
+  if (selectedFinal.value) return 'existing'
+  // Older drafts can have hints mode without a question assigned.
+  return finalConfig.value.mode === 'hints' ? 'unset' : 'reserve'
+})
 const finalSources = {reserve:'Случайный',pack:'Один на пак',topics:'По темам'} as const
 const finalEditor = ref<'pack'|'topic'|'existing'>()
+const wizardStep = computed(() => finalEditor.value && finalEditor.value !== 'topic' ? Step.Final : step.value)
 const finalTab = ref(0)
+const questionLayout = ref<HTMLElement>()
+let parentScroll = 0
+let parentQuestionId: string | undefined
+
+// Keep the stepper and the topic heading stationary. Only the changed panes move.
+watch([finalEditor, finalTab], async ([kind, tab], [previous, oldTab], onCleanup) => {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const layout = questionLayout.value
+  const height = layout?.offsetHeight
+  const animations: Animation[] = []
+  let cancelled = false
+  onCleanup(() => {
+    cancelled = true
+    animations.forEach(animation => animation.cancel())
+  })
+  await nextTick()
+  const next = questionLayout.value
+  if (cancelled || !next) return
+  const entering = kind !== previous ? !!kind : tab > oldTab
+  const timing = { duration: 210, easing: 'cubic-bezier(.2,.7,.2,1)' }
+  const panes = kind !== previous ? ':scope > section, aside > :not(h2)' : ':scope > section'
+  for (const pane of Array.from(next.querySelectorAll(panes))) {
+    animations.push(pane.animate([
+      { opacity: .25, translate: (entering ? 10 : -10) + 'px 0' },
+      { opacity: 1, translate: '0 0' }
+    ], { ...timing, id: 'final-pane' }))
+  }
+  if (layout === next && height && height !== next.offsetHeight && innerWidth > 670 && (kind || !parentScroll)) {
+    animations.push(next.animate([
+      { height: height + 'px', overflow: 'clip' },
+      { height: next.offsetHeight + 'px', overflow: 'clip' }
+    ], timing))
+  }
+})
 const finalTabs = ['Вопрос','Подсказка 1','Подсказка 2','Подсказка 3']
 const hintInputs = ref<FinalConfig['hints']>(['','',''])
 const packCard = computed(() => draft.value?.draft.finalTopic?.questions[0])
 const topicCard = (item?:Topic) => item?.questions.find(q=>q.finalHints)
-const finalReady = (card?:Question) => !!card?.prompt.trim() && !!card.answer.trim() &&
+const finalQuestionComplete = (card?: Question) => complete(card, card?.specialFinal ? selectedTopic.value : null)
+const finalReady = (card?:Question) => !!card && finalQuestionComplete(card) &&
   (finalConfig.value.mode !== 'hints' || !!(card.finalHints ?? finalConfig.value.hints).every(h=>h.trim()))
+const topicFinalReady = computed(() => finalReady(topicCard(topic.value)))
+const finalInputReady = computed(() => complete({
+  prompt: prompt.value, answer: answer.value, quiz: { options: options.value, correct: correct.value }
+}))
 const readyFinals = computed(() => activeTopics.value.filter(t=>finalReady(topicCard(t))).length)
 const finalCard = computed(() => finalSource.value === 'pack' ? packCard.value : selectedFinal.value)
 const finalHintCount = computed(() => (finalSource.value === 'pack'
   ? packCard.value?.finalHints : finalConfig.value.hints)?.filter(h => h.trim()).length ?? 0)
 const finalSummary = computed(() => {
   if(finalSource.value==='topics')return 'По темам · '+readyFinals.value+' из '+activeTopics.value.length
+  if(finalSource.value==='unset')return 'Выберите вопрос для трёх подсказок'
   if(finalSource.value==='reserve')return 'Случайный вопрос из резерва'
   return finalCard.value?.prompt || 'Финальный вопрос не заполнен'
 })
@@ -172,34 +221,63 @@ const topic = computed<Topic|undefined>(() => {
   const item = availableTopics.value.find(item => item.id === topicId.value)
   return item && finalEditor.value==='topic' ? {...item,quizCount:0} : item
 })
-function saveFinal(mode:FinalMode, source:FinalSource=finalConfig.value.source) {
-  if (finalConfig.value.mode === mode && finalConfig.value.source === source) return
-  return patch('setFinalConfig', {mode,source,hints:finalConfig.value.hints})
+async function saveFinal(mode: FinalMode, source: FinalSource = finalConfig.value.source) {
+  if (finalConfig.value.mode === mode && finalConfig.value.source === source) return true
+  if (!await patch('setFinalConfig', { mode, source, hints: finalConfig.value.hints })) return false
+  if (draft.value?.draft.finalConfig?.source !== source) {
+    error.value = 'Сервер не сохранил источник вопроса. Перезапустите сервер с новой сборкой и обновите страницу.'
+    return false
+  }
+  return true
 }
-async function selectSource(source:FinalSource) {
-  if(source==='reserve' && selectedFinal.value) {
-    await patch('setFinalQuestion',{questionId:null})
-  } else await saveFinal(finalConfig.value.mode,source)
+async function selectSource(source: FinalSource) {
+  if (source !== 'reserve') return saveFinal(finalConfig.value.mode, source)
+  const needsClassic = finalConfig.value.mode === 'hints'
+  const clearsHints = selectedFinal.value && finalConfig.value.hints.some(h => h.trim())
+  if (needsClassic || clearsHints) {
+    const confirmed = await askConfirmation({
+      title: needsClassic ? 'Перейти к классическому финалу?' : 'Выбрать случайный вопрос?',
+      message: (needsClassic ? 'Для трёх подсказок нужен заранее заданный вопрос. В классическом финале игра выберет случайный вопрос из резерва.' : 'Режим финала сохранится.') +
+        (selectedFinal.value ? ' Отметка особого вопроса будет снята, а его подсказки удалены.' : ' Подготовленные карточки и подсказки сохранятся.'),
+      remove: needsClassic ? 'Перейти к классическому' : 'Выбрать случайный',
+      primary: !selectedFinal.value,
+    })
+    if (!confirmed) return
+  }
+  if (!selectedFinal.value) return saveFinal(needsClassic ? 'classic' : finalConfig.value.mode, 'reserve')
+  if (needsClassic && !await saveFinal('classic')) return
+  return patch('setFinalQuestion', { questionId: null })
 }
 async function editFinal(kind:'pack'|'topic'|'existing') {
   if (kind === 'topic' && !await saveQuestion()) return
   if (kind==='pack') topicId.value = draft.value?.draft.finalTopic?.id ?? newId()
   if (kind==='existing' && selectedTopic.value) topicId.value = selectedTopic.value.id
+  parentQuestionId = kind === 'topic' ? current.value?.question?.id : undefined
+  parentScroll = window.scrollY
   finalEditor.value=kind
   selection.value=null
   step.value=Step.Questions
   finalTab.value=0
   loadFields()
-  window.scrollTo(0,0)
+  await nextTick()
+  document.querySelector<HTMLElement>('.question-path')?.focus({ preventScroll: true })
+  if (parentScroll) window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
 }
 async function leaveFinal() {
-  if(!await saveQuestion())return
-  const fromTopic=finalEditor.value==='topic'
-  finalEditor.value=undefined
-  if(fromTopic) loadFields()
-  else step.value=Step.Final
+  const editor = finalEditor.value
+  if (!editor || !await saveQuestion() || editor !== finalEditor.value) return
+  const fromTopic = editor === 'topic'
+  finalEditor.value = undefined
+  if (fromTopic) {
+    // The parent question may have moved or disappeared in a newer server revision.
+    const index = parentQuestionId ? slots.value.findIndex(slot => slot.question?.id === parentQuestionId) : -1
+    slotIndex.value = index >= 0 ? index : Math.max(0, Math.min(slotIndex.value, slots.value.length - 1))
+    if (!current.value) selection.value = questionRoot.value
+    loadFields()
+  } else step.value = Step.Final
   await nextTick()
-  document.querySelector<HTMLElement>(fromTopic ? '.topic-final-open' : '.final-edit')?.focus()
+  document.querySelector<HTMLElement>(fromTopic ? '.topic-final-open' : '.final-edit')?.focus({ preventScroll: true })
+  window.scrollTo(0, parentScroll)
 }
 function finalPayload(){
   return finalEditor.value && finalEditor.value!=='existing'
@@ -276,6 +354,7 @@ interface Confirmation {
   message: string
   keep?: string
   remove?: string
+  primary?: boolean
   rounds?: { number: number; names: string[]; questions: number }[]
 }
 const confirmation = ref<Confirmation & { settle: (accepted: boolean) => void }>()
@@ -313,7 +392,7 @@ function resolveConfirmation(accepted: boolean) {
   current?.settle(accepted)
 }
 
-function complete(question?: Question, item = topic.value) {
+function complete(question?: Pick<Question, "prompt" | "answer" | "quiz">, item: Topic | null | undefined = topic.value) {
   if (!question?.prompt.trim() || !question.answer.trim()) return false
   if (!item?.quizCount) return true
   const quiz = question.quiz
@@ -909,9 +988,12 @@ async function saveRounds() {
 
 async function go(target: number) {
   if (!draft.value || (saving.value && step.value !== Step.Topics)) return
+  if (finalEditor.value && target === wizardStep.value) return leaveFinal()
   if (step.value === Step.Topics && (!await flushTopicNames() || !await compactTopics())) return
   if (step.value === Step.Rounds && target > Step.Rounds && !await saveRounds()) return
   if (step.value === Step.Questions && !await saveQuestion()) return
+  const fromChild = !!finalEditor.value
+  finalEditor.value = undefined
   if ((target === Step.Questions && !canEditQuestions.value) || (target === Step.Review && !draft.value.themesReady)) {
     error.value = 'Заполните обязательные темы и проверьте, что названия не повторяются.'
     step.value = Step.Topics
@@ -924,7 +1006,7 @@ async function go(target: number) {
   error.value = ''
   const leavingFinal = step.value === Step.Final
   step.value = target
-  if (leavingFinal || target === Step.Final) window.scrollTo(0, 0)
+  if (fromChild || leavingFinal || target === Step.Final) window.scrollTo(0, 0)
 }
 
 async function choose(topicKey: string, index: number) {
@@ -1602,11 +1684,11 @@ async function close() {
   </section>
   <section v-else class="builder workspace" :class="{ 'matrix-pool-screen': step === Step.Review && matrix && pooled }">
     <button type="button" class="library-link" :disabled="saving && step !== Step.Topics" @click="close">← К списку паков</button>
-    <nav v-if="!finalEditor" class="steps wizard-steps" aria-label="Шаги конструктора">
-      <button v-for="(label, index) in stages" :key="label" :class="{ current: index === step, done: index < step }"
-        :aria-current="index === step ? 'step' : undefined"
+    <nav class="steps wizard-steps" aria-label="Шаги конструктора">
+      <button v-for="(label, index) in stages" :key="label" :class="{ current: index === wizardStep, done: index < wizardStep }"
+        :aria-current="index === wizardStep ? 'step' : undefined"
         :disabled="(saving && step !== Step.Topics) || (index === Step.Review && step !== Step.Review && !(step === Step.Questions && selection === questionRoot)) || (index === Step.Questions && !canEditQuestions) || (index === Step.Review && !draft.themesReady) || (index > Step.Rounds && !title.trim())" @click="go(index)">
-        <span class="step-number">{{ index < step ? '✓' : index + 1 }}</span>{{ label }}
+        <span class="step-number">{{ index < wizardStep ? '✓' : index + 1 }}</span>{{ label }}
       </button>
     </nav>
     <div class="builder-head">
@@ -1668,7 +1750,6 @@ async function close() {
         </div>
       </section>
       <div class="size-footer">
-        <small>В каждой теме нужны ещё 2 сложных вопроса в резерв.</small>
         <button v-if="draft.playableCount" type="button" :disabled="openingGame || saving" @click="playDraft">
           {{ openingGame ? 'Подготавливаем лобби…' : 'Открыть в игре' }}
         </button>
@@ -1681,7 +1762,7 @@ async function close() {
           <strong id="final-heading"><UiIcon name="star"/>Финал</strong>
           <div class="segmented final-modes" role="group" aria-label="Режим финала">
             <button v-for="(label,mode) in finalModes" :key="mode" type="button" :aria-pressed="finalConfig.mode===mode"
-              :disabled="saving" @click="saveFinal(mode,mode==='hints' && finalSource==='reserve' ? 'pack' : finalConfig.source)">{{ label }}</button>
+              :disabled="saving" @click="saveFinal(mode,mode==='hints' && finalConfig.source==='reserve' && !selectedFinal ? 'pack' : finalConfig.source)">{{ label }}</button>
           </div>
           <p class="final-description">{{ finalDescriptions[finalConfig.mode] }}</p>
           <div v-if="finalConfig.mode === 'hints'" class="final-timeline" aria-label="Множитель ставки">
@@ -1694,15 +1775,16 @@ async function close() {
           <div class="final-label">
             <strong id="final-source-label">Финальный вопрос</strong>
             <small v-if="finalSource==='topics'">Готово финальных карточек · {{ readyFinals }} из {{ activeTopics.length }}</small>
-            <small v-else-if="finalSource!=='reserve'" :class="{good:finalReady(finalCard)}">
+            <small v-else-if="finalSource==='pack' || finalSource==='existing'" :class="{good:finalReady(finalCard)}">
               <UiIcon v-if="finalReady(finalCard)" name="completed"/>
               {{ !finalCard?.prompt.trim() || !finalCard.answer.trim() ? 'Заполните вопрос и ответ' :
+                !finalQuestionComplete(finalCard) ? 'Проверьте варианты ответа' :
                 finalConfig.mode==='hints' ? finalHintCount+' из 3 подсказок' : 'Вопрос готов' }}
             </small>
           </div>
           <div role="group" class="segmented final-sources" aria-labelledby="final-source-label">
             <button v-for="(label,source) in finalSources" :key="source" type="button" :aria-pressed="finalSource===source"
-              :disabled="saving || source==='reserve' && finalConfig.mode==='hints'" @click="selectSource(source)">{{ label }}</button>
+              :disabled="saving" @click="selectSource(source)">{{ label }}</button>
             <button v-if="selectedFinal" type="button" :aria-pressed="finalSource==='existing'" :disabled="saving" @click="saveFinal(finalConfig.mode,'reserve')">Из карточки</button>
           </div>
           <template v-if="finalSource==='pack' || finalSource==='existing'">
@@ -1710,11 +1792,12 @@ async function close() {
             <button type="button" class="primary inline-icon final-edit" :disabled="saving" @click="editFinal(finalSource)"><UiIcon name="edit"/>Настроить вопрос</button>
           </template>
           <p v-else-if="finalSource==='topics'" class="final-description">На шаге «Вопросы» откройте тему и выберите «Финал». В отбор попадут готовые темы с заполненной карточкой{{ finalConfig.mode==='hints' ? ' и тремя подсказками' : '' }}.</p>
+          <p v-else-if="finalSource==='unset'" class="final-description">Для трёх подсказок выберите «Один на пак» или «По темам». Для случайного вопроса можно перейти к классическому финалу.</p>
           <p v-else class="final-description">После выбора темы игра возьмёт случайный сложный вопрос из резерва.</p>
         </div>
       </section>
       <div class="size-footer">
-        <small>Финал можно отключить в настройках лобби.</small>
+        <small>В каждой теме нужны ещё 2 сложных вопроса в резерв.<br>Финал можно отключить в настройках лобби.</small>
         <button class="primary next-final" :disabled="saving" @click="go(Step.Topics)">Перейти к темам →</button>
       </div>
     </div>
@@ -1844,47 +1927,53 @@ async function close() {
         </div>
       </template>
       <template v-else-if="current">
-        <div v-if="finalEditor" class="question-path">
-          <button @click="leaveFinal">{{ finalEditor==='topic' ? topic?.name : 'Настройки финала' }}</button><span>/</span> Финал <span>/</span> {{ finalTabs[finalTab] }}
-        </div>
+        <nav v-if="finalEditor" class="question-path" aria-label="Путь к карточке" tabindex="-1">
+          <template v-if="finalEditor === 'topic'">
+            <button @click="leaveFinal">{{ topic?.name }}</button><span aria-hidden="true">/</span>
+          </template>
+          <button v-if="finalEditor !== 'topic'" @click="leaveFinal">Финал</button>
+          <button v-else @click="finalTab = 0; difficultyFocus?.focus()">Финал</button>
+          <strong aria-current="page"><span aria-hidden="true">/</span> {{ finalTabs[finalTab] }}</strong>
+        </nav>
         <div v-else class="question-path">
           <template v-if="!pooled"><button @click="openSelection('round')">Раунд {{ currentRound + 1 }}</button><span>/</span></template>
           <button @click="openSelection('topic')">{{ topic?.name }}</button><span>/</span><button @click="difficultyFocus?.focus()">{{ difficultyLabel[current.difficulty] }}</button>
           <span v-if="topic?.hidden" class="hidden-topic-note"><UiIcon name="eyeOff"/> Тема скрыта · в игру не попадёт</span>
           <small>Карточка {{ slotIndex + 1 }} из {{ slots.length }}</small>
         </div>
-        <div class="question-layout">
-          <aside v-if="finalEditor" class="builder-panel final-sidebar">
-            <h2>Финал</h2>
-            <small>{{ finalEditor==='pack' ? 'Один вопрос на пак' : topic?.name }}</small>
-            <nav aria-label="Карточка финала">
-              <button v-for="(label,i) in finalTabs" :key="label" type="button" :aria-pressed="finalTab===i" @click="finalTab=i">
-                {{ label }}<UiIcon v-if="i ? hintInputs[i-1].trim() : prompt.trim() && answer.trim()" name="completed"/>
-              </button>
-            </nav>
-          </aside>
-          <aside v-else ref="difficultyFocus" tabindex="-1" class="builder-panel">
-            <h2 ref="questionTopicTitle">{{ topic?.name }}</h2>
-            <div class="topic-question-count">
-              <span>Готово<span class="count-detail"> вопросов</span></span>
-              <b :class="{ 'is-ready': readyQuestions === slots.length }">{{ readyQuestions }} / {{ slots.length }}</b>
-            </div>
-            <div v-for="difficulty in difficulties" :key="difficulty" class="difficulty">
-              <small>{{ difficultyLabel[difficulty] }}</small>
-              <div class="steps">
-                <template v-for="(slot, i) in slots" :key="i">
-                  <button v-if="slot.difficulty === difficulty" :disabled="saving" :class="{ current: slotIndex === i, done: completedSlots[i] }"
-                    @click="choose(topicId, i)"><span v-if="completedSlots[i]" aria-hidden="true">✓</span>{{ i + 1 }}</button>
-                </template>
-                <button type="button" :disabled="saving || questionLimitReached" :aria-label="'Добавить вопрос · ' + difficultyLabel[difficulty]" class="add-question" title="Добавить ещё вопрос" @click="addQuestion(difficulty)">+</button>
+        <div ref="questionLayout" class="question-layout">
+          <aside ref="difficultyFocus" tabindex="-1" class="builder-panel" :class="{ 'final-sidebar': finalEditor }">
+            <h2 ref="questionTopicTitle">{{ finalEditor && finalEditor !== 'topic' ? 'Финал' : topic?.name }}</h2>
+            <template v-if="finalEditor">
+              <small>{{ finalEditor === 'topic' ? 'Финал темы' : finalEditor === 'pack' ? 'Один вопрос на пак' : topic?.name }}</small>
+              <nav aria-label="Карточка финала">
+                <button v-for="(label,i) in finalTabs" :key="label" type="button" :aria-pressed="finalTab===i" @click="finalTab=i">
+                  {{ label }}<UiIcon v-if="i ? hintInputs[i-1].trim() : finalInputReady" name="completed"/>
+                </button>
+              </nav>
+            </template>
+            <template v-else>
+              <div class="topic-question-count">
+                <span>Готово<span class="count-detail"> вопросов</span></span>
+                <b :class="{ 'is-ready': readyQuestions === slots.length }">{{ readyQuestions }} / {{ slots.length }}</b>
               </div>
-            </div>
-            <div class="topic-final">
-              <button class="topic-final-open inline-icon" type="button" :disabled="saving" @click="editFinal('topic')">
-                <UiIcon name="star"/>Финал<UiIcon v-if="finalReady(topicCard(topic))" name="completed"/>
-              </button>
-              <small>{{ finalSource==='topics' ? 'Вопрос этой темы' : 'Для режима «По темам»' }}</small>
-            </div>
+              <div v-for="difficulty in difficulties" :key="difficulty" class="difficulty">
+                <small>{{ difficultyLabel[difficulty] }}</small>
+                <div class="steps">
+                  <template v-for="(slot, i) in slots" :key="i">
+                    <button v-if="slot.difficulty === difficulty" :disabled="saving" :class="{ current: slotIndex === i, done: completedSlots[i] }"
+                      @click="choose(topicId, i)"><span v-if="completedSlots[i]" aria-hidden="true">✓</span>{{ i + 1 }}</button>
+                  </template>
+                  <button type="button" :disabled="saving || questionLimitReached" :aria-label="'Добавить вопрос · ' + difficultyLabel[difficulty]" class="add-question" title="Добавить ещё вопрос" @click="addQuestion(difficulty)">+</button>
+                </div>
+              </div>
+              <div class="topic-final">
+                <button class="topic-final-open inline-icon" :class="{ done: topicFinalReady }" type="button" :disabled="saving" @click="editFinal('topic')">
+                  <UiIcon name="star"/>Финал<UiIcon v-if="topicFinalReady" name="completed"/>
+                </button>
+                <small>{{ finalSource==='topics' ? 'Вопрос этой темы' : 'Для режима «По темам»' }}</small>
+              </div>
+            </template>
           </aside>
           <section v-if="finalEditor && finalTab" :key="finalTab" class="builder-panel hint-panel">
             <label :for="'hint-'+finalTab">{{ finalTabs[finalTab] }}<small>Через {{ finalTab*15 }} с · ×{{ ['2','1,5','1'][finalTab-1] }}</small></label>
@@ -2048,7 +2137,7 @@ async function close() {
         <small v-if="item.names.length">{{ item.names.map(name => name || 'Без названия').join(' · ') }}</small>
       </li>
     </ul>
-    <template #actions><button @click="resolveConfirmation(false)">{{ confirmation.keep ?? 'Отмена' }}</button><button class="danger" @click="resolveConfirmation(true)">{{ confirmation.remove ?? 'Подтвердить' }}</button></template>
+    <template #actions><button @click="resolveConfirmation(false)">{{ confirmation.keep ?? 'Отмена' }}</button><button :class="confirmation.primary ? 'primary' : 'danger'" @click="resolveConfirmation(true)">{{ confirmation.remove ?? 'Подтвердить' }}</button></template>
   </UiDialog>
   <UiDialog v-if="active && pasteOpen" title="Вставить список тем" class="paste-dialog" :block-dismiss="saving" @close="pasteOpen = false">
     <p class="paste-hint">Темы займут первые свободные поля.</p>
@@ -2106,7 +2195,8 @@ async function close() {
         <input type="checkbox" aria-label="Один отвечающий" :checked="topic?.singleAnswer || questionOptions.single" :disabled="topic?.singleAnswer" @change="questionOptions.single = !questionOptions.single">
       </label>
       <label v-if="current.difficulty === 'hard'"><UiIcon name="star"/><span><b>Особый финальный вопрос</b>
-        <small>{{ questionOptions.final ? 'Карточка останется для финала. В блице она сыграет третьей.' : 'Если включить, эта карточка заменит прежний финальный вопрос пака.' }}</small></span>
+        <small v-if="questionOptions.final !== specialFinal && selectedFinal && finalConfig.hints.some(h => h.trim())" role="alert">При сохранении подсказки прежнего финального вопроса будут удалены.</small>
+        <small v-else>{{ questionOptions.final ? 'Карточка останется для финала. В блице она сыграет третьей.' : 'Если включить, эта карточка заменит прежний финальный вопрос пака.' }}</small></span>
         <input type="checkbox" aria-label="Особый финальный вопрос" v-model="questionOptions.final">
       </label>
     </div>
@@ -2278,6 +2368,12 @@ async function close() {
   .final-block .final-sources:has(button:nth-child(3):last-child){grid-template-columns:repeat(2,minmax(0,1fr))}
   .final-sources button:nth-child(3):last-child{grid-column:1/-1}
 }
+.question-path strong{display:flex;gap:10px;font-weight:600}
+.question-path strong span{color:#b6b6c1}
+@media(max-width:480px){
+  nav.question-path,nav.question-path strong{gap:6px;font-size:13px}
+  nav.question-path button{font-size:13px;padding-inline:8px}
+}
 .topic-final-open{width:100%;justify-content:center}
 .topic-final small{display:block;font-size:12px;margin-top:6px;text-align:center}
 .final-sidebar nav{display:grid;gap:6px;margin-top:16px}
@@ -2289,7 +2385,7 @@ async function close() {
 .review-columns .builder-panel{overflow-wrap:anywhere}
 @media(prefers-reduced-motion:no-preference){
   .final-block .segmented button,.final-sidebar button{transition:background-color .15s,border-color .15s,color .15s}
-  .final-block,.final-timeline,.hint-panel,.final-sidebar+.question-editor{animation:show-final .17s ease-out}
+  .final-block,.final-timeline{animation:show-final .17s ease-out}
   @keyframes show-final{from{opacity:0;translate:0 4px}}
 }
 .hint-panel label{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;color:inherit;font-weight:600}

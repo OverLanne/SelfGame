@@ -23,12 +23,19 @@ async function openPlayer(browser, game, onReady) {
     return route.fulfill({ body, contentType: asset.endsWith('.js') ? 'text/javascript' :
       asset.endsWith('.css') ? 'text/css' : asset.endsWith('.html') ? 'text/html' : 'image/png' })
   })
+  // Navigation can finish before the player opens the live connection.
+  const connected = Promise.withResolvers()
   await page.routeWebSocket('**/live?*', socket => {
     const send = next => socket.send(JSON.stringify({ v: 1, kind: 'snapshot', payload: next }))
     send(snapshot)
     onReady?.(game => send({ ...snapshot, revision: ++snapshot.revision, game }))
+    connected.resolve()
   })
   await page.goto(origin + '/join/abcd')
+  if (onReady) {
+    const timeout = setTimeout(() => connected.reject(new Error('Игрок не подключился к WebSocket')), 3000)
+    try { await connected.promise } finally { clearTimeout(timeout) }
+  }
   return page
 }
 

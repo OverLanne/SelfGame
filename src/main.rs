@@ -57,6 +57,7 @@ async fn serve(
     let (storage, saved) = tokio::task::spawn_blocking(move || -> Result<_, ServerError> {
         std::fs::create_dir_all(&data).map_err(|err| err.to_string())?;
         std::fs::create_dir_all(data.join("photos")).map_err(|err| err.to_string())?;
+        let live = live_store::LiveStore::open(&data)?;
         let mut db = rusqlite::Connection::open(data.join("selfgame.sqlite3"))
             .map_err(|err| err.to_string())?;
         db.pragma_update(None, "journal_mode", "WAL")
@@ -84,7 +85,7 @@ async fn serve(
             tx.execute_batch(include_str!("../migrations/005.sql"))?;
         }
         tx.commit()?;
-        live_store::LiveStore::open(&data)
+        Ok(live)
     })
     .await??;
     let listener = tokio::net::TcpListener::bind(addr).await?;

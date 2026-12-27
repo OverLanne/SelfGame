@@ -34,7 +34,16 @@ impl LiveStore {
         folder: &Path,
     ) -> Result<(Self, Option<SavedRoom>), Box<dyn std::error::Error + Send + Sync>> {
         let lock = private_file(&folder.join("live.lock"))?;
-        lock.try_lock()?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "Другой сервер SelfGame уже использует каталог {}. Откройте запущенную игру или остановите первый сервер перед повторным запуском.",
+                    folder.display()
+                ).into());
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
         let path = folder.join("live.sqlite3");
         private_file(&path)?;
         let connection = Connection::open(&path)?;
@@ -331,6 +340,17 @@ pub mod created_at {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_server_explains_lock_and_allows_restart() -> Result<(), StoreError> {
+        let folder = tempfile::tempdir()?;
+        let (store, _) = LiveStore::open(folder.path())?;
+        let error = LiveStore::open(folder.path()).err().expect("second server");
+        assert!(error.to_string().contains("Другой сервер SelfGame"));
+        drop(store);
+        LiveStore::open(folder.path())?;
+        Ok(())
+    }
 
     #[test]
     fn history_survives_restart_and_journal_reset() -> Result<(), StoreError> {

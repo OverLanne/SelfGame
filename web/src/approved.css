@@ -80,7 +80,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .topic-question-count b.is-ready{border-color:#345c48;background:#19251f;color:#97dfb5}
 .difficulty .steps{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(47px,100%),1fr));gap:5px}
 .difficulty .steps button{width:100%;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;font-variant-numeric:tabular-nums}
-.difficulty .steps .done{background:#19201d;border-color:#365a49;color:#b0e1c4}
+.difficulty .steps .done,.topic-final .topic-final-open.done{background:#19201d;border-color:#365a49;color:#b0e1c4}
 .difficulty .steps .current{background:#2b3358;border-color:#6272ee;color:#f1f2ff}
 .question-layout{grid-template-columns:max-content minmax(0,1fr);gap:15px}
 @media(max-width:670px){.question-layout>aside{padding:16px;justify-self:center}}
@@ -93,7 +93,7 @@ button:not(:disabled):hover{border-color:#60628b}
 .selection-caption{color:inherit}
 .matrix-caption{font-size:13px;margin-top:1px}
 .builder:has(.matrix-review) .wizard-steps,
-.builder:has(.question-path) .wizard-steps,.builder:has(.selection-grid) .wizard-steps{margin-top:7px;margin-bottom:30px}
+.builder:has(.question-path,.final-block) .wizard-steps,.builder:has(.selection-grid) .wizard-steps{margin-top:7px;margin-bottom:30px}
 .builder:has(.question-path) .builder-head,.builder:has(.selection-grid) .builder-head{margin-bottom:5px}
 .builder:has(.question-path) .builder-head h1,.builder:has(.selection-grid) .builder-head h1,
 .builder:has(.matrix-review) .builder-head h1{font-size:clamp(24px,4vw,30px)}
