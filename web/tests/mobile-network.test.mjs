@@ -1921,6 +1921,9 @@ test('Черновик с незаполненной запасной темой
   const result = await (await saved).json()
   assert.equal(result.ready, false)
   assert.equal(result.playableCount, 4)
+  await page.locator('.wizard-steps button').nth(3).click()
+  await page.locator('.wizard-steps button').last().click()
+  await page.locator('.export-strip').getByRole('button', { name:'Открыть в игре' }).waitFor()
   await page.locator('.archive-button').click()
   const downloaded = page.waitForEvent('download')
   await button('Скачать ZIP').click()
@@ -1943,8 +1946,13 @@ test('Сохранённый черновик открывается в игре
   await page.goto(url.href)
   await page.getByRole('button', { name: 'Конструктор', exact: true }).click()
   await page.locator('.builder input[type=file]').setInputFiles(fileURLToPath(pack))
+  await page.locator('.next-rounds').waitFor()
+  assert.equal(await page.getByRole('button', {name:'Открыть в игре', exact:true}).count(), 0)
   await page.locator('.wizard-steps button').nth(3).click()
   await page.locator('.wizard-steps button').last().click()
+  const summary = page.locator('.pack-summary .final-description')
+  await summary.waitFor()
+  assert.ok(await summary.evaluate(el => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().bottom >= 12))
   const zipPosts = []
   page.on('request', request => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/rooms') zipPosts.push(request)
@@ -2403,4 +2411,14 @@ test('После удаления исходной карточки другим
   await page.locator('.topic-final-open').waitFor()
   assert.equal(await last.locator('button').count(), count)
   assert.equal(await last.locator('button.current').count(), 1)
+})
+
+test('Проверка скрывает запуск, если не хватает обязательных вопросов', async t => {
+  const page = await openFirstTopic(t, {reducedMotion:'reduce'})
+  await page.locator('#editor-prompt').fill('')
+  const steps = page.locator('.wizard-steps button')
+  await steps.nth(3).click()
+  await steps.last().click()
+  await page.locator('.export-strip').getByText('Черновик', {exact:true}).waitFor()
+  assert.equal(await page.getByRole('button', {name:'Открыть в игре', exact:true}).count(), 0)
 })

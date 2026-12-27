@@ -1750,9 +1750,6 @@ async function close() {
         </div>
       </section>
       <div class="size-footer">
-        <button v-if="draft.playableCount" type="button" :disabled="openingGame || saving" @click="playDraft">
-          {{ openingGame ? 'Подготавливаем лобби…' : 'Открыть в игре' }}
-        </button>
         <button class="primary next-rounds" :disabled="saving">Перейти к финалу →</button>
       </div>
     </form>
@@ -2323,7 +2320,7 @@ async function close() {
 .final-rules strong,.final-label small{display:flex;align-items:center;gap:7px}
 .final-rules strong{font-size:17px}
 .final-rules .ui-icon{color:#b8c1ff}
-.final-description{overflow-wrap:anywhere;font-size:13px;line-height:1.45;color:var(--secondary);margin:8px 0 0}
+.final-description{overflow-wrap:anywhere;font-size:13px;line-height:1.45;color:var(--secondary);margin:8px 0 13px}
 .final-block .final-description{margin:0;color:#bfc0ce}
 .final-block .segmented{background:#101014;display:grid;grid-auto-flow:column;grid-auto-columns:auto}
 .final-block .segmented button{padding:8px 5px;font-size:14px;font-weight:600}

@@ -432,7 +432,8 @@ main:has(.matrix-pool-screen){padding-bottom:0}
 .host-media .media-view.audio-view{border:0;margin:0;border-radius:0}
 .host-media figcaption{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:5px 10px;border-top:1px solid #2a2b35;font-size:12px;min-height:32px;color:#d7d7e2}
 .host-media figcaption>span{color:#adadbc;margin-left:auto}
-.host-media .media-resize{width:28px;height:26px;margin-left:auto}
+.host-media .media-resize.icon-button{width:28px;height:26px;margin-left:auto}
+.host-media .local-resize{display:inline-flex;align-items:center;gap:6px;min-height:30px;margin-left:auto;padding:4px 10px;font-size:12px;color:#bfc0cf}
 .host-media figcaption>span+.media-resize{margin-left:0}
 .media-resize .ui-icon{width:15px;height:15px}
 .host-media .clip-unlock{margin-left:auto;padding:4px 8px;font-size:12px;color:#e0e4ff;background:#262c4f;border-color:#4a568e}

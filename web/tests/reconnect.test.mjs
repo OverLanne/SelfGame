@@ -1197,6 +1197,7 @@ test('Фото на общем экране занимает весь экран
     show(phase, { ...state, mediaExpanded:true })
     const photo = page.locator('.media-view:popover-open img[alt="Медиа ' + (answer ? 'ответа' : 'вопроса') + '"]')
     await photo.waitFor()
+    assert.equal(await page.locator('.question-tools').count(), 0)
     await photo.evaluate(el => el.decode())
     assert.deepEqual(await photo.boundingBox(), { x:0, y:0, ...viewport })
     const original = await photo.elementHandle()
@@ -1354,4 +1355,90 @@ test('При переходе от чтения к сигналам изобра
   show('buzz', { ...card, mediaExpanded:false })
   await page.locator('.media-view:not([popover]) img').waitFor()
   assert.ok(await picture.evaluate(el => el.isConnected && el.complete))
+})
+
+test('Ведущий управляет заменой и общим экраном под списком игроков', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:1366,height:965}, reducedMotion:'reduce'})
+  page.setDefaultTimeout(4000)
+  const players = ['Алиса','Михаил','Анна','Олег'].map((name,i) => ({id:'p'+i,name,seat:i,connected:true}))
+  const game = {
+    phase:'reading', phaseId:'read', remainingMs:14000, publicAnswer:false, mediaExpanded:false,
+    played:7, roundQuestions:20, replacement:{plays:0,available:2,fresh:2}, chooser:'p1',
+    settings:{read:20,buzz:15,answer:10}, scores:{p0:700,p1:500,p2:400,p3:200}, round:2, rounds:3,
+    participants:players.map(p=>p.id), question:{prompt:'У какой планеты Солнечной системы самый крупный спутник называется Титан?',
+      answer:'Сатурн', topic:'Космос', points:300, promptPhoto:'photo', promptMime:'image/avif'},
+  }
+  const home = {role:'host',roomId:'room',hostName:'Алексей',players,game,packName:'Вечер викторин',revision:1}
+  await serveHost(page,home)
+  const body = await readFile(new URL('./fixtures/photo.avif',import.meta.url))
+  await page.route('**/media/**', route => route.fulfill({body,contentType:'image/avif'}))
+  let socket
+  const messages = []
+  const publish = changes => {
+    Object.assign(game,changes)
+    home.revision++
+    socket.send(JSON.stringify({v:1,kind:'snapshot',payload:home}))
+  }
+  const command = async type => {
+    for (let i=0; i<80 && !messages.some(m=>m.type===type); i++) await page.waitForTimeout(20)
+    const sent = messages.filter(m => m.type === type)
+    assert.equal(sent.length,1)
+    return sent[0]
+  }
+  await page.routeWebSocket('**/live?*', ws => {
+    socket = ws
+    ws.onMessage(raw => messages.push(JSON.parse(raw)))
+    publish({})
+  })
+  await page.goto('http://localhost/')
+  const tools = page.locator('.round-side-panel .question-tools')
+  const replace = tools.locator('.replace-question')
+  const expand = tools.locator('.expand-public')
+  const roster = page.locator('.game-roster')
+  await tools.getByText('Новых 2').waitFor()
+  assert.equal(await page.locator('.host-question .question-tools').count(),0)
+  assert.equal(await tools.locator('.question-history b').textContent(),'0')
+  for (const width of [1366,1024,768,691,690,390,320]) {
+    await page.setViewportSize({width,height:800})
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), String(width))
+    const panel = await tools.boundingBox()
+    const list = await roster.boundingBox()
+    assert.ok(width > 690 ? panel.y >= list.y + list.height : panel.y + panel.height <= list.y)
+    assert.ok(panel.x >= 0 && panel.x + panel.width <= width)
+    assert.ok(await tools.evaluate(el => [el,...el.querySelectorAll('button,div')].every(item => item.scrollWidth <= item.clientWidth + 1)), String(width))
+  }
+  await page.setViewportSize({width:1280,height:860})
+  await page.getByRole('button',{name:'Уменьшить у меня'}).click()
+  await page.locator('.host-media.reduced').waitFor()
+  assert.ok(!messages.some(m => m.type === 'media.expand'))
+  await expand.click()
+  assert.deepEqual((await command('media.expand')).payload,{answer:false,expanded:true})
+  publish({mediaExpanded:true,paused:true})
+  await tools.getByText('Свернуть на общем экране').waitFor()
+  assert.ok(await expand.isDisabled() && await replace.isDisabled())
+  publish({paused:false,replacement:{plays:3,available:1,fresh:0}})
+  await tools.getByText('Повторных 1').waitFor()
+  assert.equal(await tools.locator('.question-history.seen b').textContent(),'3')
+  await replace.click()
+  await command('question.replace')
+  publish({phaseId:'next',mediaExpanded:false,replacement:{plays:1,available:0,fresh:0}})
+  await tools.getByText('Нет замены').waitFor()
+  assert.ok(await replace.isDisabled())
+  publish({phase:'buzz',phaseId:'buzz',replacement:null})
+  await replace.waitFor({state:'detached'})
+  assert.equal(await tools.locator('hr').count(),0)
+  messages.length=0
+  publish({phase:'review',phaseId:'review',publicAnswer:true,question:{...game.question,answerPhoto:'answer',answerMime:'image/avif'}})
+  await page.locator('.published-answer').waitFor()
+  await expand.click()
+  assert.deepEqual((await command('media.expand')).payload,{answer:true,expanded:true})
+  publish({question:{...game.question,answerPhoto:null}})
+  await tools.waitFor({state:'detached'})
+  publish({phase:'answer',phaseId:'risk',publicAnswer:false,question:{prompt:'Текст',answer:'Ответ',points:300,topic:'Космос'},
+    riskFree:{recipient:'p0',nominal:300,topic:'Космос'},speaker:'p0',replacement:{plays:0,available:3,fresh:3}})
+  await tools.getByText('Новых 3').waitFor()
+  assert.equal(await expand.count(),0)
+  assert.equal(await tools.locator('hr').count(),0)
 })

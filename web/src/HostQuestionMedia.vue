@@ -11,6 +11,7 @@ const props = defineProps<{
   side: 'вопрос' | 'ответ'
   context: string
   caption?: string
+  showLocalLabel?: boolean
   timecode?: string
   fullLabel?: string
   startMs?: number | null
@@ -49,7 +50,7 @@ const resizable = computed(() => kind.value !== 'Аудио')
         <span v-if="timecode" class="clip-time">До {{ timecode }}</span>
         <button v-if="fullLabel" class="clip-unlock" :disabled="paused" @click="emit('full')">{{ fullLabel }}</button>
       </div>
-      <MediaResize v-if="resizable && !idle" v-model:reduced="reduced"/>
+      <MediaResize v-if="resizable && !idle" :local="showLocalLabel" v-model:reduced="reduced"/>
     </figcaption>
   </figure>
 </template>

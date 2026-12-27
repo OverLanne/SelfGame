@@ -201,6 +201,9 @@ const publicVisual = computed(() => {
   return props.game.publicAnswer ? q?.answerPhoto && !q.answerMime?.startsWith('audio/')
     : q?.promptPhoto && !q.promptMime?.startsWith('audio/')
 })
+const replacement = computed(() => (reading.value || props.game.riskFree) ? props.game.replacement : undefined)
+const showQuestionTools = computed(() => host.value && props.game.question && !props.game.finalRound &&
+  !props.game.event && props.game.phase !== 'preparing' && !!(publicVisual.value || replacement.value))
 function expandMedia(expanded:boolean) {
   emit('command','media.expand',{answer:props.game.publicAnswer,expanded})
 }
@@ -493,6 +496,29 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
             </ol>
           </component>
         </aside>
+        <section v-if="showQuestionTools" class="question-tools" aria-labelledby="question-tools-title">
+          <h3 id="question-tools-title">Управление вопросом</h3>
+          <template v-if="replacement">
+            <div class="question-history" :class="{ seen: replacement.plays }">
+              <UiIcon name="history"/>В прошлых играх <b>{{ replacement.plays }}</b>
+            </div>
+            <button type="button" class="replace-question" :disabled="!connected || game.paused || !replacement.available"
+              @click="emit('command', 'question.replace')">
+              <UiIcon name="swap"/>
+              <template v-if="replacement.available">
+                Заменить
+                <span>{{ replacement.fresh ? 'Новых ' + replacement.fresh : 'Повторных ' + replacement.available }}</span>
+              </template>
+              <template v-else>Нет замены</template>
+            </button>
+            <hr v-if="publicVisual">
+          </template>
+          <button v-if="publicVisual" type="button" class="expand-public" :disabled="!connected || game.paused"
+            :aria-pressed="!!game.mediaExpanded" @click="expandMedia(!game.mediaExpanded)">
+            <UiIcon :name="game.mediaExpanded ? 'shrink' : 'project'"/>
+            {{ game.mediaExpanded ? 'Свернуть на общем экране' : 'На весь общий экран' }}
+          </button>
+        </section>
         <aside v-if="display && game.question && !game.paused" class="round-notes">
           <section v-if="game.displaySelection?.recipient">
             <small>Кот в мешке</small>
@@ -593,17 +619,10 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
           <SignalClock v-if="game.phase === 'buzz' && !game.paused && remaining !== null" :remaining="remaining" :seconds="game.settings.buzz"/>
           <small v-if="host">{{ game.played ?? 0 }} / {{ game.roundQuestions ?? 20 }} сыграно</small><small v-else-if="game.publicAnswer">Показан ведущим</small>
         </div>
-        <div v-if="host && (publicVisual || game.replacement && (reading || game.riskFree))" class="question-tools">
-          <button v-if="publicVisual" :disabled="!connected || game.paused" :aria-pressed="!!game.mediaExpanded" @click="expandMedia(!game.mediaExpanded)">{{ game.mediaExpanded ? 'Свернуть на общем экране' : 'На весь общий экран' }}</button>
-          <template v-if="game.replacement && (reading || game.riskFree)">
-            <small>В прошлых играх · {{ game.replacement.plays }}</small>
-            <button :disabled="!connected || game.paused || !game.replacement.available" @click="emit('command','question.replace')">{{ game.replacement.available ? 'Заменить · ' + (game.replacement.fresh ? 'новых ' + game.replacement.fresh : 'повторных ' + game.replacement.available) : 'Нет замены' }}</button>
-          </template>
-        </div>
         <div class="question-layout-live" :style="readTiming(game.settings.read)" :class="{ 'has-rail': readingTimer || judging, 'is-reading': readingTimer, 'is-judging': judging }">
           <div class="question-stack">
             <DeckCard class="question-stage" :auto-reveal="!game.paused ? game.autoReveal : null" :question="game.question" :position="game.boardPosition" :published="game.publicAnswer"/>
-            <HostQuestionMedia v-if="host && hostPromptMedia" v-model:reduced="promptReduced"
+            <HostQuestionMedia v-if="host && hostPromptMedia" show-local-label v-model:reduced="promptReduced"
               :key="playableQuestion ? game.phaseId + ':' + continueRecording : hostPromptMedia" :idle="answerRecording && !continueRecording"
               :src="mediaPath(snapshot, hostPromptMedia)" :broadcast="promptBroadcast" :mime="game.question.promptMime" side="вопрос" :context="questionInfo"
               :caption="answerRecording ? 'Запись вопроса' : playableQuestion ? (promptCutoff ? 'Фрагмент вопроса' : 'Полный вопрос') : undefined"
@@ -640,7 +659,7 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
                 </label>
                 <button v-if="turnCandidates.length" :disabled="!connected || !canConfirmCat" @click="emit('command','cat.assign',{ player:catRecipient })">Сменить получателя</button>
               </div>
-              <HostQuestionMedia v-if="answerVisible && hostAnswerMedia" v-model:reduced="answerReduced"
+              <HostQuestionMedia v-if="answerVisible && hostAnswerMedia" show-local-label v-model:reduced="answerReduced"
                 :start-ms="game.question.answerClip?.startMs" :cutoff-ms="game.question.answerClip?.endMs" :key="game.phaseId + String(game.publicAnswer && !hostAnswerMedia.mime?.startsWith('image/')) + hostAnswerMedia.id" :src="mediaPath(snapshot, hostAnswerMedia.id)" :broadcast="answerBroadcast" :mime="hostAnswerMedia.mime"
                 side="ответ" :context="questionInfo" :connected="connected" :paused="game.paused" caption="Медиа ответа" @ended="game.publicAnswer && game.mediaExpanded && expandMedia(false)" />
             </section>
@@ -733,8 +752,44 @@ watch([() => props.game.remainingMs, () => props.game.paused, () => props.receiv
 </template>
 
 <style scoped>
-.question-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
-.question-tools small{margin-left:auto}
-.question-tools button{font-size:13px;padding:7px 10px}
-.question-tools button[aria-pressed=true]{background:#424ec0}
+.round-toolbar{flex-wrap:wrap}
+.question-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;padding:15px 13px 14px;border:1px solid #32323c;border-radius:12px;background:#17171d}
+.question-tools h3{margin:0;font-size:15px;letter-spacing:-.4px;text-wrap:balance}
+.question-history,.question-tools button{display:flex;align-items:center;gap:8px;font-size:13px;line-height:1.35}
+.question-history{margin-top:4px;color:#b8b9c8;font-weight:500}
+.question-history b{margin-left:auto;padding:2px 7px;background:#2c2c35;color:#e1e2ee;border-radius:5px;font-variant-numeric:tabular-nums}
+.question-history.seen,.question-history.seen b{color:#ffcf86}
+.question-history.seen b{background:#48351f}
+.question-tools button{justify-content:center;min-height:37px;padding:6px;font-weight:600;white-space:normal;border:1px solid #414352;border-radius:9px;background:#24252f;color:#efeffa}
+.replace-question{flex-wrap:wrap}
+.replace-question .ui-icon{transform:rotate(90deg)}
+.replace-question span{font-size:12px;padding:3px 7px;border-radius:5px;color:#cdd2ff;background:#353857}
+.question-tools hr{border:0;height:1px;margin:2px 0;background:#32323e}
+.question-tools .expand-public{background:#292e53;border-color:#525d9f;color:#e0e3ff;text-wrap:balance}
+.question-tools .expand-public[aria-pressed=true]{background:#17372f;border-color:#437e6c;color:#a4efd2}
+.question-tools button:enabled:hover{filter:brightness(1.18)}
+.host-question .game-panel-head{justify-content:flex-start;gap:14px;flex-wrap:wrap}
+@media(min-width:691px){
+  .game-roster:has(+ .question-tools) .round-roster{max-height:clamp(120px,calc(100dvh - 500px),480px);overflow-y:auto}
+}
+@media(min-width:691px) and (max-width:1170px){
+  .question-tools{padding:12px 9px}
+  .question-tools .ui-icon{width:15px;height:15px}
+  .replace-question span{padding-inline:5px}
+  .question-history,.question-tools button{gap:5px;font-size:12px}
+}
+@media(min-width:691px) and (max-width:1024px){
+  .host-round .round-roster li{flex-wrap:wrap;gap:3px}
+  .host-round .round-roster li>b{margin-left:auto}
+  .host-round .round-roster :deep(.identity-copy){overflow-wrap:anywhere}
+}
+@media(max-width:690px){
+  .question-tools{order:-1}
+  .question-tools button{min-height:44px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .question-tools{animation:tools-in .18s ease-out}
+  .question-tools button{transition:background-color .15s,border-color .15s,filter .15s}
+  @keyframes tools-in{from{opacity:0;transform:translateY(-5px)}}
+}
 </style>
