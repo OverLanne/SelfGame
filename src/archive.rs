@@ -499,6 +499,7 @@ pub fn encode_mode(
         .topics
         .iter_mut()
         .chain(&mut pack.warmup.topics)
+        .chain(&mut pack.final_topic)
         .flat_map(|t| &mut t.questions)
     {
         for (id, mime) in [
@@ -678,6 +679,7 @@ pub fn decode_traced(
         .topics
         .iter_mut()
         .chain(&mut pack.warmup.topics)
+        .chain(&mut pack.final_topic)
         .flat_map(|topic| &mut topic.questions)
     {
         // The legacy editor treated these AVIF files as recordings, sometimes
@@ -712,6 +714,7 @@ pub fn decode_traced(
         .topics
         .iter()
         .chain(&pack.warmup.topics)
+        .chain(&pack.final_topic)
         .flat_map(|topic| &topic.questions)
         .any(|card| {
             [
@@ -771,7 +774,12 @@ fn read(
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let pack = &manifest.pack;
     let mut ids = HashSet::new();
-    if manifest.format_version != 1
+    if pack
+        .final_config
+        .hints
+        .iter()
+        .any(|s| s.chars().count() > 300)
+        || manifest.format_version != 1
         || !(1..=20).contains(&pack.rounds.len())
         || !crate::pack::QUESTION_RANGE.contains(&pack.questions_per_topic)
         || !crate::pack::TOPIC_RANGE.contains(&pack.topics_per_round)
@@ -787,11 +795,31 @@ fn read(
     {
         return Err(invalid());
     }
+    let mut final_found = false;
     let mut cursor_found = pack.cursor.is_none();
     let mut pool_slots = HashSet::new();
     let mut round_slots = HashSet::new();
-    let count = pack.topics.len() + pack.warmup.topics.len();
-    for (index, topic) in pack.topics.iter().chain(&pack.warmup.topics).enumerate() {
+    if pack.final_topic.as_ref().is_some_and(|t| {
+        t.name != "Финал"
+            || t.hidden
+            || t.round_id.is_some()
+            || t.quiz_count != 0
+            || t.pool_slot.is_some()
+            || t.round_slot.is_some()
+            || t.questions.len() > 1
+            || t.questions.iter().any(|q| q.final_hints.is_none())
+    }) {
+        return Err(invalid());
+    }
+    let count =
+        pack.topics.len() + pack.warmup.topics.len() + usize::from(pack.final_topic.is_some());
+    for (index, topic) in pack
+        .topics
+        .iter()
+        .chain(&pack.warmup.topics)
+        .chain(&pack.final_topic)
+        .enumerate()
+    {
         notify(
             (35 + index * 29 / count) as u8,
             Some((&topic.name, index + 1, count)),
@@ -800,7 +828,13 @@ fn read(
             || topic.quiz_count > 100
             || !ids.insert(topic.id)
             || topic.name.chars().count() > 120
-            || topic.questions.len() > 100
+            || (topic.favorite && topic.exclude_from_rounds)
+            || topic
+                .questions
+                .iter()
+                .filter(|q| q.final_hints.is_none())
+                .count()
+                > 100
             || topic.pool_slot.is_some_and(|slot| {
                 slot >= 200
                     || (!topic
@@ -821,13 +855,32 @@ fn read(
             return Err(invalid());
         }
         let mut positions = HashSet::new();
+        let mut dedicated = false;
         for question in &topic.questions {
+            if let Some(hints) = &question.final_hints
+                && (std::mem::replace(&mut dedicated, true)
+                    || question.special_final
+                    || question.quiz.is_some()
+                    || question.slot.is_some()
+                    || question.difficulty != crate::pack::Difficulty::Hard
+                    || hints.iter().any(|h| h.chars().count() > 300))
+            {
+                return Err(invalid());
+            }
+            if question.special_final
+                && (std::mem::replace(&mut final_found, true)
+                    || index >= pack.topics.len()
+                    || question.difficulty != crate::pack::Difficulty::Hard)
+            {
+                return Err(invalid());
+            }
             if !ids.insert(question.id)
                 || question.quiz.as_ref().is_some_and(|quiz| !quiz.valid())
                 || question.prompt.chars().count() > 4000
                 || question.answer.chars().count() > 4000
                 || question.prompt_explanation.chars().count() > 4000
                 || question.explanation.chars().count() > 4000
+                || !question.text_styles.valid(question)
                 || question.slot.is_some_and(|slot| {
                     slot >= 100 || !positions.insert((question.difficulty, slot))
                 })
@@ -1045,6 +1098,7 @@ mod tests {
             hidden: false,
             single_answer: false,
             favorite: true,
+            exclude_from_rounds: false,
             double_points: true,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
@@ -1052,6 +1106,9 @@ mod tests {
             pool_slot: None,
             name: "Музыка".into(),
             questions: vec![Question {
+                single_answer: false,
+                special_final: false,
+                final_hints: None,
                 quiz: None,
                 id: Uuid::new_v4(),
                 difficulty: Difficulty::Easy,
@@ -1059,6 +1116,7 @@ mod tests {
                 prompt: "Что звучит?".into(),
                 answer: String::new(),
                 prompt_explanation: String::new(),
+                text_styles: Default::default(),
                 explanation: String::new(),
                 prompt_photo: Some(asset.id.clone()),
                 answer_photo: Some(asset.id.clone()),
@@ -1085,6 +1143,24 @@ mod tests {
             end_ms: Some(3800),
         });
         questions.push(overlapping);
+        let mut dedicated = questions[1].clone();
+        dedicated.slot = None;
+        dedicated.difficulty = Difficulty::Hard;
+        dedicated.id = Uuid::new_v4();
+        dedicated.final_hints = Some(["1".into(), "2".into(), "3".into()]);
+        questions.push(dedicated.clone());
+        dedicated.id = Uuid::new_v4();
+        draft.final_topic = Some(Topic {
+            id: Uuid::new_v4(),
+            name: "Финал".into(),
+            round_id: None,
+            round_slot: None,
+            favorite: false,
+            double_points: false,
+            questions: vec![dedicated],
+            ..draft.topics[0].clone()
+        });
+        draft.final_config.source = crate::pack::FinalSource::Pack;
         let mut file = encode(draft, folder.path(), &check).unwrap();
         let ends = file_ends(&file).unwrap();
         assert_eq!(ends.len(), 2);
@@ -1099,6 +1175,11 @@ mod tests {
         let imported = tempfile::tempdir().unwrap();
         let result =
             decode_with_progress(file, imported.path(), false, &check, |_, _| Ok(())).unwrap();
+        assert!(result.final_config.source == crate::pack::FinalSource::Pack);
+        let final_card = &result.final_topic.as_ref().unwrap().questions[0];
+        assert_eq!(final_card.final_hints.as_ref().unwrap()[2], "3");
+        assert_eq!(final_card.prompt_photo.as_ref(), Some(&asset.id));
+        assert!(result.topics[0].questions[2].final_hints.is_some());
         assert_eq!(result.topics_per_round, 6);
         assert_eq!(result.questions_per_topic, 7);
         assert!(result.topics[0].double_points);

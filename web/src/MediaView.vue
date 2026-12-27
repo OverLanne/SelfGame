@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   startMs?: number | null
   cutoffMs?: number | null
   playerPlayback?: boolean
+  expanded?: boolean
   remote?: boolean
   playback?: PlaybackState | null
   initialPlaybackAt?: number
@@ -22,6 +23,17 @@ const props = withDefaults(defineProps<{
   errorDetail?: string
 }>(), { position: 0 })
 const emit = defineEmits<{ ended: []; position: [seconds: number]; duration: [seconds: number] }>()
+const surface = ref<HTMLElement>()
+watch([surface, () => props.expanded], ([el, expanded]) => {
+  if (!el?.isConnected || !el.showPopover) return
+  if (expanded) {
+    el.popover = 'manual'
+    el.showPopover()
+  } else if (el.popover) {
+    el.hidePopover()
+    el.removeAttribute('popover')
+  }
+}, {flush:'post'})
 const player = ref<HTMLMediaElement>()
 const failed = ref(false)
 const errorVisible = ref(false)
@@ -37,10 +49,10 @@ let playbackReceivedAt = props.initialPlaybackAt ?? performance.now()
 const playbackStatus = computed(() => isPlaying.value ? 'Воспроизведение'
   : completed.value || playableDuration.value > start.value && position.value >= playableDuration.value - 0.02 ? 'Фрагмент завершён'
   : props.playback ? 'Воспроизведение приостановлено' : 'Ожидаем запуска')
-function broadcast(playing: boolean) {
+function broadcast(playing: boolean, force = false) {
   if (!props.broadcast || !player.value || props.remote) return
   const state = { playing, positionMs: Math.round(player.value.currentTime * 1000) }
-  if (lastBroadcast?.playing === state.playing && lastBroadcast.positionMs === state.positionMs) return
+  if (!force && lastBroadcast?.playing === state.playing && lastBroadcast.positionMs === state.positionMs) return
   props.broadcast(state)
   lastBroadcast = state
 }
@@ -71,6 +83,13 @@ function scheduleBoundary() {
   const delay = (props.cutoffMs - el.currentTime * 1000) / el.playbackRate
   boundaryTimer = window.setTimeout(progress, Math.max(15, delay))
 }
+// Unlocking a clip during playback does not fire a play or seek event.
+watch(() => props.cutoffMs, (cutoff, previous) => {
+  if (previous && !cutoff && player.value) {
+    stopBoundary()
+    broadcast(!player.value.paused, true)
+  }
+})
 const idleBars = Array.from({length:40}, (_, index) => 16 + Math.round(52*Math.abs(Math.sin(index*.77)*Math.cos(index*.32))))
 const bars = ref(idleBars)
 let context: AudioContext | undefined
@@ -295,7 +314,7 @@ function progress() {
 </script>
 
 <template>
-  <div class="media-view" :class="{ 'audio-view': !isImage && tag === 'audio', 'is-playing': isPlaying }">
+  <div ref="surface" class="media-view" :class="{ 'display-expanded':expanded, 'audio-view': !isImage && tag === 'audio', 'is-playing': isPlaying }">
     <img v-if="isImage" :key="src+retryKey" :src="src" :alt="label" class="game-photo" @load="stopWaiting" @error="fail">
     <template v-else-if="tag === 'audio'">
       <audio :key="src+retryKey" ref="player" :src="src" preload="metadata" @loadedmetadata="ready"
@@ -329,4 +348,17 @@ function progress() {
 .remote-playback span:last-child { font-variant-numeric:tabular-nums; }
 .remote-playback progress { width:100%; height:5px; accent-color:#aab4fa; }
 .remote-playback button { justify-self:start; }
+</style>
+
+<style scoped>
+.media-view.display-expanded {
+  position:fixed!important; inset:0!important; z-index:9999; margin:0!important; padding:0; border:0;
+  background:#07080c; color:white; display:grid; place-items:center;
+}
+.media-view.display-expanded,.media-view.display-expanded :is(img,video,.video-playback) {
+  width:100vw!important; height:100dvh!important; max-width:none!important; max-height:none!important;
+  object-fit:contain; border-radius:0!important; margin:0!important;
+}
+.display-expanded .remote-playback{position:absolute;bottom:1rem;background:#111b;padding:.5rem}
+.display-expanded .remote-playback:not(:has(button)){display:none}
 </style>

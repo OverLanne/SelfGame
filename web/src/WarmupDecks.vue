@@ -1,17 +1,25 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { GameView } from './api'
-defineProps<{ game: GameView; lastColumn?: number; connected: boolean; turn: string; player: boolean }>()
+const props = defineProps<{ game: GameView; lastColumn?: number; connected: boolean; turn: string; player: boolean }>()
 defineEmits<{ choose: [column: number] }>()
 const levels = [{ id:'easy', label:'Лёгкие' }, { id:'medium', label:'Средние' }, { id:'hard', label:'Сложные' }]
-const group = (game: GameView, level: string, index: number) => (game.rows?.[0]?.cells ?? [])
-  .map((cell, column) => ({cell,column}))
-  .filter(({cell,column}) => cell.difficulty ? cell.difficulty === level : Math.floor(column / 3) === index)
+const decks = computed(() => {
+  const cells = (props.game.rows?.[0]?.cells ?? []).map((cell, column) => ({cell,column}))
+  const groups = levels.map(({id, label}, index) => ({
+    id, label, index,
+    cards: cells.filter(({cell,column}) => cell.difficulty ? cell.difficulty === id : Math.floor(column / 3) === index),
+  })).filter(group => group.cards.length)
+  // Fit the last card into the board reveal even for uneven decks of 10 or more.
+  const last = Math.max(1, ...groups.map(group => group.index + group.cards.length - 1))
+  return groups.map(group => ({...group, last}))
+})
 </script>
 <template>
   <section v-if="game.rows?.[0]" class="warmup-field">
     <div class="warmup-heading"><div><small v-if="player">{{ turn }}</small><h2>{{ game.rows[0].name }}</h2></div><small>100 очков за вопрос</small></div>
-    <div class="warmup-decks"><section v-for="(level,d) in levels" :key="level.id" class="warmup-deck" v-show="group(game, level.id, d).length">
-      <h3>{{ level.label }}</h3><div><button v-for="({cell,column}, i) in group(game, level.id, d)" :style="{ '--wave': (d+i)/4 }" :key="column"
+    <div class="warmup-decks"><section v-for="level in decks" :key="level.id" class="warmup-deck">
+      <h3>{{ level.label }}</h3><div><button v-for="({cell,column}, i) in level.cards" :style="{ '--wave': (level.index+i)/level.last }" :key="column"
         :aria-label="level.label + ', вопрос №' + (column+1) + (cell.used ? ', сыгран' : ', 100 очков')"
         :data-column="column" :class="{spent:cell.used,'just-played':lastColumn===column}" :disabled="!connected || game.paused || !game.canChoose || cell.used"
         @click="$emit('choose',column)">

@@ -26,7 +26,14 @@ const playback = computed(() => reading.value && (audio.value || video.value))
 const duration = ref(0)
 const position = ref(0)
 function resolveMedia(id: string) { return mediaPath(props.snapshot, id) }
-watch(() => props.game.question?.promptPhoto, () => { duration.value = 0; position.value = 0 })
+// Replacement can select a different excerpt of the same recording. Keep
+// the player across ordinary phase changes, but never carry a previous seek
+// or cutoff into a new question.
+const clipKey = computed(() => {
+  const q = props.game.question
+  return audio.value || video.value ? JSON.stringify([q?.promptPhoto, q?.promptStartMs, q?.cutoffMs, q?.prompt]) : ''
+})
+watch(clipKey, () => { duration.value = 0; position.value = 0 })
 const mediaTotal = computed(() => Math.min(duration.value * 1000 || Infinity, props.game.question?.cutoffMs || Infinity))
 const timer = computed(() => playback.value ? Number.isFinite(mediaTotal.value) ? Math.max(0, mediaTotal.value - Math.max(position.value * 1000, props.game.question?.promptStartMs ?? 0)) : null : judge.value ? null : props.remaining)
 const total = computed(() => playback.value ? mediaTotal.value - (props.game.question?.promptStartMs ?? 0) : 1000 * (reading.value ? props.game.settings.read : receiving.value ? props.game.settings.buzz : props.game.settings.answer))
@@ -80,7 +87,7 @@ function buzz() {
             <SpecialIntro v-else-if="game.specialIntro" :intro="game.specialIntro" :snapshot="snapshot" :remaining="remaining" :seconds="game.settings.prepare ?? 2" :penalty="game.settings.penalty"/>
             <QuestionPreparation v-else :seconds="game.settings.prepare ?? 2" :remaining="remaining"/>
           </div>
-          <PlayerQuestionCard v-else :auto-reveal="game.autoReveal" :board-position="game.boardPosition" :question="game.question" :published="game.publicAnswer" :reading="reading"
+          <PlayerQuestionCard v-else :key="clipKey" :auto-reveal="game.autoReveal" :board-position="game.boardPosition" :question="game.question" :published="game.publicAnswer" :reading="reading"
             :resolve-media="resolveMedia" :position="position"
             @duration="duration = $event" @position="position = $event">
             <div v-if="game.verdict" class="verdict" :class="{ good: game.verdict.correct }">

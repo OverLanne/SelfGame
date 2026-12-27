@@ -36,6 +36,12 @@ const answerReceivedAt = ref(performance.now())
 watch(() => props.game.mediaPlayback?.answer, () => { answerReceivedAt.value = performance.now() })
 const media = computed(() => published.value ? q.value?.answerPhoto : q.value?.promptPhoto)
 const mime = computed(() => published.value ? q.value?.answerMime : q.value?.promptMime)
+// Keep the same picture through reading, buzz and judging. Only recordings
+// need a new player when the server clears playback for a new phase.
+const mediaKey = computed(() => {
+  const phase = mime.value && !mime.value.startsWith('image/') ? props.game.phaseId : ''
+  return phase + ':' + published.value + ':' + media.value
+})
 const nominees = computed(() => props.snapshot.players.filter(p => p.id !== props.game.chooser &&
   (props.game.participants?.includes(p.id) ?? true)))
 const missed = ref(false)
@@ -78,7 +84,7 @@ const rail = computed(() => {
       <div class="timer-track" role="progressbar" :aria-label="timerLabel" :aria-valuenow="Math.round(progress)" aria-valuemin="0" aria-valuemax="100"><i :style="{width:progress+'%'}"/></div>
     </div>
     <div v-if="auction && game.event" class="auction-split host-event">
-      <div class="event-hero"><small>{{ game.event.top ? 'Текущая ставка' : 'Начальная ставка' }}</small><h3>{{ game.event.top?.[1] ?? game.event.points }} <small>очков</small></h3>
+      <div class="event-hero"><small>{{ game.event.top ? 'Текущая ставка' : 'Начальная ставка' }}</small><h3>{{ game.event.top?.[1] ?? 100 }} <small>очков</small></h3>
         <p>{{ game.event.top ? 'Лидирует ' + name(game.event.top[0]) : 'Ожидаем первую ставку' }}</p></div>
       <section class="bid-history"><h4>Ход торгов</h4><ol v-if="bids.length">
         <li v-for="{id,bid,number} in bids" :key="bid" :class="{ nominated: bid===game.event.top?.[1] }"><small>{{ number }}</small><span>{{ name(id) }}</span><strong>{{ bid }}</strong></li></ol>
@@ -92,9 +98,9 @@ const rail = computed(() => {
       </div>
     </template>
     <figure v-if="media" class="display-question-media">
-      <MediaView :key="game.phaseId + String(published) + media"
-        :start-ms="published ? q?.answerClip?.startMs : q?.promptStartMs"
-        :cutoff-ms="published ? q?.answerClip?.endMs : q?.cutoffMs"
+      <MediaView :expanded="game.mediaExpanded && published === game.publicAnswer" :key="mediaKey"
+        :start-ms="published ? q?.answerClip?.startMs : game.mediaPlayback?.prompt?.full ? 0 : q?.promptStartMs"
+        :cutoff-ms="published ? q?.answerClip?.endMs : game.mediaPlayback?.prompt?.full ? null : q?.cutoffMs"
         :initial-playback-at="published ? answerReceivedAt : undefined"
         :playback="published ? game.mediaPlayback?.answer : game.mediaPlayback?.prompt"
         :src="mediaPath(snapshot,media)" :mime="mime ?? null" :label="published ? 'Медиа ответа' : 'Медиа вопроса'" :paused="closing" remote/>

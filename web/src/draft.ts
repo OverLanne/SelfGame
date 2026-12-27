@@ -1,7 +1,21 @@
+import type { QuestionTextStyles } from './textStyles'
+
+export const finalModes = {
+  classic: 'Классический',
+  hints: '3 подсказки',
+  blitz: 'Блиц',
+  duel: 'Дуэль',
+} as const
+export type FinalMode = keyof typeof finalModes
+export type FinalSource = 'reserve' | 'pack' | 'topics'
+export interface FinalConfig { source:FinalSource; mode: FinalMode; hints: [string,string,string] }
 export type Mode = 'perRound' | 'sharedPool'
 export type Difficulty = 'easy' | 'medium' | 'hard'
 export interface MediaClip { startMs: number; endMs: number | null }
 export interface Question {
+  singleAnswer?: boolean
+  specialFinal?: boolean
+  finalHints?: FinalConfig['hints']
   promptClip?: MediaClip
   answerClip?: MediaClip
   id: string
@@ -17,12 +31,14 @@ export interface Question {
   answer: string
   promptExplanation?: string
   explanation?: string
+  textStyles?: QuestionTextStyles
 }
 export interface Topic {
   quizCount?: number
   singleAnswer?: boolean
   doublePoints?: boolean
   favorite?: boolean
+  excludeFromRounds?: boolean
   hidden?: boolean
   id: string
   roundId: string | null
@@ -44,7 +60,7 @@ export interface DraftView {
   automaticDistribution: boolean
   roundQuotas: number[][]
   poolQuota: number[]
-  draft: { id: string; title: string; rounds: string[]; topicsPerRound: number; questionsPerTopic: number; hiddenRounds?: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
+  draft: { finalTopic?: Topic; finalConfig?: FinalConfig; id: string; title: string; rounds: string[]; topicsPerRound: number; questionsPerTopic: number; hiddenRounds?: string[]; warmup: Warmup; topicMode: Mode; topics: Topic[]; cursor: string | null }
 }
 export function newId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))

@@ -6,6 +6,7 @@ pub(super) fn empty(t: &Topic) -> bool {
         && t.questions.is_empty()
         && !t.hidden
         && !t.favorite
+        && !t.exclude_from_rounds
         && !t.single_answer
         && !t.double_points
         && t.quiz_count == 0

@@ -590,7 +590,7 @@ async function openWarmupSettings(browser, context) {
     role:'host', roomId:'room', packName:'Тест', hostName:'Ведущий', players:[], revision:1,
     game:{
       phase:'lobby', phaseId:'lobby', round:1, rounds:1, eventCapacity:20, roundQuestions:20,
-      settings:{ prepare:3, read:8, buzz:10, answer:10, cats:0, auctions:0, riskFree:0, finalEnabled:true },
+      settings:{ prepare:3, read:8, buzz:10, answer:10, cats:0, auctions:0, riskFree:0, finalEnabled:true, first:null, penalty:true, autoplay:false },
       warmupTopics:[
         { id:'free-a', name:'Кино', counts:[10,3,3] },
         { id:'free-b', name:'Музыка', counts:[3,3,3], doublePoints:true },
@@ -601,16 +601,89 @@ async function openWarmupSettings(browser, context) {
   await serveHost(page, home)
   await page.route('**/api/v1/host/network', route => route.fulfill({ json:{ origin:'http://localhost' } }))
   const sent = []
+  let publish
   await page.routeWebSocket('**/live?*', ws => {
     ws.onMessage(message => sent.push(JSON.parse(message)))
-    ws.send(JSON.stringify({ v:1, kind:'snapshot', payload:home }))
+    publish = changes => {
+      Object.assign(home, changes)
+      home.revision++
+      ws.send(JSON.stringify({ v:1, kind:'snapshot', payload:home }))
+    }
+    publish({})
   })
   await page.goto('http://localhost/')
   await page.getByRole('button', { name:'Настройки лобби' }).click()
   await page.getByText('Разминка и финал', { exact:true }).click()
   await page.getByRole('switch', { name:'Провести разминку' }).click()
-  return { page, sent }
+  return { page, sent, publish, home }
 }
+
+test('Лобби сбрасывает удалённое место и не переносит форму настроек в другой пак', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const { page, publish, home, sent } = await openWarmupSettings(browser, { reducedMotion:'reduce' })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', {name:'К разделам настроек'}).click()
+  publish({ players:[{id:'one', name:'Игрок', connected:true, seat:0}] })
+  await dialog.getByText('Ход и правила', { exact:true }).click()
+  const first = dialog.getByRole('combobox')
+  await first.selectOption('one')
+  publish({ players:[] })
+  await first.locator('option[value="one"]').waitFor({state:'detached'})
+  assert.equal(await first.inputValue(), 'Жеребьёвка при старте')
+  assert.equal(await dialog.evaluate(el => el.getAnimations({subtree:true}).length), 0)
+  publish({ game:{ ...home.game, phaseId:'another-pack' } })
+  await dialog.waitFor({state:'hidden'})
+  assert.ok(!sent.some(command => command.type==='room.settings'))
+  await page.getByRole('button',{name:'Настройки лобби'}).click()
+  await dialog.getByText('Разминка и финал',{exact:true}).click()
+  assert.ok(!await dialog.getByRole('switch',{name:'Провести разминку'}).isChecked())
+})
+
+test('Окна лобби на экране 320 px сохраняют таймеры и правила после проверки пака', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const { page, sent } = await openWarmupSettings(browser, { viewport:{ width:320, height:568 } })
+  const dialog = page.getByRole('dialog')
+  const button = name => dialog.getByRole('button', { name, exact:true })
+  const back = () => button('К разделам настроек').click()
+  const fits = async () => assert.ok(await dialog.locator('.menu-content').evaluate(el =>
+    el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1))
+  await back()
+  await fits()
+  await dialog.getByText('Время на вопрос', { exact:true }).click()
+  await fits()
+  const read = dialog.getByRole('spinbutton', { name:'Чтение вопроса, с' })
+  await read.fill('23')
+  const scale = dialog.getByRole('slider', { name:'Шкала · Чтение вопроса, с' })
+  assert.equal(await scale.inputValue(), '23')
+  await scale.press('ArrowRight')
+  assert.equal(await read.inputValue(), '24')
+  const answer = dialog.getByRole('spinbutton', { name:'Устный ответ, с' })
+  await answer.fill('17')
+  await button('Без лимита').click()
+  assert.ok(await answer.isDisabled())
+  await button('По таймеру').click()
+  assert.equal(await answer.inputValue(), '17')
+  await back()
+  await dialog.getByText('Ход и правила', { exact:true }).click()
+  await dialog.getByRole('switch', { name:'Штраф за неверный ответ' }).uncheck()
+  await dialog.getByRole('switch', { name:'Автостарт аудио и видео' }).check()
+  await fits()
+  await back()
+  await dialog.getByText('Проверка пака', { exact:true }).click()
+  for (const [name, query, total] of [['Проверить файлы','',2], ['Проверить воспроизведение','?probe=true',3]]) {
+    await page.route('http://localhost/api/v1/rooms/room/check'+query, route =>
+      route.fulfill({ json:{total, issues:[]} }), { times:1 })
+    await button(name).click()
+    await dialog.getByText('Все вложения доступны · '+total).waitFor()
+    await fits()
+  }
+  await button('Сохранить').click()
+  await dialog.waitFor({ state:'hidden' })
+  const settings = sent.find(message => message.type === 'room.settings').payload
+  assert.deepEqual([settings.read, settings.answer, settings.unlimitedAnswer, settings.penalty, settings.autoplay], [24,17,false,false,true])
+})
 
 test('Тему с поля можно сохранить для разминки только после подтверждения свободной замены', async t => {
   const browser = await chromium.launch()
@@ -653,7 +726,28 @@ test('Дорожка сохраняет положение окна и кноп�
     if (width === 320) {
       await button('К разделам настроек').click()
       await dialog.getByText('Особые события', { exact:true }).click()
+      const boxes = await dialog.locator('.event-setting').evaluateAll(rows => rows.map(el => el.getBoundingClientRect()))
+      assert.equal(boxes.length,4)
+      assert.ok(boxes.every((r,i)=>r.x===boxes[0].x && (!i || r.top>=boxes[i-1].bottom)))
+      assert.ok(await dialog.locator('.menu-content').evaluate(e=>e.scrollWidth===e.clientWidth && e.scrollHeight<=e.clientHeight+1))
+      await dialog.locator('#count-auctions').focus()
       await dialog.getByText('Победитель торгов отвечает за свою ставку.', { exact:false }).waitFor()
+      assert.deepEqual(await geometry(), initial)
+      await dialog.locator('#count-cats').fill('')
+      await dialog.getByRole('alert').getByText(/целое число/).waitFor()
+      assert.ok(await button('Сохранить').isDisabled())
+      await dialog.locator('#count-cats').fill('21')
+      await dialog.getByRole('alert').getByText(/свободных ячеек/).waitFor()
+      assert.ok(await button('Сохранить').isDisabled())
+      await dialog.locator('#count-cats').fill('4')
+      assert.ok(await button('Сохранить').isEnabled())
+      const slider = dialog.getByRole('slider', {name:'Шкала · Кот в мешке'})
+      assert.equal(await slider.inputValue(), '4')
+      await slider.press('ArrowRight')
+      assert.equal(await dialog.locator('#count-cats').inputValue(), '5')
+      await dialog.getByRole('slider',{name:'Шкала · Двойная цена ×2'}).press('ArrowRight')
+      assert.equal(await dialog.locator('#count-doubles').inputValue(), '1')
+      assert.equal(await dialog.locator('#count-riskFree').inputValue(), '0')
       assert.equal(await dialog.getByRole('tooltip').count(), 0)
       await button('К разделам настроек').click()
       await dialog.getByText('Разминка и финал', { exact:true }).click()
@@ -966,9 +1060,9 @@ test('Тизеры показывают цену поля отдельно от 
   const { page, show } = await openDisplayScenario(t)
   for (const [kind, title, rule] of [
     ['double', 'Двойная цена', 'Новая цена · 600 очков'],
-    ['risk', 'Вопрос без риска', /Верно \+600.*Ошибка 0/],
+    ['risk', 'Вопрос без риска', /Верно \+300.*Ошибка 0/],
   ]) {
-    show('preparing', {question:undefined, specialIntro:{kind,topic:'Музыка',points:600,recipient:'1'}})
+    show('preparing', {question:undefined, specialIntro:{kind,topic:'Музыка',points:kind === 'double' ? 600 : 300,recipient:'1'}})
     const intro = page.locator('.special-intro')
     await intro.getByText(title,{exact:true}).waitFor()
     assert.equal(await intro.locator('b').textContent(),'Музыка · 300 очков')
@@ -1083,4 +1177,181 @@ test('Поле игрока и ведущего, смена хода и авто
     await page.locator('.deck-card.solution').getByText('Авокадо').first().waitFor()
     assert.equal(await page.locator('.answer-cue').count(), 0)
   }
+})
+
+test('Фото на общем экране занимает весь экран и сворачивается без перезагрузки обеих сторон', async t => {
+  const { page, show, question } = await openDisplayScenario(t)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const viewport = { width: 1366, height: 768 }
+  await page.setViewportSize(viewport)
+  await page.route('**/media/**', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1200"/>',
+  }))
+  for (const answer of [false, true]) {
+    const phase = answer ? 'review' : 'reading'
+    const state = {
+      phaseId: phase, publicAnswer: answer,
+      question: { ...question, promptPhoto:'p', promptMime:'image/png',
+        ...(answer ? { answer:'Четыре', answerPhoto:'a', answerMime:'image/png' } : {}) },
+    }
+    show(phase, { ...state, mediaExpanded:true })
+    const photo = page.locator('.media-view:popover-open img[alt="Медиа ' + (answer ? 'ответа' : 'вопроса') + '"]')
+    await photo.waitFor()
+    await photo.evaluate(el => el.decode())
+    assert.deepEqual(await photo.boundingBox(), { x:0, y:0, ...viewport })
+    const original = await photo.elementHandle()
+    show(phase, { ...state, mediaExpanded:false })
+    await page.locator('.media-view:not([popover]) img').waitFor()
+    assert.ok(await original.evaluate(el => el.isConnected && el.clientHeight < innerHeight / 2))
+  }
+})
+
+test('Ведущий отключает таймкод для общего экрана и сворачивает только опубликованное видео', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ reducedMotion:'reduce' })
+  page.setDefaultTimeout(4000)
+  const game = {
+    phase:'reading', phaseId:'reading', remainingMs:null, publicAnswer:false, mediaExpanded:true,
+    settings:{}, scores:{}, round:1, rounds:1, participants:[],
+    question:{ prompt:'Название фильма?', answer:'Фильм', topic:'Кино', points:100, cutoffMs:500,
+      promptPhoto:'p', promptMime:'video/webm', answerPhoto:'a', answerMime:'video/webm' },
+  }
+  const home = { role:'host', roomId:'room', hostName:'Ведущий', players:[], game, packName:'Тест', revision:1 }
+  await serveHost(page, home)
+  const body = await readFile(new URL('./fixtures/portrait.webm', import.meta.url))
+  await page.route('**/media/**', route => route.fulfill({ body, contentType:'video/webm' }))
+  let socket
+  const messages = []
+  const publish = () => socket.send(JSON.stringify({ v:1, kind:'snapshot', payload:home }))
+  await page.routeWebSocket('**/live?*', ws => {
+    socket = ws
+    ws.onMessage(raw => messages.push(JSON.parse(raw)))
+    publish()
+  })
+  await page.goto('http://localhost/')
+  await page.getByRole('button', { name:'Отключить таймкод' }).click()
+  const answer = page.locator('.host-answer video')
+  await answer.evaluate(el => el.dispatchEvent(new Event('ended')))
+  await page.locator('.host-media video').first().evaluate(el => el.dispatchEvent(new Event('ended')))
+  const waitForMessage = async type => {
+    for (let i=0; i<80 && !messages.some(m=>m.type===type); i++) await page.waitForTimeout(20)
+    return messages.find(m=>m.type===type)
+  }
+  assert.ok(await waitForMessage('phase.advance'))
+  assert.ok(messages.some(m=>m.type==='media.playback' && m.payload.asset==='p' && m.payload.full))
+  assert.equal(messages.filter(m=>m.type==='media.expand').length,0)
+  Object.assign(game,{ phase:'review', phaseId:'review', publicAnswer:true })
+  home.revision++
+  publish()
+  await page.locator('.published-answer').waitFor()
+  await answer.evaluate(el => el.dispatchEvent(new Event('ended')))
+  assert.deepEqual((await waitForMessage('media.expand'))?.payload, { answer:true, expanded:false })
+})
+
+test('При новом выборе подсвечивается текущая ячейка, даже во время отметки предыдущей', async t => {
+  const { page, show, question } = await openDisplayScenario(t)
+  // Keep references to the closed shadow trees used only for the flight animation.
+  await page.evaluate(() => {
+    const attach = HTMLElement.prototype.attachShadow
+    window.flightRoots = new WeakMap()
+    HTMLElement.prototype.attachShadow = function(options) {
+      const root = attach.call(this,options)
+      window.flightRoots.set(this, root)
+      return root
+    }
+  })
+  const marked = () => page.locator('.flight-prices').evaluateAll(layers => layers.flatMap(layer =>
+    [...window.flightRoots.get(layer).querySelectorAll('button')].filter(button =>
+      button.style.backgroundColor === 'rgb(65, 79, 188)').map(button => button.getAttribute('aria-label'))))
+  const rows = ['Кино','Музыка','Наука'].map((name,i) => ({
+    name, cells: [100,200,300].map((points,j)=>({ points, used:i===1 && j===2 })),
+  }))
+  show('review', { publicAnswer:true, question:{ ...question, answer:'Четыре' } })
+  await page.locator('.solution').waitFor()
+  show('field', { rows, boardPosition:undefined, question:undefined })
+  await page.locator('.spent.just-played').waitFor()
+  assert.deepEqual(await marked(),['Музыка, 300, сыгран'])
+  show('preparing', { question:undefined, remainingMs:3000, boardPosition:{row:2,column:0,count:3} })
+  await page.locator('.preparation-board').waitFor()
+  assert.deepEqual(await marked(),['Наука, 100'])
+  await page.emulateMedia({ reducedMotion:'reduce' })
+  await page.locator('.deck-flight').waitFor({ state:'detached' })
+})
+
+test('Повторный клик не закрывает дуэль, разбор финала помещается на узком экране', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport:{ width:320, height:640 }, reducedMotion:'reduce' })
+  page.setDefaultTimeout(4000)
+  const participants = ['p','q']
+  const players = participants.map((id,seat) => ({ id, seat, name:'Имя'.repeat(8), connected:true }))
+  const base = { mode:'duel', stage:'answers', participants, betReady:participants, answerReady:[], themes:['Название длинной темы'], prompt:'Вопрос', solution:'Стамбул' }
+  const duel = { eligible:participants, queue:[], rejected:0, open:false }
+  const home = {
+    role:'host', roomId:'room', packName:'Игра', hostName:'Ведущий', players, revision:1,
+    game:{ phase:'final', phaseId:'a', scores:{p:200,q:210}, round:1, rounds:1, participants,
+      settings:{read:8,buzz:10,answer:10}, remainingMs:null, finalRound:{ ...base, duel } },
+  }
+  await serveHost(page,home)
+  let socket
+  let nextCount = 0
+  const show = finalRound => socket.send(JSON.stringify({ v:1, kind:'snapshot', payload:{
+    ...home, revision:++home.revision, game:{ ...home.game, phaseId:String(home.revision), finalRound },
+  } }))
+  await page.routeWebSocket('**/live?*', ws => {
+    socket = ws
+    show(home.game.finalRound)
+    ws.onMessage(message => {
+      if (JSON.parse(message).type === 'final.next') {
+        nextCount++
+        show({ ...base, duel:{ ...duel, open:true } })
+      }
+    })
+  })
+  await page.goto('http://localhost/')
+  await page.getByText('Открыть приём сигналов').click()
+  await page.getByText('Закрыть без ответа').dispatchEvent('click',{ detail:2 })
+  show({ ...base, stage:'reveal', revealed:{ ordinal:1, player:'p', answer:'Стамбул', delta:100, correct:true, bet:100 } })
+  await page.locator('.host-review').waitFor()
+  for (const width of [320,390,620,700,900]) {
+    await page.setViewportSize({ width, height:640 })
+    assert.ok(await page.locator('.host-review').evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+      el.querySelector('.final-review-card').clientWidth >= 240 &&
+      el.querySelector('.final-review-buttons').getBoundingClientRect().right <= innerWidth))
+  }
+  assert.equal(nextCount, 1)
+})
+
+test('Волна длинной разминки заканчивается до открытия поля', async t => {
+  const { page, show } = await openDisplayScenario(t)
+  const cells = ['easy','hard'].flatMap(difficulty => Array.from({ length:10 }, () => ({
+    points:100, difficulty, used:false,
+  })))
+  show('building', { round:0, question:undefined, boardPosition:undefined, remainingMs:2800,
+    roundQuestions:cells.length, rows:[{ name:'Разминка', cells }] })
+  const buttons = page.locator('.warmup-deck button')
+  await buttons.first().waitFor()
+  assert.equal(await buttons.count(), cells.length)
+  const times = await buttons.evaluateAll(nodes => nodes.map(node => {
+    const style = getComputedStyle(node)
+    return parseFloat(style.animationDelay) + parseFloat(style.animationDuration)
+  }))
+  assert.ok(Math.max(...times) <= 2.8 && Math.min(...times)>0)
+  await page.emulateMedia({ reducedMotion:'reduce' })
+  assert.ok(await buttons.evaluateAll(nodes => nodes.every(node => getComputedStyle(node).animationName === 'none')))
+})
+
+test('При переходе от чтения к сигналам изображение на общем экране остаётся загруженным', async t => {
+  const { page, show, question } = await openDisplayScenario(t)
+  await page.route('**/media/**', route => route.fulfill({
+    contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>'
+  }))
+  const card = { question:{ ...question, promptPhoto:'same', promptMime:'image/png' } }
+  show('reading', { ...card, mediaExpanded:true })
+  const picture = await page.locator('.media-view:popover-open img').elementHandle()
+  await picture.evaluate(el => el.decode())
+  show('buzz', { ...card, mediaExpanded:false })
+  await page.locator('.media-view:not([popover]) img').waitFor()
+  assert.ok(await picture.evaluate(el => el.isConnected && el.complete))
 })

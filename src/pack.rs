@@ -37,9 +37,53 @@ impl Difficulty {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FinalMode {
+    #[default]
+    Classic,
+    Hints,
+    Blitz,
+    Duel,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FinalSource {
+    #[default]
+    Reserve,
+    Pack,
+    Topics,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalConfig {
+    #[serde(default)]
+    pub source: FinalSource,
+    pub mode: FinalMode,
+    #[serde(default, deserialize_with = "read_hints")]
+    pub hints: [String; 3],
+}
+
+// Older packs, drafts and checkpoints contain two fields, even in classic mode.
+fn read_hints<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[String; 3], D::Error> {
+    let mut hints = Vec::<String>::deserialize(d)?;
+    if hints.len() == 2 {
+        hints.push(String::new());
+    }
+    hints
+        .try_into()
+        .map_err(|_| serde::de::Error::custom("expected three hints"))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
+    #[serde(default)]
+    pub final_config: FinalConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_topic: Option<Topic>,
     pub id: Uuid,
     pub revision: u64,
     pub title: String,
@@ -87,11 +131,14 @@ impl Warmup {
                     && t.questions.len() <= 100
                     && t.questions.iter().all(|q| {
                         ids.insert(q.id)
+                            && !q.special_final
+                            && q.final_hints.is_none()
                             && q.quiz.as_ref().is_none_or(QuizAnswers::valid)
                             && q.prompt.chars().count() <= 4000
                             && q.answer.chars().count() <= 4000
                             && q.prompt_explanation.chars().count() <= 4000
                             && q.explanation.chars().count() <= 4000
+                            && q.text_styles.valid(q)
                     })
             })
     }
@@ -133,6 +180,8 @@ pub struct Topic {
     #[serde(default)]
     pub favorite: bool,
     #[serde(default)]
+    pub exclude_from_rounds: bool,
+    #[serde(default)]
     pub quiz_count: usize,
     #[serde(default)]
     pub round_slot: Option<usize>,
@@ -163,6 +212,13 @@ impl MediaClip {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Question {
+    #[serde(default)]
+    pub single_answer: bool,
+    #[serde(default)]
+    pub special_final: bool,
+    // Only dedicated final cards own hints, even when all three fields are empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_hints: Option<[String; 3]>,
     pub id: Uuid,
     pub difficulty: Difficulty,
     #[serde(default)]
@@ -173,6 +229,8 @@ pub struct Question {
     pub prompt_explanation: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub explanation: String,
+    #[serde(default, skip_serializing_if = "QuestionTextStyles::is_empty")]
+    pub text_styles: QuestionTextStyles,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiz: Option<QuizAnswers>,
     #[serde(default)]
@@ -189,6 +247,95 @@ pub struct Question {
     pub prompt_clip: Option<MediaClip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_clip: Option<MediaClip>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextStyle {
+    Bold,
+    Italic,
+    Code,
+    Underline,
+    Strike,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextSpan {
+    // DOM textarea selections use UTF-16 code units.
+    start: usize,
+    end: usize,
+    styles: Vec<TextStyle>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct QuestionTextStyles {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prompt: Vec<TextSpan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answer: Vec<TextSpan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prompt_explanation: Vec<TextSpan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub explanation: Vec<TextSpan>,
+}
+
+impl QuestionTextStyles {
+    fn is_empty(&self) -> bool {
+        self.prompt.is_empty()
+            && self.answer.is_empty()
+            && self.prompt_explanation.is_empty()
+            && self.explanation.is_empty()
+    }
+
+    pub fn valid(&self, question: &Question) -> bool {
+        [
+            (&self.prompt, &question.prompt),
+            (&self.answer, &question.answer),
+            (&self.prompt_explanation, &question.prompt_explanation),
+            (&self.explanation, &question.explanation),
+        ]
+        .into_iter()
+        .all(|(spans, text)| {
+            if spans.is_empty() {
+                return true;
+            }
+            let units: Vec<_> = text.encode_utf16().collect();
+            let boundary = |i| units.get(i).is_none_or(|n| !(0xdc00..=0xdfff).contains(n));
+            let mut end = 0;
+            spans.iter().all(|span| {
+                let valid = end <= span.start
+                    && span.start < span.end
+                    && span.end <= units.len()
+                    && boundary(span.start)
+                    && boundary(span.end)
+                    && (1..=5).contains(&span.styles.len())
+                    && span
+                        .styles
+                        .iter()
+                        .enumerate()
+                        .all(|(i, style)| !span.styles[..i].contains(style));
+                end = span.end;
+                valid
+            })
+        })
+    }
+
+    pub fn visible(&self, prompt: bool, answer: bool, explanation: bool) -> serde_json::Value {
+        let mut fields = serde_json::Map::new();
+        for (name, visible, spans) in [
+            ("prompt", prompt, &self.prompt),
+            ("promptExplanation", prompt, &self.prompt_explanation),
+            ("answer", answer, &self.answer),
+            ("explanation", explanation, &self.explanation),
+        ] {
+            if visible && !spans.is_empty() {
+                fields.insert(name.into(), serde_json::json!(spans));
+            }
+        }
+        serde_json::Value::Object(fields)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -241,7 +388,8 @@ impl Question {
     pub fn ready_for(&self, count: usize) -> bool {
         !self.prompt.trim().is_empty()
             && !self.answer.trim().is_empty()
-            && (count == 0
+            && (self.final_hints.is_some()
+                || count == 0
                 || self.quiz.as_ref().is_some_and(|quiz| {
                     quiz.options.len() == count
                         && quiz.solution() == Some(self.answer.trim())
@@ -289,6 +437,7 @@ impl Draft {
         self.topics
             .iter()
             .chain(&self.warmup.topics)
+            .chain(&self.final_topic)
             .flat_map(|topic| &topic.questions)
             .flat_map(|q| {
                 [
@@ -308,6 +457,7 @@ impl Draft {
         self.topics
             .iter()
             .chain(&self.warmup.topics)
+            .chain(&self.final_topic)
             .flat_map(|topic| &topic.questions)
             .flat_map(|question| {
                 [
@@ -323,6 +473,8 @@ impl Draft {
         Self {
             id: Uuid::new_v4(),
             revision: 0,
+            final_config: Default::default(),
+            final_topic: None,
             title,
             hidden_rounds: Vec::new(),
             topics_per_round: default_topics_per_round(),
@@ -448,7 +600,12 @@ impl Draft {
         self.warmup
             .topics
             .retain(|topic| !topic.hidden && !topic.name.trim().is_empty());
-        for topic in self.topics.iter_mut().chain(&mut self.warmup.topics) {
+        for topic in self
+            .topics
+            .iter_mut()
+            .chain(&mut self.warmup.topics)
+            .chain(&mut self.final_topic)
+        {
             topic
                 .questions
                 .retain(|question| question.ready_for(topic.quiz_count));
@@ -464,6 +621,7 @@ impl Draft {
             self.topics
                 .iter()
                 .chain(&self.warmup.topics)
+                .chain(&self.final_topic)
                 .any(|topic| topic.questions.iter().any(|question| question.id == *id))
         });
         Some(self)
@@ -480,7 +638,9 @@ impl Draft {
         if self.topic_mode == TopicMode::SharedPool {
             let capacity = self.rounds.len() * self.topics_per_round;
             let included = || self.active_topics().filter(|t| include(t));
-            included().filter(|t| t.favorite).count() <= capacity && complete(included(), capacity)
+            included().filter(|t| t.favorite).count() <= capacity
+                && included().filter(|t| !t.exclude_from_rounds).count() >= capacity
+                && complete(included(), capacity)
         } else {
             self.rounds.iter().all(|round| {
                 complete(
@@ -497,7 +657,7 @@ impl Topic {
     fn complete_counts(&self) -> [usize; 3] {
         let mut complete = [0; 3];
         for question in &self.questions {
-            if question.ready_for(self.quiz_count) {
+            if question.final_hints.is_none() && question.ready_for(self.quiz_count) {
                 complete[question.difficulty.index()] += 1;
             }
         }

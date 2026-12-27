@@ -1,4 +1,5 @@
-import type { MediaClip } from './draft'
+import type { QuestionTextStyles } from './textStyles'
+import type { MediaClip, FinalMode } from './draft'
 import { diagnostic, pageId } from './diagnostics'
 
 export const DEFAULT_PLAYER_LIMIT = 10
@@ -151,12 +152,18 @@ export function warmupReplacements(topics: WarmupTopic[], topic?: WarmupTopic, e
     }] : []
   })
 }
-export interface PlaybackState { playing: boolean; positionMs: number }
+export interface PlaybackState { full?: boolean; playing: boolean; positionMs: number }
 
 export type SpecialKind = 'double' | 'risk' | 'cat' | 'auction'
 export interface GameView {
   mediaPlayback?: { prompt: PlaybackState | null; answer: PlaybackState | null } | null
   auctionResult?: { winner: string | null; points: number } | null
+  mediaExpanded?: boolean
+  finalSource?: import('./draft').FinalSource
+  finalMode?: FinalMode
+  finalIssue?: string | null
+  fixedFinal?: string
+  replacement?: {plays:number; available:number; fresh:number}
   riskFreeOpened?: number | null
   riskFree?: { recipient: string; nominal: number; topic: string } | null
   warmupTopics?: WarmupTopic[] | null
@@ -171,7 +178,7 @@ export interface GameView {
   finalAvailable?: boolean | null
   finalScores: Record<string, number> | null
   journalCount: number | null
-  settings: { prepare?: number; warmup?: WarmupSettings; finalEnabled?: boolean; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; riskFree: number; penalty: boolean; autoplay: boolean; first: string | null }
+  settings: { prepare?: number; warmup?: WarmupSettings; finalEnabled?: boolean; read: number; buzz: number; answer: number; unlimitedAnswer?: boolean; cats: number; auctions: number; riskFree: number; doubles: number; penalty: boolean; autoplay: boolean; first: string | null }
   participants?: string[]
   catRecipient?: string | null
   boardPosition?: { row: number; column: number; count: number }
@@ -192,7 +199,7 @@ export interface GameView {
   doublePoints?: boolean
   specialIntro?: { kind: SpecialKind; topic: string; points: number; recipient: string | null }
   rows: { name: string; cells: { used: boolean; points: number; difficulty?: string }[] }[] | null
-  question: { specialKind?: SpecialKind | null; doublePoints?: boolean; promptExplanation?: string | null; explanation?: string | null; promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
+  question: { textStyles?: QuestionTextStyles; specialKind?: SpecialKind | null; doublePoints?: boolean; promptExplanation?: string | null; explanation?: string | null; promptStartMs?: number; answerClip?: MediaClip | null; options?: string[] | null; topic?: string; prompt: string; answer: string | null; points: number; promptPhoto: string | null; answerPhoto: string | null; promptMime: string | null; answerMime: string | null; cutoffMs: number | null } | null
   chooser: string | null
   speaker: string | null
   scores: Record<string, number>
@@ -204,6 +211,17 @@ export interface GameView {
 }
 
 export interface FinalView {
+  mode?: FinalMode
+  step?: number
+  hintCount?: number | null
+  hints?: string[] | null
+  blitzThemes?: string[]
+  ownBet?: number | null
+  ownParts?: number[] | null
+  ownAnswer?: string | null
+  prize?: number
+  duelists?: string[]
+  duel?: { eligible:string[]; queue:string[]; rejected:number; winner?:string; open:boolean; done:boolean } | null
   promptStartMs?: number | null
   answerClip?: MediaClip | null
   options?: string[] | null
@@ -226,7 +244,8 @@ export interface FinalView {
   solution: string | null
   promptExplanation?: string | null
   explanation?: string | null
-  revealed: { player: string; ordinal?: number; bet: number; answer: string | null; delta: number | null; correct?: boolean | null } | null
+  textStyles?: QuestionTextStyles | null
+  revealed: { factor?:number; player: string; ordinal?: number; bet: number; answer: string | null; delta: number | null; correct?: boolean | null } | null
   canFinish: boolean
 }
 

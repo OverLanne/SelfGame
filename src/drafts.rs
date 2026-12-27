@@ -121,6 +121,7 @@ impl Store {
             .topics
             .iter()
             .chain(&draft.warmup.topics)
+            .chain(&draft.final_topic)
             .filter(|topic| !topic.hidden)
             .flat_map(|topic| {
                 topic
@@ -208,6 +209,7 @@ fn fix_media_types(draft: &mut Draft, mut detect: impl FnMut(&str) -> Option<&'s
         .topics
         .iter_mut()
         .chain(&mut draft.warmup.topics)
+        .chain(&mut draft.final_topic)
         .flat_map(|t| &mut t.questions)
     {
         for (id, mime, clip, prompt) in [
@@ -320,6 +322,7 @@ async fn read_question(
                 .topics
                 .into_iter()
                 .chain(draft.warmup.topics)
+                .chain(draft.final_topic)
                 .flat_map(|topic| topic.questions)
                 .find(|item| item.id == question)
                 .map(Json)
@@ -454,11 +457,16 @@ struct TopicEdit {
     content = "payload"
 )]
 enum Edit {
+    SetFinalConfig(crate::pack::FinalConfig),
+    SetFinalQuestion {
+        question_id: Option<Uuid>,
+    },
     SetTopicRules {
         topic_id: Uuid,
         hidden: bool,
         single_answer: bool,
         favorite: Option<bool>,
+        exclude_from_rounds: Option<bool>,
         double_points: Option<bool>,
         quiz_count: usize,
     },
@@ -502,6 +510,11 @@ enum Edit {
         confirm: bool,
     },
     UpsertQuestion {
+        single_answer: Option<bool>,
+        special_final: Option<bool>,
+        #[serde(default)]
+        pack_final: bool,
+        final_hints: Option<[String; 3]>,
         topic_id: Uuid,
         question_id: Uuid,
         difficulty: Difficulty,
@@ -510,6 +523,7 @@ enum Edit {
         answer: Option<String>,
         prompt_explanation: Option<String>,
         explanation: Option<String>,
+        text_styles: Option<Box<crate::pack::QuestionTextStyles>>,
         quiz: Option<crate::pack::QuizAnswers>,
     },
     SetPhoto {
@@ -556,7 +570,41 @@ fn confirm_required() -> ApiError {
 fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
     let pooled_before = draft.topic_mode == TopicMode::SharedPool;
     let before = pooled_before.then(|| layout::signature(draft));
+    let previous_final = draft
+        .topics
+        .iter()
+        .flat_map(|t| &t.questions)
+        .find(|q| q.special_final)
+        .map(|q| q.id);
     match operation {
+        Edit::SetFinalConfig(mut config) => {
+            for hint in &mut config.hints {
+                *hint = trim_limit(std::mem::take(hint), 300)?;
+            }
+            draft.final_config = config;
+        }
+        Edit::SetFinalQuestion { question_id } => {
+            draft.final_config.source = crate::pack::FinalSource::Reserve;
+            if let Some(id) = question_id
+                && !draft.active_topics().any(|topic| {
+                    topic.questions.iter().any(|q| {
+                        q.id == id
+                            && q.final_hints.is_none()
+                            && q.difficulty == Difficulty::Hard
+                            && q.ready_for(topic.quiz_count)
+                    })
+                })
+            {
+                return Err(invalid());
+            }
+            for q in draft
+                .topics
+                .iter_mut()
+                .flat_map(|topic| &mut topic.questions)
+            {
+                q.special_final = Some(q.id) == question_id;
+            }
+        }
         Edit::SetWarmup(mut warmup) => {
             if !warmup.valid(&draft.topics, &draft.rounds) {
                 return Err(invalid());
@@ -630,6 +678,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             hidden,
             single_answer,
             favorite,
+            exclude_from_rounds,
             double_points,
             quiz_count,
         } => {
@@ -642,10 +691,15 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .find(|t| t.id == topic_id)
                 .ok_or_else(missing)?;
             topic.hidden = hidden;
-            if draft.topic_mode == TopicMode::SharedPool
-                && let Some(value) = favorite
-            {
-                topic.favorite = value;
+            if draft.topic_mode == TopicMode::SharedPool {
+                if favorite == Some(true) && exclude_from_rounds == Some(true) {
+                    return Err(invalid());
+                }
+                topic.favorite =
+                    favorite.unwrap_or(topic.favorite) && exclude_from_rounds != Some(true);
+                topic.exclude_from_rounds = exclude_from_rounds
+                    .unwrap_or(topic.exclude_from_rounds)
+                    && favorite != Some(true);
             }
             if let Some(value) = double_points {
                 topic.double_points = value;
@@ -718,6 +772,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     hidden: false,
                     single_answer: single_answer.unwrap_or(false),
                     favorite: false,
+                    exclude_from_rounds: false,
                     double_points: false,
                     id: topic_id,
                     round_id: if pooled { None } else { round_id },
@@ -824,6 +879,10 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             edit(draft, Edit::CompactTopics { round_id })?;
         }
         Edit::UpsertQuestion {
+            single_answer,
+            special_final,
+            pack_final,
+            mut final_hints,
             topic_id,
             question_id,
             difficulty,
@@ -832,18 +891,97 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             answer,
             prompt_explanation,
             explanation,
+            text_styles,
             quiz,
         } => {
-            if draft.topics.iter().any(|topic| {
-                topic.id != topic_id && topic.questions.iter().any(|q| q.id == question_id)
+            if final_hints.is_some()
+                && (difficulty != Difficulty::Hard
+                    || slot.is_some()
+                    || special_final == Some(true)
+                    || quiz.is_some())
+            {
+                return Err(invalid());
+            }
+            if let Some(hints) = &mut final_hints {
+                for hint in hints.iter_mut() {
+                    *hint = trim_limit(std::mem::take(hint), 300)?;
+                }
+            }
+            if pack_final {
+                if final_hints.is_none()
+                    || draft.topics.iter().any(|t| t.id == topic_id)
+                    || draft.rounds.contains(&topic_id)
+                    || draft.hidden_rounds.contains(&topic_id)
+                    || draft
+                        .warmup
+                        .topics
+                        .iter()
+                        .any(|t| t.id == topic_id || t.questions.iter().any(|q| q.id == topic_id))
+                    || draft
+                        .topics
+                        .iter()
+                        .flat_map(|t| &t.questions)
+                        .any(|q| q.id == topic_id)
+                    || topic_id == question_id
+                {
+                    return Err(invalid());
+                }
+                draft.final_topic.get_or_insert_with(|| Topic {
+                    id: topic_id,
+                    name: "Финал".into(),
+                    round_id: None,
+                    hidden: false,
+                    single_answer: false,
+                    double_points: false,
+                    favorite: false,
+                    exclude_from_rounds: false,
+                    quiz_count: 0,
+                    round_slot: None,
+                    pool_slot: None,
+                    questions: Vec::new(),
+                });
+            }
+            if special_final == Some(true) {
+                if previous_final != Some(question_id) {
+                    draft.final_config.source = crate::pack::FinalSource::Reserve;
+                }
+                if difficulty != Difficulty::Hard {
+                    return Err(invalid());
+                }
+                for q in draft.topics.iter_mut().flat_map(|t| &mut t.questions) {
+                    q.special_final = false;
+                }
+            }
+            if draft
+                .topics
+                .iter()
+                .chain(&draft.final_topic)
+                .chain(&draft.warmup.topics)
+                .any(|topic| {
+                    topic.id == question_id
+                        || topic.id != topic_id
+                            && topic.questions.iter().any(|q| q.id == question_id)
+                })
+                || draft.rounds.contains(&question_id)
+                || draft.hidden_rounds.contains(&question_id)
+            {
+                return Err(invalid());
+            }
+            let topic = if pack_final {
+                draft.final_topic.as_mut().filter(|t| t.id == topic_id)
+            } else {
+                draft.topics.iter_mut().find(|topic| topic.id == topic_id)
+            }
+            .ok_or_else(missing)?;
+            if topic.questions.iter().any(|q| {
+                if q.id == question_id {
+                    q.final_hints.is_some() != final_hints.is_some()
+                } else {
+                    q.final_hints.is_some() && final_hints.is_some()
+                }
             }) {
                 return Err(invalid());
             }
-            let topic = draft
-                .topics
-                .iter_mut()
-                .find(|topic| topic.id == topic_id)
-                .ok_or_else(missing)?;
             if slot.is_some_and(|index| {
                 index >= 100
                     || topic.questions.iter().any(|q| {
@@ -856,10 +994,20 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 if let Some(index) = topic.questions.iter().position(|q| q.id == question_id) {
                     &mut topic.questions[index]
                 } else {
-                    if topic.questions.len() >= 100 {
+                    if final_hints.is_none()
+                        && topic
+                            .questions
+                            .iter()
+                            .filter(|q| q.final_hints.is_none())
+                            .count()
+                            >= 100
+                    {
                         return Err(invalid());
                     }
                     topic.questions.push(Question {
+                        single_answer: false,
+                        special_final: false,
+                        final_hints: None,
                         quiz: None,
                         id: question_id,
                         difficulty,
@@ -867,6 +1015,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                         prompt: String::new(),
                         answer: String::new(),
                         prompt_explanation: String::new(),
+                        text_styles: Default::default(),
                         explanation: String::new(),
                         prompt_photo: None,
                         answer_photo: None,
@@ -878,30 +1027,72 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                     });
                     topic.questions.last_mut().unwrap()
                 };
+            if !topic.single_answer
+                && let Some(value) = single_answer
+            {
+                question.single_answer = value;
+            }
+            question.final_hints = final_hints;
+            question.special_final =
+                difficulty == Difficulty::Hard && special_final.unwrap_or(question.special_final);
             question.difficulty = difficulty;
             if slot.is_some() {
                 question.slot = slot;
             }
-            if let Some(prompt) = prompt {
-                question.prompt = trim_limit(prompt, 4000)?;
-            }
-            if let Some(answer) = answer {
-                question.answer = trim_limit(answer, 4000)?;
-            }
-            if let Some(text) = prompt_explanation {
-                question.prompt_explanation = trim_limit(text, 4000)?;
-            }
-            if let Some(explanation) = explanation {
-                question.explanation = trim_limit(explanation, 4000)?;
-            }
+            let update_text = |field: &mut String,
+                               styles: &mut Vec<_>,
+                               value: Option<String>|
+             -> Result<(), ApiError> {
+                if let Some(value) = value {
+                    let value = trim_limit(value, 4000)?;
+                    if value != *field {
+                        *field = value;
+                        styles.clear();
+                    }
+                }
+                Ok(())
+            };
+            update_text(
+                &mut question.prompt,
+                &mut question.text_styles.prompt,
+                prompt,
+            )?;
+            update_text(
+                &mut question.prompt_explanation,
+                &mut question.text_styles.prompt_explanation,
+                prompt_explanation,
+            )?;
+            update_text(
+                &mut question.explanation,
+                &mut question.text_styles.explanation,
+                explanation,
+            )?;
             if let Some(quiz) = quiz {
                 if !quiz.valid() {
                     return Err(invalid());
                 }
-                question.answer = quiz.solution().unwrap_or_default().to_owned();
+                update_text(
+                    &mut question.answer,
+                    &mut question.text_styles.answer,
+                    Some(quiz.solution().unwrap_or_default().to_owned()),
+                )?;
                 question.quiz = Some(quiz);
+            } else {
+                update_text(
+                    &mut question.answer,
+                    &mut question.text_styles.answer,
+                    answer,
+                )?;
             }
-            draft.cursor = Some(question_id);
+            if let Some(styles) = text_styles {
+                if !styles.valid(question) {
+                    return Err(invalid());
+                }
+                question.text_styles = *styles;
+            }
+            if question.final_hints.is_none() {
+                draft.cursor = Some(question_id);
+            }
         }
         Edit::SetPhoto {
             question_id,
@@ -912,6 +1103,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             let question = draft
                 .topics
                 .iter_mut()
+                .chain(&mut draft.final_topic)
                 .flat_map(|topic| &mut topic.questions)
                 .find(|question| question.id == question_id)
                 .ok_or_else(missing)?;
@@ -938,6 +1130,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             let card = draft
                 .topics
                 .iter_mut()
+                .chain(&mut draft.final_topic)
                 .flat_map(|topic| &mut topic.questions)
                 .find(|q| q.id == question_id)
                 .ok_or_else(missing)?;
@@ -954,6 +1147,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             let card = draft
                 .topics
                 .iter_mut()
+                .chain(&mut draft.final_topic)
                 .flat_map(|topic| &mut topic.questions)
                 .find(|q| q.id == question_id)
                 .ok_or_else(missing)?;
@@ -986,6 +1180,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             let card = draft
                 .topics
                 .iter_mut()
+                .chain(&mut draft.final_topic)
                 .flat_map(|topic| &mut topic.questions)
                 .find(|question| question.id == question_id)
                 .ok_or_else(missing)?;
@@ -1015,6 +1210,9 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
                 .iter()
                 .find(|q| q.id == question_id)
                 .unwrap();
+            if question.final_hints.is_some() {
+                return Err(invalid());
+            }
             let difficulty = question.difficulty;
             let minimum = if draft.topic_mode == TopicMode::SharedPool {
                 draft.pool_quota()
@@ -1028,7 +1226,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             let group = topic
                 .questions
                 .iter()
-                .filter(|q| q.difficulty == difficulty);
+                .filter(|q| q.final_hints.is_none() && q.difficulty == difficulty);
             if group.clone().count() <= minimum
                 && !group.clone().any(|q| q.slot.is_some_and(|s| s >= minimum))
             {
@@ -1047,7 +1245,7 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             questions.retain(|q| q.id != question_id);
             let mut group: Vec<_> = questions
                 .iter_mut()
-                .filter(|q| q.difficulty == difficulty)
+                .filter(|q| q.final_hints.is_none() && q.difficulty == difficulty)
                 .collect();
             group.sort_by_key(|q| q.slot.unwrap_or(usize::MAX));
             for (i, q) in group.into_iter().enumerate() {
@@ -1065,6 +1263,17 @@ fn edit(draft: &mut Draft, operation: Edit) -> Result<(), ApiError> {
             }
             draft.cursor = question_id;
         }
+    }
+    if previous_final.is_some()
+        && previous_final
+            != draft
+                .topics
+                .iter()
+                .flat_map(|t| &t.questions)
+                .find(|q| q.special_final)
+                .map(|q| q.id)
+    {
+        draft.final_config.hints = Default::default();
     }
     if draft.topic_mode == TopicMode::PerRound {
         layout::sync_pool(draft);
@@ -1130,7 +1339,7 @@ async fn update(
             };
             edit(&mut draft, input.edit)?;
             if let Some((question_id, answer, mime, prompt_clip, answer_clip)) = media {
-                let card = draft.topics.iter_mut().flat_map(|topic| &mut topic.questions)
+                let card = draft.topics.iter_mut().chain(&mut draft.final_topic).flat_map(|topic| &mut topic.questions)
                     .find(|card| card.id == question_id).ok_or_else(missing)?;
                 if answer {
                     card.answer_mime = mime.map(str::to_owned);
@@ -1561,6 +1770,7 @@ mod tests {
                 hidden: false,
                 single_answer: false,
                 favorite: Some(true),
+                exclude_from_rounds: None,
                 double_points: None,
                 quiz_count: 0,
             };
@@ -1787,6 +1997,7 @@ mod tests {
             hidden: false,
             single_answer: false,
             favorite: false,
+            exclude_from_rounds: false,
             double_points: false,
             id: Uuid::new_v4(),
             round_id: Some(draft.rounds[0]),
@@ -1794,6 +2005,9 @@ mod tests {
             pool_slot: None,
             name: "Тема".into(),
             questions: vec![crate::pack::Question {
+                single_answer: false,
+                special_final: false,
+                final_hints: None,
                 quiz: None,
                 id: question_id,
                 difficulty: Difficulty::Easy,
@@ -1801,6 +2015,7 @@ mod tests {
                 prompt: "Вопрос".into(),
                 answer: "Ответ".into(),
                 prompt_explanation: String::new(),
+                text_styles: Default::default(),
                 explanation: String::new(),
                 prompt_photo: Some("recording".into()),
                 answer_photo: None,

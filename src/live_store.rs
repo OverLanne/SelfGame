@@ -52,6 +52,10 @@ impl LiveStore {
                seq INTEGER PRIMARY KEY, player TEXT NOT NULL, command TEXT NOT NULL, revision INTEGER NOT NULL,
                UNIQUE (player, command)
              );
+             CREATE TABLE IF NOT EXISTS question_history (
+               question TEXT PRIMARY KEY, plays INTEGER NOT NULL, last_seen INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS history_seen ON question_history(last_seen);
              CREATE TABLE IF NOT EXISTS journal (
                seq INTEGER PRIMARY KEY, game TEXT NOT NULL, body BLOB NOT NULL
              );
@@ -101,6 +105,25 @@ impl LiveStore {
         ))
     }
 
+    pub fn history(&self) -> rusqlite::Result<HashMap<Uuid, (u64, u64)>> {
+        let db = self.connection.lock().unwrap();
+        let mut stmt = db.prepare("SELECT question,plays,last_seen FROM question_history")?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64),
+            ))
+        })?
+        .map(|row| {
+            let (id, rank) = row?;
+            Ok((
+                Uuid::parse_str(&id).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                rank,
+            ))
+        })
+        .collect()
+    }
+
     pub fn save_timer(&self, previous: &[u8], state: &[u8]) -> rusqlite::Result<bool> {
         let db = self.timer_connection.lock().unwrap();
         // A newer game command may have committed while this checkpoint was being prepared.
@@ -128,7 +151,7 @@ impl LiveStore {
         pack: Option<Arc<Draft>>,
         replace_pack: bool,
         receipt: Option<(ReceiptKey, u64)>,
-        journal: Option<(Uuid, Vec<serde_json::Value>)>,
+        journal: Option<(Uuid, Vec<serde_json::Value>, Vec<Uuid>)>,
         replace_game: bool,
     ) -> Result<(), StoreError> {
         let pack = pack
@@ -166,7 +189,11 @@ impl LiveStore {
         if replace_game {
             tx.execute("DELETE FROM journal", [])?;
         }
-        if let Some((game, entries)) = journal {
+        if let Some((game, entries, opened)) = journal {
+            for id in opened {
+                tx.execute("INSERT INTO question_history VALUES (?1,1,(SELECT coalesce(max(last_seen),0)+1 FROM question_history))
+                    ON CONFLICT(question) DO UPDATE SET plays=plays+1,last_seen=excluded.last_seen",[id.to_string()])?;
+            }
             let mut insert = tx.prepare_cached("INSERT INTO journal (game, body) VALUES (?, ?)")?;
             let game = game.to_string();
             for entry in entries {
@@ -226,7 +253,11 @@ fn reference(id: Uuid) -> Question {
         prompt: String::new(),
         answer: String::new(),
         prompt_explanation: String::new(),
+        text_styles: Default::default(),
         explanation: String::new(),
+        single_answer: false,
+        special_final: false,
+        final_hints: None,
         quiz: None,
         prompt_photo: None,
         answer_photo: None,
@@ -300,6 +331,27 @@ pub mod created_at {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_survives_restart_and_journal_reset() -> Result<(), StoreError> {
+        let folder = tempfile::tempdir()?;
+        let id = Uuid::new_v4();
+        let (store, _) = LiveStore::open(folder.path())?;
+        for _ in 0..2 {
+            store.save(
+                b"state".as_slice().into(),
+                None,
+                false,
+                None,
+                Some((Uuid::new_v4(), vec![], vec![id])),
+                true,
+            )?;
+        }
+        drop(store);
+        let (store, _) = LiveStore::open(folder.path())?;
+        assert_eq!(store.history()?[&id], (2, 2));
+        Ok(())
+    }
 
     #[test]
     fn timer_checkpoint_skips_busy_database_and_stale_state() -> Result<(), StoreError> {

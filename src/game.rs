@@ -1,5 +1,6 @@
 use crate::final_round::FinalRound;
 use crate::pack::{Difficulty, Draft, FINAL_RESERVE, Question, TopicMode, field_quota};
+use crate::pack::{FinalConfig, FinalMode, FinalSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -16,14 +17,14 @@ fn bounded_score_delta(score: i64, delta: i64) -> i64 {
     score.saturating_add(delta).clamp(-SCORE_LIMIT, SCORE_LIMIT) - score
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Cell {
     #[serde(with = "crate::live_store::question_id")]
     question: Question,
     used: bool,
     event: Option<Event>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Row {
     #[serde(default)]
     single_answer: bool,
@@ -31,8 +32,10 @@ struct Row {
     cells: Vec<Cell>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Board {
+    #[serde(default)]
+    draw: Draw,
     #[serde(default)]
     warmup: bool,
     rounds: Vec<Vec<Row>>,
@@ -44,7 +47,7 @@ pub struct Board {
 
 type FinalQuestionKey<'a> = (String, Option<(&'a str, u64, Option<u64>)>);
 
-fn final_question_key(question: &Question) -> FinalQuestionKey<'_> {
+pub(crate) fn final_question_key(question: &Question) -> FinalQuestionKey<'_> {
     let prompt = question
         .prompt
         .split_whitespace()
@@ -68,19 +71,54 @@ struct WarmupSettings {
     replacement: Option<Uuid>,
 }
 
+#[derive(Clone)]
 struct WarmupCandidate {
     single_answer: bool,
     id: Uuid,
     name: String,
-    cards: [Vec<Question>; 3],
+    // The immutable draw catalog already owns all questions, including attachments.
+    topic_index: usize,
+    counts: [usize; 3],
     double_points: bool,
     position: Option<(usize, usize)>,
     replacements: Vec<Uuid>,
 }
 
 impl WarmupCandidate {
-    fn counts(&self) -> [usize; 3] {
-        self.cards.each_ref().map(Vec::len)
+    fn questions<'a>(&self, draw: &'a Draw) -> impl Iterator<Item = &'a Question> {
+        draw.topics[self.topic_index]
+            .questions
+            .iter()
+            .filter(|q| !q.special_final && q.final_hints.is_none())
+    }
+
+    fn draw_row(&self, draw: &Draw, counts: [usize; 3], double: bool) -> Row {
+        let mut cells = Vec::new();
+        for (level, count) in counts.into_iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let mut choices: Vec<_> = self
+                .questions(draw)
+                .filter(|q| q.difficulty.index() == level)
+                .collect();
+            choices.sort_by_cached_key(|q| draw.rank(q));
+            choices.truncate(count);
+            choices.sort_by_cached_key(|_| Uuid::new_v4());
+            cells.extend(choices.into_iter().cloned().map(|question| Cell {
+                question,
+                used: false,
+                event: None,
+            }));
+        }
+        if double && let Some(cell) = cells.iter_mut().min_by_key(|_| Uuid::new_v4()) {
+            cell.event = Some(Event::Double);
+        }
+        Row {
+            single_answer: self.single_answer,
+            name: self.name.clone(),
+            cells,
+        }
     }
 
     fn matches(&self, settings: &WarmupSettings) -> bool {
@@ -93,53 +131,259 @@ impl WarmupCandidate {
                 _ => false,
             }
             && self
-                .counts()
+                .counts
                 .into_iter()
                 .zip(settings.counts)
                 .all(|(have, need)| have >= need)
     }
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Draw {
+    #[serde(default)]
+    config: FinalConfig,
+    // Previous games only. The current draw remains stable across reconnects.
+    history: HashMap<Uuid, (u64, u64)>,
+    discarded: HashSet<Uuid>,
+    #[serde(skip)]
+    topics: Vec<crate::pack::Topic>,
+}
+impl Draw {
+    fn topic_rank<'a>(&self, cards: impl Iterator<Item = &'a Question>) -> (u64, u64, Uuid) {
+        let (plays, recent) = cards
+            .filter_map(|q| self.history.get(&q.id))
+            .fold((0, 0), |(total, last), &(count, seen)| {
+                (total + count, last.max(seen))
+            });
+        (plays, recent, Uuid::new_v4())
+    }
+
+    fn rank(&self, q: &Question) -> ((u64, u64), Uuid) {
+        (
+            self.history.get(&q.id).copied().unwrap_or_default(),
+            Uuid::new_v4(),
+        )
+    }
+}
 impl Board {
     fn final_bank(&self) -> Vec<(&str, Vec<&Question>)> {
-        let mut used_ids = HashSet::new();
-        let mut used_keys = HashSet::new();
-        for cell in self
+        if let Some((name, q)) = self.fixed() {
+            return vec![(name, vec![q])];
+        }
+        if self.draw.config.source == FinalSource::Topics {
+            return self
+                .topic_finals()
+                .map(|(name, q)| (name, vec![q]))
+                .collect();
+        }
+        self.random_bank()
+    }
+
+    fn topic_finals(&self) -> impl Iterator<Item = (&str, &Question)> {
+        self.reserve.iter().filter_map(|(name, cards)| {
+            if self.warmup
+                && self.rounds[0][0].name.trim().to_lowercase() == name.trim().to_lowercase()
+            {
+                return None;
+            }
+            let q = cards.iter().find(|q| q.final_hints.is_some())?;
+            if self.draw.config.mode == FinalMode::Hints
+                && q.final_hints.as_ref()?.iter().any(|s| s.trim().is_empty())
+            {
+                return None;
+            }
+            Some((name.as_str(), q))
+        })
+    }
+
+    fn fixed(&self) -> Option<(&str, &Question)> {
+        if self.draw.config.source == FinalSource::Topics {
+            return None;
+        }
+        self.reserve.iter().find_map(|(name, cards)| {
+            cards
+                .iter()
+                .find(|q| {
+                    if self.draw.config.source == FinalSource::Pack {
+                        q.final_hints.is_some()
+                    } else {
+                        q.special_final
+                    }
+                })
+                .map(|q| (name.as_str(), q))
+        })
+    }
+
+    // Keep two different candidates for a duel until the chosen theme is known.
+    fn extra_cards(&self) -> Vec<(&str, &Question)> {
+        let mut cards: Vec<_> = self
+            .random_bank()
+            .into_iter()
+            .flat_map(|(name, qs)| qs.into_iter().map(move |q| (name, q)))
+            .collect();
+        cards.sort_by_cached_key(|(_, q)| self.draw.rank(q));
+        let mut seen = HashSet::new();
+        if let Some((_, fixed)) = self.fixed() {
+            seen.insert(final_question_key(fixed));
+        }
+        if self.draw.config.source == FinalSource::Topics {
+            seen.extend(self.topic_finals().map(|(_, q)| final_question_key(q)));
+        }
+        cards.retain(|(_, q)| seen.insert(final_question_key(q)));
+        cards
+    }
+
+    fn required_extra(&self) -> usize {
+        match self.draw.config.mode {
+            FinalMode::Duel => 2usize,
+            FinalMode::Blitz => 3,
+            _ => 0,
+        }
+        .saturating_sub(usize::from(
+            self.fixed().is_some() || self.draw.config.source == FinalSource::Topics,
+        ))
+    }
+
+    // Stop as soon as the reserve is sufficient. Validation runs on every lobby
+    // snapshot and must not draw or shuffle the cards.
+    fn reserve_keys<'a>(
+        &'a self,
+        taken: &HashSet<FinalQuestionKey<'a>>,
+        needed: usize,
+    ) -> HashSet<FinalQuestionKey<'a>> {
+        let mut keys = HashSet::new();
+        let dedicated: HashSet<_> = if self.draw.config.source == FinalSource::Topics {
+            self.topic_finals()
+                .map(|(_, q)| final_question_key(q))
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        for card in self
+            .reserve_pool()
+            .flat_map(|(_, cards)| cards)
+            .filter(|q| q.final_hints.is_none())
+        {
+            let key = final_question_key(card);
+            if !taken.contains(&key)
+                && !dedicated.contains(&key)
+                && keys.insert(key)
+                && keys.len() >= needed
+            {
+                break;
+            }
+        }
+        keys
+    }
+
+    fn enough_extra_cards(&self) -> bool {
+        let required = self.required_extra();
+        let mut taken = self.occupied_prompts(true);
+        if let Some((_, card)) = self.fixed() {
+            taken.insert(final_question_key(card));
+        }
+        self.reserve_keys(&taken, required).len() >= required
+    }
+
+    fn final_issue(&self) -> Option<&'static str> {
+        if self.draw.config.source == FinalSource::Pack && self.fixed().is_none() {
+            return Some("Заполните вопрос и ответ на шаге «Финал».");
+        }
+        if self.draw.config.source == FinalSource::Topics && self.topic_finals().next().is_none() {
+            return Some(if self.draw.config.mode == FinalMode::Hints {
+                "В готовой теме заполните карточку «Финал» и три подсказки."
+            } else {
+                "Заполните карточку «Финал» хотя бы в одной готовой теме."
+            });
+        }
+        match self.draw.config.mode {
+            FinalMode::Hints
+                if self.draw.config.source != FinalSource::Topics
+                    && self.fixed().is_none_or(|(_, q)| {
+                        q.final_hints
+                            .as_ref()
+                            .unwrap_or(&self.draw.config.hints)
+                            .iter()
+                            .any(|h| h.trim().is_empty())
+                    }) =>
+            {
+                Some(
+                    "Для режима «3 подсказки» задайте финальный вопрос и заполните все три подсказки в конструкторе.",
+                )
+            }
+            FinalMode::Blitz | FinalMode::Duel if !self.enough_extra_cards() => Some(
+                "В резерве недостаточно разных сложных вопросов для этого режима. Добавьте вопросы в конструкторе.",
+            ),
+            _ => None,
+        }
+    }
+
+    fn occupied_prompts(&self, include_unplayed: bool) -> HashSet<FinalQuestionKey<'_>> {
+        let mut prompts: HashSet<_> = self
             .rounds
             .iter()
             .flatten()
             .flat_map(|row| &row.cells)
-            .filter(|cell| cell.used)
-        {
-            used_ids.insert(cell.question.id);
-            used_keys.insert(final_question_key(&cell.question));
+            .filter(|cell| cell.used || include_unplayed)
+            .map(|cell| final_question_key(&cell.question))
+            .collect();
+        // Swapping a card removes it from the field, but not necessarily from
+        // the hard reserve. Keep both its ID and equivalent prompts out of play.
+        if !self.draw.discarded.is_empty() {
+            prompts.extend(
+                self.draw
+                    .topics
+                    .iter()
+                    .flat_map(|t| &t.questions)
+                    .filter(|q| self.draw.discarded.contains(&q.id))
+                    .map(final_question_key),
+            );
         }
+        prompts
+    }
+
+    fn reserve_pool(&self) -> impl Iterator<Item = &(String, Vec<Question>)> {
         let warmup = self
             .warmup
             .then(|| self.rounds[0][0].name.trim().to_lowercase());
         self.reserve
             .iter()
-            .filter(|(name, _)| {
+            .filter(move |(name, _)| {
                 warmup
                     .as_ref()
                     .is_none_or(|w| *w != name.trim().to_lowercase())
             })
-            .filter(|(_, cards)| cards.len() >= FINAL_RESERVE)
-            .filter_map(|(name, cards)| {
-                let fresh: Vec<_> = cards
+            .filter(|(_, cards)| {
+                cards
                     .iter()
-                    .filter(|question| {
-                        !used_ids.contains(&question.id)
-                            && !used_keys.contains(&final_question_key(question))
-                    })
+                    .filter(|q| q.final_hints.is_none())
+                    .take(FINAL_RESERVE)
+                    .count()
+                    >= FINAL_RESERVE
+            })
+    }
+
+    fn random_bank(&self) -> Vec<(&str, Vec<&Question>)> {
+        let used = self.occupied_prompts(self.required_extra() > 0);
+        self.reserve_pool()
+            .filter_map(|(name, cards)| {
+                let mut fresh: Vec<_> = cards
+                    .iter()
+                    .filter(|q| q.final_hints.is_none() && !used.contains(&final_question_key(q)))
                     .collect();
+                fresh.sort_by_cached_key(|q| self.draw.rank(q));
                 (!fresh.is_empty()).then_some((name.as_str(), fresh))
             })
             .collect()
     }
 
     fn prepare_questions(pack: &mut Draft) {
-        for topic in pack.topics.iter_mut().chain(&mut pack.warmup.topics) {
+        for topic in pack
+            .topics
+            .iter_mut()
+            .chain(&mut pack.warmup.topics)
+            .chain(&mut pack.final_topic)
+        {
             topic.questions.retain(|q| q.ready_for(topic.quiz_count));
             if topic.quiz_count == 0 {
                 for question in &mut topic.questions {
@@ -149,23 +393,42 @@ impl Board {
         }
     }
 
-    pub fn from_pack(mut pack: Draft) -> Self {
+    #[cfg(test)]
+    pub fn from_pack(pack: Draft) -> Self {
+        Self::draw(pack, Default::default())
+    }
+    pub fn draw(mut pack: Draft, mut history: HashMap<Uuid, (u64, u64)>) -> Self {
         Self::prepare_questions(&mut pack);
+        let ids: HashSet<_> = pack
+            .topics
+            .iter()
+            .chain(&pack.warmup.topics)
+            .chain(&pack.final_topic)
+            .flat_map(|t| t.questions.iter().map(|q| q.id))
+            .collect();
+        history.retain(|id, _| ids.contains(id));
+        let draw = Draw {
+            config: pack.final_config.clone(),
+            history,
+            ..Default::default()
+        };
         let round_count = pack.rounds.len();
         let mut topics: Vec<_> = pack.active_topics().cloned().collect();
         let capacity = round_count * pack.topics_per_round;
-        if pack.topic_mode == TopicMode::SharedPool
-            && topics.len() > capacity
-            && topics.iter().any(|topic| topic.favorite)
-        {
-            // Keep the reserve, but draw ordinary topics only for the unclaimed seats.
-            topics.sort_by_cached_key(|topic| (!topic.favorite, Uuid::new_v4()));
+        // Prefer less played topics for spare seats. Shuffle the selected pool
+        // independently so favorites and new topics can land in any round.
+        topics.sort_by_cached_key(|t| {
+            (
+                pack.topic_mode == TopicMode::SharedPool && t.exclude_from_rounds,
+                pack.topic_mode == TopicMode::SharedPool && !t.favorite,
+                draw.topic_rank(t.questions.iter()),
+            )
+        });
+        if pack.topic_mode == TopicMode::SharedPool {
             topics[..capacity].sort_by_cached_key(|_| Uuid::new_v4());
-        } else {
-            topics.sort_by_cached_key(|_| Uuid::new_v4());
         }
         let mut rounds = Vec::with_capacity(round_count);
-        let mut reserve = Vec::new();
+        let mut reserve: Vec<(String, Vec<Question>)> = Vec::new();
         for (index, round) in pack.rounds.iter().copied().enumerate() {
             let mut rows = Vec::new();
             for _ in 0..pack.topics_per_round {
@@ -176,17 +439,20 @@ impl Board {
                     })
                     .expect("validated topic quota");
                 let mut topic = topics.remove(position);
-                topic.questions.sort_by_cached_key(|_| Uuid::new_v4());
+                topic
+                    .questions
+                    .sort_by_cached_key(|q| (q.special_final, draw.rank(q)));
                 let mut cells = Vec::new();
                 for (difficulty, count) in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard]
                     .into_iter()
                     .zip(field_quota(index, round_count, pack.questions_per_topic))
                 {
+                    let first = cells.len();
                     for _ in 0..count {
                         let position = topic
                             .questions
                             .iter()
-                            .position(|q| q.difficulty == difficulty)
+                            .position(|q| q.final_hints.is_none() && q.difficulty == difficulty)
                             .expect("validated question quota");
                         cells.push(Cell {
                             question: topic.questions.remove(position),
@@ -194,6 +460,7 @@ impl Board {
                             event: None,
                         });
                     }
+                    cells[first..].sort_by_cached_key(|_| Uuid::new_v4());
                 }
                 if topic.double_points
                     && let Some(cell) = cells.iter_mut().min_by_key(|_| Uuid::new_v4())
@@ -214,6 +481,7 @@ impl Board {
                     cells,
                 });
             }
+            rows.sort_by_cached_key(|_| Uuid::new_v4());
             rounds.push(rows);
         }
         reserve.extend(
@@ -233,7 +501,18 @@ impl Board {
                     )
                 }),
         );
+        if pack.final_config.source != FinalSource::Topics {
+            for (_, cards) in &mut reserve {
+                cards.retain(|q| q.final_hints.is_none());
+            }
+        }
+        if pack.final_config.source == FinalSource::Pack
+            && let Some(topic) = &pack.final_topic
+        {
+            reserve.insert(0, (topic.name.clone(), topic.questions.clone()));
+        }
         let mut board = Self {
+            draw,
             rounds,
             reserve,
             warmup: false,
@@ -244,6 +523,11 @@ impl Board {
     }
 
     fn load_warmup_candidates(&mut self, pack: &Draft) {
+        self.draw.topics = pack
+            .active_topics()
+            .chain(&pack.warmup.topics)
+            .cloned()
+            .collect();
         let mut positions = HashMap::new();
         let mut occupied_names = HashMap::new();
         for (round, rows) in self.rounds.iter().enumerate() {
@@ -262,10 +546,16 @@ impl Board {
                 !t.name.trim().is_empty()
                     && !occupied_names.contains_key(&t.name.trim().to_lowercase())
             })
-            .filter(|t| pack.topic_mode != TopicMode::SharedPool || !t.favorite)
+            .filter(|t| {
+                pack.topic_mode != TopicMode::SharedPool || (!t.favorite && !t.exclude_from_rounds)
+            })
             .map(|t| {
                 let mut counts = [0; 3];
-                for question in &t.questions {
+                for question in t
+                    .questions
+                    .iter()
+                    .filter(|q| !q.special_final && q.final_hints.is_none())
+                {
                     counts[question.difficulty.index()] += 1;
                 }
                 (t, counts)
@@ -274,14 +564,12 @@ impl Board {
         self.warmup_candidates = pack
             .active_topics()
             .map(|t| (t, false))
-            .chain(
-                pack.warmup
-                    .topics
-                    .iter()
-                    .filter(|t| !t.hidden)
-                    .map(|t| (t, true)),
-            )
-            .filter_map(|(t, dedicated)| {
+            .chain(pack.warmup.topics.iter().map(|t| (t, true)))
+            .enumerate()
+            .filter_map(|(topic_index, (t, dedicated))| {
+                if t.hidden {
+                    return None;
+                }
                 let name = t.name.trim().to_lowercase();
                 let position = (!dedicated)
                     .then(|| {
@@ -324,18 +612,23 @@ impl Board {
                 if position.is_some() && replacements.is_empty() {
                     return None;
                 }
-                let mut cards: [Vec<Question>; 3] = Default::default();
-                for q in &t.questions {
-                    cards[q.difficulty.index()].push(q.clone());
-                }
-                cards
+                let mut counts = [0; 3];
+                for q in t
+                    .questions
                     .iter()
-                    .any(|group| !group.is_empty())
+                    .filter(|q| !q.special_final && q.final_hints.is_none())
+                {
+                    counts[q.difficulty.index()] += 1;
+                }
+                counts
+                    .iter()
+                    .any(|count| *count > 0)
                     .then(|| WarmupCandidate {
                         single_answer: t.single_answer,
                         id: t.id,
                         name: t.name.clone(),
-                        cards,
+                        topic_index,
+                        counts,
                         double_points: t.double_points,
                         position,
                         replacements,
@@ -408,7 +701,7 @@ impl Board {
                 json!({
                     "id":topic.id,
                     "name":topic.name,
-                    "counts":topic.counts(),
+                    "counts":topic.counts,
                     "round":topic.position.map(|(round, _)| round + 1),
                     "doublePoints":topic.double_points,
                     "replacementIndices":replacements,
@@ -426,77 +719,72 @@ impl Board {
                     .any(|candidate| candidate.matches(settings)))
     }
 
-    fn start_warmup(&mut self, settings: &WarmupSettings) {
+    fn start_warmup(
+        &mut self,
+        settings: &WarmupSettings,
+        protect_final: bool,
+    ) -> Result<(), &'static str> {
         if !settings.enabled || self.warmup {
-            return;
+            return Ok(());
         }
-        let Some(candidate) = self
+        let mut choices: Vec<_> = self
             .warmup_candidates
-            .iter_mut()
+            .iter()
             .filter(|candidate| candidate.matches(settings))
-            .min_by_key(|_| Uuid::new_v4())
-        else {
-            return;
-        };
-        let mut cells = Vec::new();
-        for (cards, count) in candidate.cards.iter_mut().zip(settings.counts) {
-            cards.sort_by_cached_key(|_| Uuid::new_v4());
-            cells.extend(cards.iter().take(count).cloned().map(|question| Cell {
-                question,
-                used: false,
-                event: None,
-            }));
-        }
-        let (single_answer, name, position) = (
-            candidate.single_answer,
-            candidate.name.clone(),
-            candidate.position,
-        );
-        let mut used: HashSet<_> = cells.iter().map(|cell| cell.question.id).collect();
-        if let (Some((round, row)), Some(id)) = (position, settings.replacement) {
-            let replacement = self
-                .warmup_candidates
-                .iter_mut()
-                .find(|candidate| candidate.id == id)
-                .expect("validated warmup replacement");
-            let quota = field_quota(
-                round,
-                self.rounds.len(),
-                self.rounds[round][row].cells.len(),
-            );
-            let mut replacement_cells = Vec::new();
-            for (cards, count) in replacement.cards.iter_mut().zip(quota) {
-                cards.sort_by_cached_key(|_| Uuid::new_v4());
-                replacement_cells.extend(cards.iter().take(count).cloned().map(|question| Cell {
-                    question,
-                    used: false,
-                    event: None,
-                }));
-            }
-            if replacement.double_points
-                && let Some(cell) = replacement_cells.iter_mut().min_by_key(|_| Uuid::new_v4())
+            .collect();
+        choices.sort_by_cached_key(|t| self.draw.topic_rank(t.questions(&self.draw)));
+        let check_reserve = protect_final
+            && (self.required_extra() > 0 || self.draw.config.source == FinalSource::Topics);
+        let fixed_theme = (protect_final && self.draw.config.source == FinalSource::Reserve)
+            .then(|| self.fixed().map(|(name, _)| name.trim().to_lowercase()))
+            .flatten();
+        for candidate in choices {
+            if fixed_theme
+                .as_ref()
+                .is_some_and(|name| *name == candidate.name.trim().to_lowercase())
             {
-                cell.event = Some(Event::Double);
+                continue;
             }
-            used.extend(replacement_cells.iter().map(|cell| cell.question.id));
-            self.rounds[round][row] = Row {
-                single_answer: replacement.single_answer,
-                name: replacement.name.clone(),
-                cells: replacement_cells,
-            };
+            let warmup = candidate.draw_row(&self.draw, settings.counts, false);
+            let mut used: HashSet<_> = warmup.cells.iter().map(|cell| cell.question.id).collect();
+            let mut original = None;
+            if let (Some((round, row)), Some(id)) = (candidate.position, settings.replacement) {
+                let replacement = self
+                    .warmup_candidates
+                    .iter()
+                    .find(|c| c.id == id)
+                    .ok_or("INVALID_SETTINGS")?;
+                let quota = field_quota(
+                    round,
+                    self.rounds.len(),
+                    self.rounds[round][row].cells.len(),
+                );
+                let new_row = replacement.draw_row(&self.draw, quota, replacement.double_points);
+                used.extend(new_row.cells.iter().map(|cell| cell.question.id));
+                original = Some((
+                    round,
+                    row,
+                    std::mem::replace(&mut self.rounds[round][row], new_row),
+                ));
+            }
+            self.rounds.insert(0, vec![warmup]);
+            self.warmup = true;
+            // Validation excludes the warmup by name and replacement cards by prompt.
+            // Keep the reserve intact until a compatible draw has been found.
+            if check_reserve && self.final_issue().is_some() {
+                self.rounds.remove(0);
+                self.warmup = false;
+                if let Some((round, row, old)) = original {
+                    self.rounds[round][row] = old;
+                }
+                continue;
+            }
+            for (_, bank) in &mut self.reserve {
+                bank.retain(|q| !used.contains(&q.id));
+            }
+            return Ok(());
         }
-        for (_, bank) in &mut self.reserve {
-            bank.retain(|q| !used.contains(&q.id));
-        }
-        self.rounds.insert(
-            0,
-            vec![Row {
-                single_answer,
-                name,
-                cells,
-            }],
-        );
-        self.warmup = true;
+        Err("FINAL_WARMUP_CONFLICT")
     }
 }
 
@@ -549,6 +837,8 @@ pub struct Settings {
     auctions: usize,
     #[serde(default)]
     risk_free: usize,
+    #[serde(default)]
+    doubles: usize,
     penalty: bool,
     #[serde(default)]
     autoplay: bool,
@@ -576,6 +866,7 @@ impl Default for Settings {
             cats: 0,
             auctions: 0,
             risk_free: 0,
+            doubles: 0,
             penalty: true,
             autoplay: false,
             first: None,
@@ -600,11 +891,17 @@ enum Action {
     Bid { amount: i64 },
     #[serde(rename = "phase.advance")]
     Advance {},
+    #[serde(rename = "question.replace")]
+    Replace {},
+    #[serde(rename = "media.expand")]
+    Expand { answer: bool, expanded: bool },
     #[serde(rename = "media.playback")]
     MediaPlayback {
         asset: String,
         answer: bool,
         playing: bool,
+        #[serde(default)]
+        full: bool,
         #[serde(rename = "positionMs")]
         position_ms: u64,
     },
@@ -641,6 +938,10 @@ enum Action {
     Exclude { index: usize },
     #[serde(rename = "final.bet")]
     FinalBet { amount: i64 },
+    #[serde(rename = "final.split")]
+    FinalSplit { parts: [i64; 3] },
+    #[serde(rename = "final.signal")]
+    FinalSignal {},
     #[serde(rename = "final.answer")]
     FinalAnswer { answer: Option<String> },
     #[serde(rename = "final.skipPending")]
@@ -672,6 +973,7 @@ struct Race {
 }
 
 struct Playback {
+    full: bool,
     position_ms: u64,
     started: Option<Instant>,
 }
@@ -685,7 +987,7 @@ impl Playback {
     }
 
     fn view(&self, now: Instant) -> Value {
-        json!({"positionMs":self.position(now),"playing":self.started.is_some()})
+        json!({"positionMs":self.position(now),"playing":self.started.is_some(),"full":self.full})
     }
 }
 
@@ -705,6 +1007,12 @@ enum AutoReveal {
 
 #[derive(Deserialize, Serialize)]
 pub struct Game {
+    #[serde(default)]
+    expanded: bool,
+    #[serde(skip)]
+    opened: Vec<Uuid>,
+    #[serde(skip)]
+    replacement_counts: std::sync::OnceLock<(usize, usize)>,
     #[serde(default = "Uuid::new_v4")]
     id: Uuid,
     board: Board,
@@ -731,7 +1039,6 @@ pub struct Game {
     #[serde(default)]
     cat_sender: Option<String>,
     top_bid: Option<(String, i64)>,
-    auction_limits: HashMap<String, i64>,
     public_answer: bool,
     #[serde(default)]
     auto_reveal: Option<AutoReveal>,
@@ -773,7 +1080,9 @@ impl Game {
             cat_nominee: None,
             cat_sender: None,
             top_bid: None,
-            auction_limits: HashMap::new(),
+            expanded: false,
+            opened: vec![],
+            replacement_counts: Default::default(),
             public_answer: false,
             auto_reveal: None,
             media_playback: [None, None],
@@ -804,6 +1113,7 @@ impl Game {
     fn set_phase(&mut self, phase: Phase, duration_ms: Option<u64>, now: Instant) {
         self.phase = phase;
         self.auto_reveal = None;
+        self.expanded = false;
         self.media_playback = [None, None];
         self.phase_id = Uuid::new_v4();
         self.deadline =
@@ -832,9 +1142,90 @@ impl Game {
         self.settings.risk_free > 0 && matches!(self.current().event, Some(Event::RiskFree))
     }
 
+    pub fn take_opened(&mut self) -> Vec<Uuid> {
+        std::mem::take(&mut self.opened)
+    }
+
+    fn can_replace(&self) -> bool {
+        !self.public_answer
+            && (matches!(self.phase, Phase::Reading | Phase::Preparing)
+                || (self.phase == Phase::Answer && self.risk_free()))
+    }
+
+    fn replacements(&self) -> Vec<&Question> {
+        if !self.can_replace() {
+            return vec![];
+        }
+        let q = &self.current().question;
+        let Some(topic) = self
+            .board
+            .draw
+            .topics
+            .iter()
+            .find(|t| t.questions.iter().any(|c| c.id == q.id))
+        else {
+            return vec![];
+        };
+        let mut taken = self.board.occupied_prompts(true);
+        let fixed = self.board.fixed();
+        if let Some((_, card)) = fixed {
+            taken.insert(final_question_key(card));
+        }
+        if self.settings.final_enabled {
+            // Count only enough distinct prompts to allow a swap. Generating a
+            // randomized final bank for each host snapshot is unnecessary.
+            let by_topic = self.board.draw.config.source == FinalSource::Topics;
+            if by_topic {
+                taken.extend(
+                    self.board
+                        .topic_finals()
+                        .map(|(_, card)| final_question_key(card)),
+                );
+            }
+            let required = self
+                .board
+                .required_extra()
+                .max(usize::from(!by_topic && fixed.is_none()));
+            if required > 0 {
+                let reserve = self.board.reserve_keys(&taken, required + 1);
+                if reserve.len() <= required {
+                    taken.extend(reserve);
+                }
+            }
+        }
+        topic
+            .questions
+            .iter()
+            .filter(|c| {
+                c.difficulty == q.difficulty
+                    && !c.special_final
+                    && c.final_hints.is_none()
+                    && !taken.contains(&final_question_key(c))
+            })
+            .collect()
+    }
+
+    fn auction_limit(&self, id: &str) -> i64 {
+        let score = self.scores.get(id).copied().unwrap_or_default();
+        score.max(100).min(SCORE_LIMIT - score.abs())
+    }
+
+    fn bid_range(&self, id: &str, now: Instant) -> Option<std::ops::RangeInclusive<i64>> {
+        if self.paused_at.is_some() || self.deadline.is_none_or(|end| end <= now) {
+            return None;
+        }
+        let minimum = match &self.top_bid {
+            Some((leader, _)) if leader == id => return None,
+            Some((_, amount)) => amount + 1,
+            None => 100,
+        };
+        let limit = self.auction_limit(id);
+        (minimum <= limit).then_some(minimum..=limit)
+    }
+
     fn question_price(&self) -> i64 {
         let nominal = self.value(self.selection.1);
-        if self.risk_free() || matches!(self.current().event, Some(Event::Double)) {
+        if matches!(self.current().event, Some(Event::Double)) {
             return 2 * nominal;
         }
         self.top_bid.as_ref().map_or(nominal, |(_, amount)| *amount)
@@ -909,6 +1300,7 @@ impl Game {
             json!({
                 "prompt": self.current().question.prompt,
                 "promptExplanation": self.current().question.prompt_explanation,
+                "textStyles": self.current().question.text_styles.visible(true, host || self.public_answer, self.public_answer),
                 "options": self.current().question.quiz.as_ref().map(|quiz| &quiz.options),
                 "topic":self.board.rounds[self.round][self.selection.0].name,
                 "answer": (host || self.public_answer).then(|| &self.current().question.answer),
@@ -944,8 +1336,8 @@ impl Game {
         let event = matches!(self.phase, Phase::Cat | Phase::Auction).then(|| json!({
             "topic": self.board.rounds[self.round][self.selection.0].name,
             "points": self.value(self.selection.1), "top": self.top_bid, "bids":self.bids,
-            "canBid": self.phase == Phase::Auction && participant.is_some_and(|id| self.top_bid.as_ref().is_none_or(|(leader,_)| leader != id)),
-            "bidLimit": participant.and_then(|id| self.auction_limits.get(id)),
+            "canBid": self.phase == Phase::Auction && participant.and_then(|id| self.bid_range(id, now)).is_some(),
+            "bidLimit": participant.map(|id| self.auction_limit(id)),
             "nominee": (self.phase == Phase::Cat).then_some(self.cat_nominee.as_deref()).flatten(),
             "canAssign": self.phase == Phase::Cat && (host || (participant.is_some() && participant == self.chooser.as_deref() && self.cat_nominee.is_none()))
         }));
@@ -973,9 +1365,11 @@ impl Game {
             "scoreLimit": SCORE_LIMIT,
             "journalCount":host.then_some(self.journal_count), "publicAnswer":self.public_answer,
             "autoReveal":self.auto_reveal,
-            "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().view(host)),
+            "finalRound":(self.phase == Phase::Final).then(|| self.final_round.as_ref().unwrap().player_view(host,player,&self.scores)),
             "finalAvailable":(host && self.phase == Phase::RoundSummary && self.round + 1 == self.board.rounds.len())
-                .then(|| self.settings.final_enabled && !self.participants.is_empty() && !self.board.final_bank().is_empty()),
+                .then(|| self.settings.final_enabled && !self.participants.is_empty() && self.board.final_issue().is_none()
+                    && (self.board.draw.config.source == FinalSource::Topics || self.board.draw.config.mode != FinalMode::Classic || self.board.fixed().is_some()
+                        || !self.board.reserve_keys(&self.board.occupied_prompts(false), 1).is_empty())),
             "riskFreeOpened":(self.phase == Phase::Finished && self.settings.risk_free > 0).then(|| self.opened_risk_questions()),
             "finalScores":(self.phase == Phase::Finished).then_some(&self.final_scores),
             "warmupTopics":(host && self.phase == Phase::Lobby).then(|| self.board.warmup_topics()),
@@ -1027,7 +1421,29 @@ impl Game {
                 });
             }
         }
+        if host || player.is_none() {
+            view["mediaExpanded"] = json!(self.expanded);
+        }
+        if host && self.can_replace() {
+            // Presence, playback and timer updates do not change the alternatives.
+            let (available, fresh) = self.replacement_counts.get_or_init(|| {
+                let choices = self.replacements();
+                let fresh = choices
+                    .iter()
+                    .filter(|q| !self.board.draw.history.contains_key(&q.id))
+                    .count();
+                (choices.len(), fresh)
+            });
+            view["replacement"] = json!({
+                "plays":self.board.draw.history.get(&self.current().question.id).map_or(0,|h|h.0),
+                "available":available,"fresh":fresh
+            });
+        }
         if host && self.phase == Phase::Lobby {
+            view["finalMode"] = json!(self.board.draw.config.mode);
+            view["finalIssue"] = json!(self.board.final_issue());
+            view["fixedFinal"] = json!(self.board.fixed().map(|(name, _)| name));
+            view["finalSource"] = json!(self.board.draw.config.source);
             view["eventCapacity"] = json!(self.board.event_capacity());
         }
         if (visible || self.phase == Phase::Preparing)
@@ -1063,10 +1479,23 @@ impl Game {
             race.closed = true;
             changed = true;
         }
-        if self.paused_at.is_some()
-            || self.phase == Phase::Final
-            || self.deadline.is_none_or(|end| end > now)
-        {
+        if self.paused_at.is_some() || self.deadline.is_none_or(|end| end > now) {
+            return changed;
+        }
+        if self.phase == Phase::Final {
+            let round = self.final_round.as_mut().unwrap();
+            while self.deadline.is_some_and(|end| end <= now) && round.timed_ms().is_some() {
+                round.expire();
+                self.expanded = false;
+                self.deadline = round
+                    .timed_ms()
+                    .map(|ms| self.deadline.unwrap() + Duration::from_millis(ms));
+                if round.id() != self.phase_id {
+                    self.phase_id = round.id();
+                    self.media_playback = [None, None];
+                }
+                changed = true;
+            }
             return changed;
         }
         self.advance(now) || changed
@@ -1090,6 +1519,7 @@ impl Game {
     }
 
     fn publish_answer(&mut self) {
+        self.expanded = false;
         self.public_answer = true;
         self.auto_reveal = None;
         self.deadline = None;
@@ -1101,18 +1531,6 @@ impl Game {
             Phase::Teaser => match self.current().event {
                 Some(Event::Cat) => self.set_phase(Phase::Cat, None, now),
                 Some(Event::Auction) => {
-                    let nominal = self.value(self.selection.1);
-                    self.auction_limits = self
-                        .participants
-                        .iter()
-                        .map(|id| {
-                            let score = self.scores.get(id).copied().unwrap_or(0);
-                            (
-                                id.clone(),
-                                nominal.max(score).min(SCORE_LIMIT - score.abs()),
-                            )
-                        })
-                        .collect();
                     self.set_phase(Phase::Auction, Some(self.settings.buzz * 1000), now);
                 }
                 _ => self.begin_reading(now),
@@ -1155,25 +1573,51 @@ impl Game {
             Phase::RoundComplete => self.set_phase(Phase::RoundSummary, None, now),
             Phase::RoundSummary => {
                 if self.round + 1 == self.board.rounds.len() {
-                    let final_round =
-                        if self.settings.final_enabled && !self.participants.is_empty() {
-                            let bank = self
+                    let final_round = if self.settings.final_enabled
+                        && !self.participants.is_empty()
+                        && self.board.final_issue().is_none()
+                    {
+                        let config = self.board.draw.config.clone();
+                        let mut extra = Vec::new();
+                        if matches!(config.mode, FinalMode::Duel | FinalMode::Blitz) {
+                            extra = self
                                 .board
+                                .extra_cards()
+                                .into_iter()
+                                .take(self.board.required_extra())
+                                .map(|(n, q)| (n.to_owned(), vec![q.clone()]))
+                                .collect();
+                        }
+                        let bank = if config.mode == FinalMode::Blitz
+                            && config.source != FinalSource::Topics
+                        {
+                            if let Some((name, q)) = self.board.fixed() {
+                                extra.push((name.to_owned(), vec![q.clone()]));
+                            }
+                            vec![extra.remove(0)]
+                        } else {
+                            self.board
                                 .final_bank()
                                 .into_iter()
                                 .map(|(name, cards)| {
                                     (name.to_owned(), cards.into_iter().cloned().collect())
                                 })
-                                .collect();
-                            let played = self
-                                .topic_names()
-                                .into_iter()
-                                .map(|name| name.trim().to_lowercase())
-                                .collect();
-                            FinalRound::new(bank, &played, self.participants.clone(), &self.scores)
-                        } else {
-                            None
+                                .collect()
                         };
+                        let played = self
+                            .topic_names()
+                            .into_iter()
+                            .map(|name| name.trim().to_lowercase())
+                            .collect();
+                        FinalRound::new(bank, &played, self.participants.clone(), &self.scores).map(
+                            |mut r| {
+                                r.configure(config, extra);
+                                r
+                            },
+                        )
+                    } else {
+                        None
+                    };
                     self.board.reserve.clear();
                     if let Some(final_round) = final_round {
                         self.set_phase(Phase::Final, Some(FINAL_WAIT_MS), now);
@@ -1382,10 +1826,55 @@ impl Game {
             return Err("STALE_PHASE");
         }
         match command.action {
+            Action::Replace {} if host => {
+                let next = self
+                    .replacements()
+                    .into_iter()
+                    .min_by_key(|q| self.board.draw.rank(q))
+                    .cloned()
+                    .ok_or("COMMAND_UNAVAILABLE")?;
+                let old = self.current().question.id;
+                self.board.draw.discarded.insert(old);
+                self.replacement_counts.take();
+                self.opened.push(next.id);
+                self.board.rounds[self.round][self.selection.0].cells[self.selection.1].question =
+                    next;
+                if self.phase == Phase::Preparing {
+                    self.prepare_question(now)
+                } else if self.risk_free() {
+                    self.begin_answer(now)
+                } else {
+                    self.begin_reading(now)
+                }
+            }
+            Action::Expand { answer, expanded } if host => {
+                let visual = if self.phase == Phase::Final {
+                    self.final_round.as_ref().unwrap().visual(answer)
+                } else if matches!(
+                    self.phase,
+                    Phase::Reading | Phase::Review | Phase::Answer | Phase::Buzz
+                ) && answer == self.public_answer
+                {
+                    let q = &self.current().question;
+                    let (asset, mime) = if answer {
+                        (&q.answer_photo, &q.answer_mime)
+                    } else {
+                        (&q.prompt_photo, &q.prompt_mime)
+                    };
+                    asset.is_some() && !mime.as_deref().is_some_and(|m| m.starts_with("audio/"))
+                } else {
+                    false
+                };
+                if !visual {
+                    return Err("COMMAND_UNAVAILABLE");
+                }
+                self.expanded = expanded;
+            }
             Action::MediaPlayback {
                 asset,
                 answer,
                 playing,
+                full,
                 position_ms,
             } if host => {
                 let expected = if self.phase == Phase::Final {
@@ -1414,6 +1903,7 @@ impl Game {
                     return Err("COMMAND_UNAVAILABLE");
                 }
                 self.media_playback[usize::from(answer)] = Some(Playback {
+                    full: full && !answer && self.phase != Phase::Final,
                     position_ms,
                     started: playing.then_some(now),
                 });
@@ -1429,6 +1919,17 @@ impl Game {
                     SCORE_LIMIT,
                 )?;
             }
+            Action::FinalSplit { parts } if self.phase == Phase::Final => {
+                self.final_round.as_mut().unwrap().split(
+                    player,
+                    parts,
+                    &self.scores,
+                    SCORE_LIMIT,
+                )?;
+            }
+            Action::FinalSignal {} if self.phase == Phase::Final => {
+                self.final_round.as_mut().unwrap().signal(player)?;
+            }
             Action::FinalAnswer { answer } if self.phase == Phase::Final => {
                 self.final_round.as_mut().unwrap().answer(player, answer)?;
             }
@@ -1440,21 +1941,21 @@ impl Game {
                     .skip_pending(&players, online, expired)?;
             }
             Action::FinalNext {} if host && self.phase == Phase::Final => {
-                if self.final_round.as_mut().unwrap().next()? {
+                if self.final_round.as_mut().unwrap().advance(&self.scores)? {
                     self.set_phase(Phase::Finished, None, now);
                 }
             }
             Action::FinalJudge { correct } if host && self.phase == Phase::Final => {
                 let scores = &self.scores;
-                let (player, delta) = self
-                    .final_round
-                    .as_mut()
-                    .unwrap()
-                    .judge(correct, |id, delta| {
-                        bounded_score_delta(scores.get(id).copied().unwrap_or(0), delta)
-                    })?;
+                let (player, delta) =
+                    self.final_round
+                        .as_mut()
+                        .unwrap()
+                        .judge(correct, scores, |id, delta| {
+                            bounded_score_delta(scores.get(id).copied().unwrap_or(0), delta)
+                        })?;
                 self.change_score(&player, delta);
-                self.final_scores.insert(player.clone(), delta);
+                *self.final_scores.entry(player.clone()).or_default() += delta;
                 self.record_journal(
                     json!({"player":player,"delta":delta,"reason":"Финальный вопрос"}),
                 );
@@ -1466,7 +1967,11 @@ impl Game {
                 if !self.board.valid_warmup(&self.settings.warmup) {
                     return Err("INVALID_SETTINGS");
                 }
-                self.board.start_warmup(&self.settings.warmup);
+                if self.settings.final_enabled && self.board.final_issue().is_some() {
+                    return Err("INVALID_FINAL_CONFIG");
+                }
+                self.board
+                    .start_warmup(&self.settings.warmup, self.settings.final_enabled)?;
                 self.participants = online.to_vec();
                 self.chooser = self
                     .settings
@@ -1494,6 +1999,12 @@ impl Game {
                         + self.settings.risk_free
                     {
                         Some(Event::RiskFree)
+                    } else if i < self.settings.cats
+                        + self.settings.auctions
+                        + self.settings.risk_free
+                        + self.settings.doubles
+                    {
+                        Some(Event::Double)
                     } else {
                         None
                     };
@@ -1515,6 +2026,7 @@ impl Game {
                         .cats
                         .saturating_add(settings.auctions)
                         .saturating_add(settings.risk_free)
+                        .saturating_add(settings.doubles)
                         > self.board.warmup_event_capacity(&settings.warmup)
                     || settings
                         .first
@@ -1547,15 +2059,12 @@ impl Game {
             }
             Action::Bid { amount } if self.phase == Phase::Auction && player.is_some() => {
                 let id = player.unwrap();
-                let nominal = self.value(self.selection.1);
-                let limit = *self.auction_limits.get(id).ok_or("INVALID_BID")?;
-                if self.deadline.is_some_and(|end| end <= now)
-                    || amount < nominal
-                    || amount > limit
-                    || self
-                        .top_bid
-                        .as_ref()
-                        .is_some_and(|(leader, bid)| leader == id || amount <= *bid)
+                if !self.participants.iter().any(|p| p == id) {
+                    return Err("INVALID_BID");
+                }
+                if !self
+                    .bid_range(id, now)
+                    .is_some_and(|range| range.contains(&amount))
                 {
                     return Err("INVALID_BID");
                 }
@@ -1604,6 +2113,8 @@ impl Game {
                     .filter(|cell| !cell.used)
                     .ok_or("INVALID_CELL")?;
                 cell.used = true;
+                self.replacement_counts.take();
+                self.opened.push(cell.question.id);
                 let event = cell.event;
                 self.selection = (row, column);
                 self.cat_sender = self
@@ -1723,6 +2234,7 @@ impl Game {
                     self.chooser = Some(speaker);
                 }
                 if correct
+                    || self.current().question.single_answer
                     || self.board.rounds[self.round][self.selection.0].single_answer
                     || self.public_answer
                     || self.exclusive.is_some()
@@ -1745,11 +2257,15 @@ impl Game {
         if self.phase == Phase::Final {
             let final_round = self.final_round.as_ref().unwrap();
             if self.phase_id != final_round.id() {
+                if let Some(id) = final_round.opened() {
+                    self.opened.push(id);
+                }
                 self.phase_id = final_round.id();
+                self.expanded = false;
                 self.media_playback = [None, None];
-                self.deadline = final_round
-                    .awaiting_players()
-                    .then(|| now + Duration::from_millis(FINAL_WAIT_MS));
+                self.deadline = final_round.awaiting_players().then(|| {
+                    now + Duration::from_millis(final_round.timed_ms().unwrap_or(FINAL_WAIT_MS))
+                });
             }
         }
         Ok(true)
@@ -1869,6 +2385,7 @@ impl Game {
             .topics
             .iter()
             .chain(&pack.warmup.topics)
+            .chain(&pack.final_topic)
             .flat_map(|topic| &topic.questions)
             .map(|question| (question.id, question))
             .collect::<HashMap<_, _>>();
@@ -1881,6 +2398,12 @@ impl Game {
             if !self.board.valid_warmup(&self.settings.warmup) {
                 self.settings.warmup = WarmupSettings::default();
             }
+        } else {
+            self.board.draw.topics = pack
+                .active_topics()
+                .chain(&pack.warmup.topics)
+                .cloned()
+                .collect();
         }
         if self.board.rounds.get(self.round).is_none() {
             return Err("live game references a missing round");
@@ -1925,6 +2448,9 @@ mod tests {
 
     fn question() -> Question {
         Question {
+            single_answer: false,
+            special_final: false,
+            final_hints: None,
             quiz: None,
             id: Uuid::new_v4(),
             difficulty: Difficulty::Hard,
@@ -1932,6 +2458,7 @@ mod tests {
             prompt: "Вопрос".into(),
             answer: "Ответ".into(),
             prompt_explanation: String::new(),
+            text_styles: Default::default(),
             explanation: String::new(),
             prompt_photo: None,
             answer_photo: None,
@@ -1966,6 +2493,7 @@ mod tests {
                 ..question()
             };
             let mut game = Game::new(Board {
+                draw: Default::default(),
                 warmup: true,
                 warmup_candidates: vec![],
                 rounds: vec![
@@ -2060,6 +2588,7 @@ mod tests {
             hidden: false,
             single_answer: false,
             favorite: false,
+            exclude_from_rounds: false,
             double_points: false,
             id: Uuid::new_v4(),
             name: "Тема".into(),
@@ -2076,6 +2605,41 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn excluded_pool_topics_only_supply_warmup_and_final() {
+        let mut pack = pool_with_topics(6);
+        pack.topics[0].exclude_from_rounds = true;
+        let reserved = &pack.topics[0];
+        assert!(pack.playable_topics().unwrap().contains(&reserved.id));
+        for _ in 0..12 {
+            let board = Board::from_pack(pack.clone());
+            assert!(
+                board
+                    .rounds
+                    .iter()
+                    .flatten()
+                    .all(|row| row.name != reserved.name)
+            );
+            assert!(board.reserve.iter().any(|(name, _)| name == &reserved.name));
+            assert!(
+                board
+                    .warmup_candidates
+                    .iter()
+                    .any(|candidate| candidate.id == reserved.id)
+            );
+            assert!(
+                board
+                    .warmup_candidates
+                    .iter()
+                    .all(|candidate| !candidate.replacements.contains(&reserved.id))
+            );
+        }
+        let capacity = pack.topics_per_round * pack.rounds.len();
+        pack.topics.truncate(capacity);
+        assert!(!pack.themes_ready());
+        assert!(pack.game_copy().is_none());
     }
 
     #[test]
@@ -2336,6 +2900,7 @@ mod tests {
             })
             .collect();
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: vec![],
             rounds: vec![vec![Row {
@@ -2451,11 +3016,7 @@ mod tests {
             }
             assert_eq!(
                 game.scores["one"] - before,
-                if attempt == 0 {
-                    2 * game.value(column)
-                } else {
-                    0
-                }
+                if attempt == 0 { game.value(column) } else { 0 }
             );
         }
     }
@@ -2464,15 +3025,24 @@ mod tests {
     fn single_answer_topics_close_after_the_first_verdict() {
         let now = Instant::now();
         let seats = ["one".to_owned(), "two".to_owned()];
-        for (single_answer, correct) in [(false, false), (true, false), (true, true)] {
+        for (single_answer, individual, correct) in [
+            (false, false, false),
+            (true, false, false),
+            (true, false, true),
+            (false, true, false),
+        ] {
             let mut game = Game::new(Board {
+                draw: Default::default(),
                 warmup: false,
                 warmup_candidates: Vec::new(),
                 rounds: vec![vec![Row {
                     single_answer,
                     name: "Тема".into(),
                     cells: vec![Cell {
-                        question: question(),
+                        question: Question {
+                            single_answer: individual,
+                            ..question()
+                        },
                         used: false,
                         event: None,
                     }],
@@ -2503,7 +3073,7 @@ mod tests {
                 judge,
             )
             .unwrap();
-            if single_answer {
+            if single_answer || individual {
                 assert!(game.phase == Phase::Review);
                 assert!(
                     command(
@@ -2535,6 +3105,7 @@ mod tests {
     fn display_media_follows_playback_and_keeps_unpublished_answers_private() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
@@ -2563,6 +3134,7 @@ mod tests {
             asset: asset.into(),
             answer,
             playing: true,
+            full: true,
             position_ms: 500,
         };
         assert!(command(&mut game, playback("answer", true), None, &[], &[], now).is_err());
@@ -2576,7 +3148,7 @@ mod tests {
         let paused = game.view(false, None, later + Duration::from_secs(1));
         assert_eq!(
             paused["mediaPlayback"]["prompt"],
-            json!({"positionMs":1500,"playing":false})
+            json!({"positionMs":1500,"playing":false,"full":true})
         );
         game.paused_at = None;
         game.set_phase(Phase::Review, None, later);
@@ -2598,6 +3170,7 @@ mod tests {
         let now = Instant::now();
         let seats = ["one".to_owned(), "two".to_owned()];
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
@@ -2647,7 +3220,23 @@ mod tests {
         assert_eq!(no_bids.view(true, None, opens)["phase"], "reading");
         assert!(no_bids.tick(no_bids.deadline.unwrap()));
         assert_eq!(no_bids.view(true, None, opens)["phase"], "buzz");
-        game.auction_limits.insert("two".into(), 200);
+        game.change_score("one", -1200);
+        assert_eq!(
+            game.view(false, Some("one"), opens)["event"]["bidLimit"],
+            100
+        );
+        assert!(
+            command(
+                &mut game,
+                Action::Bid { amount: 101 },
+                Some("one"),
+                &seats,
+                &seats,
+                opens
+            )
+            .is_err()
+        );
+        game.change_score("two", 200);
         for (second, player, amount) in [(8, "one", 100), (15, "two", 200)] {
             let bid_time = now + Duration::from_secs(second);
             command(
@@ -2665,6 +3254,9 @@ mod tests {
             );
         }
         let deadline = game.deadline.unwrap();
+        for id in ["one", "two"] {
+            assert_eq!(game.view(false, Some(id), now)["event"]["canBid"], false);
+        }
         assert!(
             command(
                 &mut game,
@@ -2693,6 +3285,7 @@ mod tests {
     fn host_can_start_without_players() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
@@ -2724,6 +3317,7 @@ mod tests {
     fn start_excludes_reserved_offline_seats() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
@@ -2758,6 +3352,7 @@ mod tests {
         for unlimited in [false, true] {
             for exclusive in [false, true] {
                 let mut game = Game::new(Board {
+                    draw: Default::default(),
                     warmup: false,
                     warmup_candidates: Vec::new(),
                     rounds: vec![vec![Row {
@@ -2816,6 +3411,7 @@ mod tests {
     fn buzz_resume_rejects_buffered_press_and_keeps_remaining_time() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
@@ -2862,6 +3458,7 @@ mod tests {
         let now = Instant::now();
         let seats = ["first".into(), "second".into()];
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
@@ -3019,6 +3616,7 @@ mod tests {
         let now = Instant::now();
         let seats = ["one".to_owned(), "two".to_owned()];
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
@@ -3028,6 +3626,13 @@ mod tests {
                     question: Question {
                         prompt_explanation: "Уточнение".into(),
                         explanation: "Пояснение".into(),
+                        text_styles: serde_json::from_value(json!({
+                            "prompt": [{"start":0, "end":6, "styles":["bold"]}],
+                            "promptExplanation": [{"start":0, "end":9, "styles":["italic"]}],
+                            "answer": [{"start":0, "end":5, "styles":["code"]}],
+                            "explanation": [{"start":0, "end":9, "styles":["underline"]}]
+                        }))
+                        .unwrap(),
                         ..question()
                     },
                     used: false,
@@ -3068,6 +3673,11 @@ mod tests {
             assert_eq!(view["phase"], "reading");
             assert_eq!(view["question"]["promptExplanation"], "Уточнение");
             assert!(view["question"]["explanation"].is_null());
+            let styles = &view["question"]["textStyles"];
+            assert_eq!(styles["prompt"][0]["styles"][0], "bold");
+            assert_eq!(styles["promptExplanation"][0]["styles"][0], "italic");
+            assert_eq!(styles["answer"].is_array(), host);
+            assert!(styles["explanation"].is_null());
             assert!(view["question"]["prompt"].is_string());
             assert_eq!(view["remainingMs"], 8000);
         }
@@ -3082,10 +3692,11 @@ mod tests {
         assert!(!game.tick(review + Duration::from_secs(10)));
         assert!(game.view(false, None, review)["question"]["answer"].is_string());
         for (host, player) in roles {
-            assert_eq!(
-                game.view(host, player, review)["question"]["explanation"],
-                "Пояснение"
-            );
+            let view = game.view(host, player, review);
+            assert_eq!(view["question"]["explanation"], "Пояснение");
+            let styles = &view["question"]["textStyles"];
+            assert_eq!(styles["answer"][0]["styles"][0], "code");
+            assert_eq!(styles["explanation"][0]["styles"][0], "underline");
         }
         command(&mut game, Action::Advance {}, None, &seats, &seats, review).unwrap();
     }
@@ -3176,6 +3787,7 @@ mod tests {
         let now = Instant::now();
         let seats = ["chooser".into(), "alternative".into(), "recipient".into()];
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![vec![Row {
@@ -3270,6 +3882,7 @@ mod tests {
     #[test]
     fn scores_remain_precise_after_an_extreme_accepted_wager() {
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
@@ -3288,6 +3901,7 @@ mod tests {
     fn standings_are_private_until_the_game_ends() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![Vec::new()],
@@ -3324,6 +3938,7 @@ mod tests {
     fn round_summary_tracks_peak_and_last_change_across_rounds() {
         let now = Instant::now();
         let mut game = Game::new(Board {
+            draw: Default::default(),
             warmup: false,
             warmup_candidates: Vec::new(),
             rounds: vec![Vec::new(), Vec::new()],
@@ -3368,6 +3983,598 @@ mod tests {
     }
 
     #[test]
+    fn risk_and_double_use_separate_cells_and_prices() {
+        let mut game = Game::new(Board::from_pack(pool_with_topics(5)));
+        let seats = vec!["one".to_owned()];
+        let now = Instant::now();
+        let settings = Settings {
+            risk_free: 3,
+            doubles: 4,
+            ..Default::default()
+        };
+        command(
+            &mut game,
+            Action::Settings(settings),
+            None,
+            &seats,
+            &seats,
+            now,
+        )
+        .unwrap();
+        command(&mut game, Action::Start {}, None, &seats, &seats, now).unwrap();
+        let mut counts = [0, 0];
+        for (r, row) in game.board.rounds[0].iter().enumerate() {
+            for (c, cell) in row.cells.iter().enumerate() {
+                game.selection = (r, c);
+                match cell.event {
+                    Some(Event::RiskFree) => {
+                        counts[0] += 1;
+                        assert_eq!(game.question_price(), game.value(c));
+                    }
+                    Some(Event::Double) => {
+                        counts[1] += 1;
+                        assert_eq!(game.question_price(), game.value(c) * 2);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(counts, [3, 4]);
+    }
+
+    #[test]
+    fn history_uses_recency_to_break_ties_between_equally_played_topics() {
+        let pack = pool_with_topics(5);
+        let history = pack
+            .topics
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.questions[0].id, (1, i as u64 + 1)))
+            .collect();
+        let board = Board::draw(pack, history);
+        assert!(board.rounds[0].iter().all(|row| row.name != "Тема 4"));
+    }
+
+    #[test]
+    fn history_replacement_exhaustion_preserves_the_last_unseen_reserve() {
+        let mut pack = pool_with_topics(2);
+        pack.topics_per_round = 2;
+        let history = pack
+            .topics
+            .iter()
+            .flat_map(|t| &t.questions)
+            .filter(|q| q.difficulty == Difficulty::Hard)
+            .map(|q| (q.id, (2, 1)))
+            .collect();
+        let mut game = Game::new(Board::draw(pack.clone(), history));
+        // Only three hard reserve cards in the chosen topic are distinct.
+        game.board
+            .reserve
+            .retain(|(name, _)| name == &game.board.rounds[0][0].name);
+        let now = Instant::now();
+        game.set_phase(Phase::Field, None, now);
+        command(
+            &mut game,
+            Action::Choose { row: 0, column: 4 },
+            None,
+            &[],
+            &[],
+            now,
+        )
+        .unwrap();
+        game.begin_reading(now);
+        for available in [3, 2] {
+            let counts = &game.view(true, None, now)["replacement"];
+            assert_eq!(counts, &json!({"plays":2,"available":available,"fresh":0}));
+            command(&mut game, Action::Replace {}, None, &[], &[], now).unwrap();
+        }
+        assert_eq!(game.view(true, None, now)["replacement"]["available"], 0);
+        assert_eq!(
+            command(&mut game, Action::Replace {}, None, &[], &[], now),
+            Err("COMMAND_UNAVAILABLE")
+        );
+        let opened = game.take_opened();
+        let mut restored: Game =
+            serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        restored.restore_checkpoint(&pack, None, now).unwrap();
+        assert!(restored.replacements().is_empty());
+        let bank = restored.board.final_bank();
+        assert_eq!(bank.len(), 1);
+        assert_eq!(bank[0].1.len(), 1);
+        assert!(!opened.contains(&bank[0].1[0].id));
+    }
+
+    #[test]
+    fn history_draw_and_replacement_keep_the_fixed_final_private() {
+        let mut pack = pool_with_topics(5);
+        let fixed = pack.topics[0]
+            .questions
+            .iter_mut()
+            .find(|q| q.difficulty == Difficulty::Hard)
+            .unwrap();
+        fixed.special_final = true;
+        let id = fixed.id;
+        let board = Board::from_pack(pack.clone());
+        let seen: HashMap<_, _> = board.rounds[0]
+            .iter()
+            .map(|row| (row.cells[0].question.id, (1, 1)))
+            .collect();
+        let mut game = Game::new(Board::draw(pack.clone(), seen.clone()));
+        for row in &game.board.rounds[0] {
+            assert!(!seen.contains_key(&row.cells[0].question.id));
+            assert!(row.cells.iter().all(|c| c.question.id != id));
+        }
+        let now = Instant::now();
+        game.set_phase(Phase::Field, None, now);
+        command(
+            &mut game,
+            Action::Choose { row: 0, column: 0 },
+            None,
+            &[],
+            &[],
+            now,
+        )
+        .unwrap();
+        let first = game.current().question.clone();
+        game.begin_reading(now);
+        assert!(game.view(false, None, now)["replacement"].is_null());
+        command(&mut game, Action::Replace {}, None, &[], &[], now).unwrap();
+        assert_ne!(first.id, game.current().question.id);
+        assert_eq!(first.difficulty, game.current().question.difficulty);
+        assert!(!seen.contains_key(&game.current().question.id));
+        assert_eq!(
+            game.take_opened(),
+            vec![first.id, game.current().question.id]
+        );
+        let mut restored: Game =
+            serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        restored.restore_checkpoint(&pack, None, now).unwrap();
+        assert!(restored.replacements().iter().all(|q| q.id != first.id));
+        assert_eq!(restored.board.final_bank()[0].1[0].id, id);
+    }
+
+    #[test]
+    fn expanded_media_is_public_only_on_the_correct_side_and_resets_on_timeout() {
+        let mut game = Game::new(Board::from_pack(pool_with_topics(5)));
+        let now = Instant::now();
+        let q = &mut game.board.rounds[0][0].cells[0].question;
+        q.prompt_photo = Some("image".into());
+        q.answer_photo = Some("solution".into());
+        game.begin_reading(now);
+        let expand = |answer| Action::Expand {
+            answer,
+            expanded: true,
+        };
+        assert!(command(&mut game, expand(true), None, &[], &[], now).is_err());
+        command(&mut game, expand(false), None, &[], &[], now).unwrap();
+        assert_eq!(game.view(false, None, now)["mediaExpanded"], true);
+        game.tick(game.deadline.unwrap());
+        assert!(!game.expanded);
+        game.set_phase(Phase::Review, None, now);
+        game.publish_answer();
+        command(&mut game, expand(true), None, &[], &[], now).unwrap();
+        assert!(game.expanded);
+    }
+
+    fn competition(mode: FinalMode, players: &[&str], now: Instant) -> (Draft, Game) {
+        let mut pack = pool_with_topics(5);
+        pack.final_config = FinalConfig {
+            source: Default::default(),
+            mode,
+            hints: ["Первая".into(), "Вторая".into(), "Третья".into()],
+        };
+        pack.topics[0]
+            .questions
+            .iter_mut()
+            .find(|q| q.difficulty == Difficulty::Hard)
+            .unwrap()
+            .special_final = true;
+        let mut game = Game::new(Board::from_pack(pack.clone()));
+        game.participants = players.iter().map(|p| p.to_string()).collect();
+        game.set_phase(Phase::RoundSummary, None, now);
+        assert!(game.advance(now));
+        assert!(game.phase == Phase::Final);
+        (pack, game)
+    }
+
+    #[test]
+    fn dedicated_finals_follow_the_selected_theme_and_survive_resume() {
+        let now = Instant::now();
+        let mut pack = pool_with_topics(5);
+        pack.final_config.source = FinalSource::Topics;
+        pack.final_config.mode = FinalMode::Hints;
+        assert!(Board::from_pack(pack.clone()).final_issue().is_some());
+        for t in &mut pack.topics[..2] {
+            t.questions.push(Question {
+                prompt: format!("Финал {}", t.name),
+                final_hints: Some([t.name.clone(), "2".into(), "3".into()]),
+                ..question()
+            });
+        }
+        let mut game = Game::new(Board::from_pack(pack.clone()));
+        assert_eq!(game.board.final_bank().len(), 2);
+        assert!(
+            game.board
+                .random_bank()
+                .iter()
+                .flat_map(|(_, cards)| cards)
+                .all(|q| q.final_hints.is_none())
+        );
+        let seats = vec!["a".to_owned(), "b".to_owned()];
+        game.participants = seats.clone();
+        game.set_phase(Phase::RoundSummary, None, now);
+        assert!(game.advance(now));
+        let view = game.view(true, None, now);
+        let stage = &view["finalRound"];
+        let winning = stage["themes"][1].as_str().unwrap();
+        command(
+            &mut game,
+            Action::Exclude { index: 0 },
+            stage["turn"].as_str(),
+            &seats,
+            &seats,
+            now,
+        )
+        .unwrap();
+        for id in &seats {
+            command(
+                &mut game,
+                Action::FinalBet { amount: 100 },
+                Some(id),
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+        }
+        let left = game.checkpoint_time(now);
+        let mut game: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        game.restore_checkpoint(&pack, left, now).unwrap();
+        assert_eq!(
+            game.view(false, None, now)["finalRound"]["prompt"],
+            format!("Финал {winning}")
+        );
+        command(&mut game, Action::Pause {}, None, &seats, &seats, now).unwrap();
+        let later = now + Duration::from_secs(15);
+        assert!(game.tick(later));
+        assert_eq!(
+            game.view(false, None, later)["finalRound"]["hints"],
+            json!([winning])
+        );
+
+        pack.final_config.source = FinalSource::Pack;
+        assert!(Board::from_pack(pack.clone()).final_issue().is_some());
+        let mut global = topic(None);
+        global.name = "Финал".into();
+        global.questions = vec![Question {
+            prompt: "Общий".into(),
+            final_hints: Some(["1".into(), "2".into(), "3".into()]),
+            ..question()
+        }];
+        pack.final_topic = Some(global);
+        let board = Board::from_pack(pack);
+        assert_eq!(board.final_issue(), None);
+        assert_eq!(board.final_bank()[0].1[0].prompt, "Общий");
+    }
+
+    #[test]
+    fn legacy_hints_import_without_inventing_a_third_hint() {
+        let (mut pack, _) = competition(FinalMode::Hints, &["a"], Instant::now());
+        pack.final_config =
+            serde_json::from_value(json!({"mode":"hints","hints":["А","Б"]})).unwrap();
+        assert_eq!(pack.final_config.hints, ["А", "Б", ""]);
+        assert!(Board::from_pack(pack).final_issue().is_some());
+    }
+
+    #[test]
+    fn hints_debt_relief_never_reduces_the_reward() {
+        let now = Instant::now();
+        let (_, mut game) = competition(FinalMode::Hints, &["a", "b"], now);
+        let seats = game.participants.clone();
+        for (id, score) in [("a", -150), ("b", -800)] {
+            game.scores.insert(id.into(), score);
+            command(
+                &mut game,
+                Action::FinalBet { amount: 100 },
+                Some(id),
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+        }
+        for id in &seats {
+            command(
+                &mut game,
+                Action::FinalAnswer {
+                    answer: Some("Ответ".into()),
+                },
+                Some(id),
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+        }
+        for _ in &seats {
+            command(&mut game, Action::FinalNext {}, None, &seats, &seats, now).unwrap();
+            command(
+                &mut game,
+                Action::FinalJudge { correct: true },
+                None,
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+        }
+        assert_eq!((game.scores["a"], game.scores["b"]), (100, 0));
+    }
+
+    #[test]
+    fn hint_clock_preserves_private_answers_and_multiplier_on_resume() {
+        let now = Instant::now();
+        let (pack, mut game) = competition(FinalMode::Hints, &["a", "b", "c", "d", "e"], now);
+        let seats = game.participants.clone();
+        for id in &seats {
+            command(
+                &mut game,
+                Action::FinalBet { amount: 99 },
+                Some(id),
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+        }
+        let answer = || Action::FinalAnswer {
+            answer: Some("Мой ответ".into()),
+        };
+        command(&mut game, answer(), Some("a"), &seats, &seats, now).unwrap();
+        let view = game.view(false, Some("b"), now);
+        assert_eq!(view["finalRound"]["hints"], json!([]));
+        assert!(view["finalRound"]["ownAnswer"].is_null());
+        let later = now + Duration::from_secs(15);
+        assert!(game.tick(later));
+        assert_eq!(
+            game.view(false, None, later)["finalRound"]["hints"],
+            json!(["Первая"])
+        );
+        assert!(command(&mut game, answer(), Some("a"), &seats, &seats, later).is_err());
+        command(&mut game, answer(), Some("b"), &seats, &seats, later).unwrap();
+        let left = game.checkpoint_time(later);
+        let mut game: Game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+        game.restore_checkpoint(&pack, left, later).unwrap();
+        let resume = later + Duration::from_secs(60);
+        assert!(!game.tick(resume));
+        command(&mut game, Action::Pause {}, None, &seats, &seats, resume).unwrap();
+        assert_eq!(
+            game.view(false, Some("b"), resume)["finalRound"]["ownAnswer"],
+            "Мой ответ"
+        );
+        assert!(game.tick(resume + Duration::from_secs(15)));
+        assert_eq!(
+            game.view(false, None, resume)["finalRound"]["hints"],
+            json!(["Первая", "Вторая"])
+        );
+        command(
+            &mut game,
+            answer(),
+            Some("c"),
+            &seats,
+            &seats,
+            resume + Duration::from_secs(15),
+        )
+        .unwrap();
+        let third = resume + Duration::from_secs(30);
+        assert!(game.tick(third));
+        assert_eq!(
+            game.view(false, None, third)["finalRound"]["hints"],
+            json!(["Первая", "Вторая", "Третья"])
+        );
+        command(&mut game, answer(), Some("d"), &seats, &seats, third).unwrap();
+        let end = resume + Duration::from_secs(45);
+        assert!(game.tick(end));
+        for _ in &seats {
+            command(&mut game, Action::FinalNext {}, None, &seats, &seats, end).unwrap();
+            command(
+                &mut game,
+                Action::FinalJudge { correct: true },
+                None,
+                &seats,
+                &seats,
+                end,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            seats.iter().map(|id| game.scores[id]).collect::<Vec<_>>(),
+            vec![247, 198, 148, 99, -99]
+        );
+    }
+
+    #[test]
+    fn blitz_keeps_future_bets_private_and_reserves_fixed_question_for_last() {
+        let now = Instant::now();
+        let (pack, mut game) = competition(FinalMode::Blitz, &["a"], now);
+        let seats = game.participants.clone();
+        game.scores.insert("a".into(), -800);
+        let split = |parts| Action::FinalSplit { parts };
+        assert!(
+            command(
+                &mut game,
+                split([50, 50, 1]),
+                Some("a"),
+                &seats,
+                &seats,
+                now
+            )
+            .is_err()
+        );
+        assert!(command(&mut game, split([-1, 1, 0]), Some("a"), &seats, &seats, now).is_err());
+        command(
+            &mut game,
+            split([20, 30, 50]),
+            Some("a"),
+            &seats,
+            &seats,
+            now,
+        )
+        .unwrap();
+        for (index, delta) in [20, 30, 750].into_iter().enumerate() {
+            let remaining = game.checkpoint_time(now);
+            assert_eq!(remaining, Some(Duration::from_secs(20)));
+            game = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+            game.restore_checkpoint(&pack, remaining, now).unwrap();
+            command(&mut game, Action::Pause {}, None, &seats, &seats, now).unwrap();
+            let view = game.view(false, None, now);
+            assert!(view["finalRound"]["ownParts"].is_null());
+            let fixed = pack.topics[0]
+                .questions
+                .iter()
+                .find(|q| q.special_final)
+                .unwrap();
+            assert_eq!(view["finalRound"]["prompt"] == fixed.prompt, index == 2);
+            command(
+                &mut game,
+                Action::FinalAnswer {
+                    answer: Some("Ответ".into()),
+                },
+                Some("a"),
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+            command(&mut game, Action::FinalNext {}, None, &seats, &seats, now).unwrap();
+            command(
+                &mut game,
+                Action::FinalJudge { correct: true },
+                None,
+                &seats,
+                &seats,
+                now,
+            )
+            .unwrap();
+            assert_eq!(
+                game.view(true, None, now)["finalRound"]["revealed"]["delta"],
+                delta
+            );
+            command(&mut game, Action::FinalNext {}, None, &seats, &seats, now).unwrap();
+        }
+        assert!(game.finished());
+        assert_eq!(game.scores["a"], 0);
+        assert_eq!(game.final_scores["a"], 800);
+    }
+
+    #[test]
+    fn duel_tie_includes_all_runners_up_and_only_one_signal_per_player() {
+        let now = Instant::now();
+        for gap in [100, 101] {
+            let (_, mut game) = competition(FinalMode::Duel, &["a", "b", "c", "d"], now);
+            let seats = game.participants.clone();
+            game.scores.insert("a".into(), gap);
+            game.scores.insert("d".into(), -1);
+            for id in &seats {
+                command(
+                    &mut game,
+                    Action::FinalBet { amount: 0 },
+                    Some(id),
+                    &seats,
+                    &seats,
+                    now,
+                )
+                .unwrap();
+            }
+            for id in &seats {
+                command(
+                    &mut game,
+                    Action::FinalAnswer { answer: None },
+                    Some(id),
+                    &seats,
+                    &seats,
+                    now,
+                )
+                .unwrap();
+            }
+            let next = || Action::FinalNext {};
+            for _ in &seats {
+                command(&mut game, next(), None, &seats, &seats, now).unwrap();
+                command(
+                    &mut game,
+                    Action::FinalJudge { correct: false },
+                    None,
+                    &seats,
+                    &seats,
+                    now,
+                )
+                .unwrap();
+            }
+            command(&mut game, next(), None, &seats, &seats, now).unwrap();
+            if gap > 100 {
+                assert!(game.finished());
+                continue;
+            }
+            let signal = |game: &mut Game, id: &str| {
+                command(game, Action::FinalSignal {}, Some(id), &seats, &seats, now)
+            };
+            assert!(signal(&mut game, "b").is_err());
+            command(&mut game, next(), None, &seats, &seats, now).unwrap();
+            assert!(signal(&mut game, "d").is_err());
+            signal(&mut game, "b").unwrap();
+            assert!(signal(&mut game, "b").is_err());
+            signal(&mut game, "c").unwrap();
+            assert!(game.view(false, None, now)["finalRound"]["solution"].is_null());
+            for correct in [false, true] {
+                command(
+                    &mut game,
+                    Action::FinalJudge { correct },
+                    None,
+                    &seats,
+                    &seats,
+                    now,
+                )
+                .unwrap();
+            }
+            assert_eq!(game.scores["c"], 200);
+            assert_eq!(game.scores["b"], 0);
+            command(&mut game, next(), None, &seats, &seats, now).unwrap();
+            assert!(game.finished());
+        }
+    }
+
+    #[test]
+    fn negative_score_final_limits_loss_and_can_clear_debt() {
+        let now = Instant::now();
+        for correct in [true, false] {
+            let mut game = Game::new(Board::from_pack(pool_with_topics(5)));
+            game.participants = vec!["p".into()];
+            game.scores.insert("p".into(), -800);
+            game.final_round = FinalRound::new(
+                vec![("Тема".into(), vec![question()])],
+                &HashSet::new(),
+                game.participants.clone(),
+                &game.scores,
+            );
+            game.set_phase(Phase::Final, None, now);
+            let seats = game.participants.clone();
+            let mut play = |action, player| command(&mut game, action, player, &seats, &seats, now);
+            assert!(play(Action::FinalBet { amount: 101 }, Some("p")).is_err());
+            play(Action::FinalBet { amount: 100 }, Some("p")).unwrap();
+            play(
+                Action::FinalAnswer {
+                    answer: Some("ответ".into()),
+                },
+                Some("p"),
+            )
+            .unwrap();
+            play(Action::FinalNext {}, None).unwrap();
+            play(Action::FinalJudge { correct }, None).unwrap();
+            assert_eq!(game.scores["p"], if correct { 0 } else { -900 });
+        }
+    }
+
+    #[test]
     fn full_warmup_catalog_fits_in_a_host_websocket_frame() {
         let mut pack = pool_with_topics(200);
         pack.rounds = (0..20).map(|_| Uuid::new_v4()).collect();
@@ -3393,6 +4600,77 @@ mod tests {
     }
 
     #[test]
+    fn warmup_draw_retries_without_sacrificing_the_only_final_theme() {
+        let mut pack = pool_with_topics(6);
+        for topic in &mut pack.topics[..4] {
+            topic.favorite = true;
+        }
+        pack.final_config.source = FinalSource::Topics;
+        pack.topics[4].questions.push(Question {
+            final_hints: Some(Default::default()),
+            ..question()
+        });
+        let history = pack.topics[5]
+            .questions
+            .iter()
+            .map(|q| (q.id, (1, 1)))
+            .collect();
+        let mut game = Game::new(Board::draw(pack.clone(), history));
+        let now = Instant::now();
+        game.settings.warmup = WarmupSettings {
+            enabled: true,
+            counts: [1, 0, 0],
+            topic: Some(pack.topics[4].id),
+            replacement: None,
+        };
+        let before = serde_json::to_value(&game.board).unwrap();
+        assert_eq!(
+            command(&mut game, Action::Start {}, None, &[], &[], now),
+            Err("FINAL_WARMUP_CONFLICT")
+        );
+        assert_eq!(serde_json::to_value(&game.board).unwrap(), before);
+        game.settings.warmup.topic = None;
+        command(&mut game, Action::Start {}, None, &[], &[], now).unwrap();
+        assert_eq!(game.board.rounds[0][0].name, pack.topics[5].name);
+        assert_eq!(game.board.final_bank()[0].0, pack.topics[4].name);
+    }
+
+    #[test]
+    fn replacements_preserve_topic_final_prompts_but_can_use_the_last_ordinary_reserve() {
+        let mut pack = pool_with_topics(4);
+        pack.final_config.source = FinalSource::Topics;
+        let mut game = Game::new(Board::from_pack(pack));
+        let name = game.board.rounds[0][0].name.clone();
+        game.board.reserve.retain(|(n, _)| *n == name);
+        let cards = &mut game.board.reserve[0].1;
+        let duplicate = cards[0].clone();
+        cards.push(Question {
+            prompt: duplicate.prompt.clone(),
+            final_hints: Some(Default::default()),
+            ..question()
+        });
+        let now = Instant::now();
+        game.set_phase(Phase::Field, None, now);
+        command(
+            &mut game,
+            Action::Choose { row: 0, column: 4 },
+            None,
+            &[],
+            &[],
+            now,
+        )
+        .unwrap();
+        game.begin_reading(now);
+        for count in [2, 1] {
+            assert_eq!(game.replacements().len(), count);
+            command(&mut game, Action::Replace {}, None, &[], &[], now).unwrap();
+            assert_ne!(game.current().question.id, duplicate.id);
+        }
+        assert!(game.replacements().is_empty());
+        assert_eq!(game.board.final_bank()[0].1[0].prompt, duplicate.prompt);
+    }
+
+    #[test]
     fn warmup_never_reuses_a_round_or_final_topic() {
         let settings = WarmupSettings {
             enabled: true,
@@ -3413,7 +4691,7 @@ mod tests {
                         .count(),
                     count - 4
                 );
-                game.board.start_warmup(&settings);
+                game.board.start_warmup(&settings, true).unwrap();
                 let warm = game.board.rounds[0][0].name.clone();
                 let names = game
                     .topic_names()
@@ -3453,12 +4731,14 @@ mod tests {
         let now = Instant::now();
         let mut game = Game::new(Board::from_pack(pack.clone()));
         assert!(game.topic_names().contains(&target.name.as_str()));
-        let mut settings = Settings::default();
-        settings.warmup = WarmupSettings {
-            enabled: true,
-            topic: Some(target.id),
-            counts: [3, 3, 3],
-            replacement: None,
+        let mut settings = Settings {
+            warmup: WarmupSettings {
+                enabled: true,
+                topic: Some(target.id),
+                counts: [3, 3, 3],
+                replacement: None,
+            },
+            ..Default::default()
         };
         assert!(!game.board.valid_warmup(&settings.warmup));
         settings.warmup.replacement = Some(other_occupied.id);

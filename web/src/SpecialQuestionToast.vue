@@ -13,7 +13,7 @@ const notice = computed(() => {
   if (risk && props.game.phase !== 'review') return {
     kind: 'risk' as const,
     player: isMe(risk.recipient) ? 'Ваш личный вопрос' : 'Личный вопрос · ' + name(risk.recipient),
-    value: '+' + risk.nominal * 2 + ' за верный',
+    value: '+' + risk.nominal + ' за верный',
     valueDetail: 'Ошибка или пас · 0',
   }
   const auction = props.game.auctionResult

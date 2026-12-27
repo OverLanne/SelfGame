@@ -455,10 +455,13 @@ impl Lobby {
                 .as_ref()
                 .and_then(|game| game.checkpoint_time(Instant::now()));
             let game_id = room.game.as_ref().map(|game| game.journal_info().0);
-            let journal = room
-                .game
-                .as_mut()
-                .map(|game| (game.journal_info().0, game.take_journal_updates()));
+            let journal = room.game.as_mut().map(|game| {
+                (
+                    game.journal_info().0,
+                    game.take_journal_updates(),
+                    game.take_opened(),
+                )
+            });
             let result = (|| {
                 let state: Arc<[u8]> = serde_json::to_vec(&*room)?.into();
                 lobby.storage.save(
@@ -1837,12 +1840,18 @@ impl Lobby {
                 let mut room = self.inner.lock().await;
                 report_import(self, &mut room, generation, 94, None)?;
             }
+            let storage = self.storage.clone();
             let board_permit = permit.clone();
             archive::prepare(move |check| {
                 let _permit = board_permit;
                 check()?;
                 let ids = pack_attachments(&pack);
-                let board = Board::from_pack(pack.clone());
+                let board = Board::draw(
+                    pack.clone(),
+                    storage.history().map_err(|_| {
+                        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED")
+                    })?,
+                );
                 Ok((pack, board, ids))
             })
             .await
@@ -1895,6 +1904,7 @@ fn pack_attachments(pack: &crate::pack::Draft) -> HashMap<String, PackAttachment
     for topic in pack
         .active_topics()
         .chain(pack.warmup.topics.iter().filter(|topic| !topic.hidden))
+        .chain(&pack.final_topic)
         .filter(|topic| !topic.name.trim().is_empty())
     {
         for (index, card) in topic.questions.iter().enumerate() {
@@ -1996,10 +2006,16 @@ pub async fn reset_game(
             .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "GAME_ACTIVE"))?;
         (room.pack.clone().ok_or_else(room_missing)?, game.phase_id())
     };
-    let (board, _permit) =
-        tokio::task::spawn_blocking(move || (Board::from_pack((*pack).clone()), permit))
-            .await
-            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED"))?;
+    let storage = state.storage.clone();
+    let (board, _permit) = tokio::task::spawn_blocking(move || {
+        storage
+            .history()
+            .map(|history| (Board::draw((*pack).clone(), history), permit))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "PACK_CHECK_FAILED"))?;
     let mut room = state.inner.clone().lock_owned().await;
     if room.game.as_ref().map(Game::phase_id) != Some(finished_game) {
         return Err(ApiError::new(StatusCode::CONFLICT, "GAME_CHANGED"));

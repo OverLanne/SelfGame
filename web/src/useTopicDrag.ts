@@ -19,7 +19,7 @@ export function useTopicDrag(
     for (const a of grid.getAnimations({ subtree: true })) if (a.id === 'topic-move') a.cancel()
     if (animate) {
       for (const row of rows) {
-        if (row.dataset.topicId) before.set(row.dataset.topicId, row.getBoundingClientRect())
+        if (row.dataset.topicId && row.offsetParent) before.set(row.dataset.topicId, row.getBoundingClientRect())
       }
     }
     if (!await reorder(from, to) || !grid.isConnected) return
@@ -28,7 +28,7 @@ export function useTopicDrag(
     // Finish all layout reads before starting any transforms.
     const offsets = rows.map(row => {
       const start = before.get(row.dataset.topicId ?? '')
-      if (!start) return
+      if (!start || !row.offsetParent) return
       const end = row.getBoundingClientRect()
       return { row, x: start.x - end.x, y: start.y - end.y }
     })
@@ -45,7 +45,11 @@ export function useTopicDrag(
     event.preventDefault()
     const grid = (event.currentTarget as HTMLElement).closest<HTMLElement>('.topic-grid')!
     const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
-    void move(grid, slot, slot + direction, true)
+    let to = slot + direction
+    while (grid.children[to]?.classList.contains('topic-slot') && !(grid.children[to] as HTMLElement).offsetParent) {
+      to += direction
+    }
+    void move(grid, slot, to, true)
   }
 
   function start(event: PointerEvent, slot: number) {

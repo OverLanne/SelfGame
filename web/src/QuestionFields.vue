@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
+import FormattedField from './FormattedField.vue'
+import type { TextSpan } from './textStyles'
 
 const props = defineProps<{ side: 'prompt' | 'answer' }>()
 const explanation = defineModel<string>({ required: true })
+const spans = defineModel<TextSpan[]>('spans', { required: true })
 const expanded = ref(!!explanation.value.trim())
 const trigger = ref<HTMLButtonElement>()
-const field = ref<HTMLTextAreaElement>()
+const field = ref<InstanceType<typeof FormattedField>>()
 const action = computed(() => explanation.value.trim() ? 'Показать пояснение' : 'Добавить пояснение')
 const label = computed(() => props.side === 'prompt' ? 'к вопросу' : 'к ответу')
 const id = computed(() => props.side === 'prompt' ? 'editor-prompt-explanation' : 'editor-explanation')
@@ -27,14 +30,13 @@ async function collapse() {
     <div v-if="$slots.text || expanded" class="field-row" :class="{ paired: $slots.text && expanded }">
       <div v-if="$slots.text" class="field-column"><slot name="text"/></div>
       <div v-if="expanded" class="field-column">
-        <div class="section-heading">
-          <label :for="id">Пояснение {{ label }}</label>
+        <FormattedField :id="id" v-model="explanation" v-model:spans="spans" ref="field"
+          :label="'Пояснение ' + label" :rows="2" :describedby="id + '-hint'"/>
+        <div class="explanation-footer">
+          <small :id="id + '-hint'">{{ side === 'prompt' ? 'Игроки увидят пояснение вместе с вопросом.' : 'Игроки увидят пояснение только после показа ответа.' }}</small>
           <button type="button" class="collapse-explanation" :aria-label="'Свернуть пояснение ' + label"
             aria-expanded="true" :aria-controls="id" @click="collapse">Свернуть</button>
         </div>
-        <textarea :id="id" ref="field" v-model="explanation" maxlength="4000" rows="2"
-          :aria-describedby="id + '-hint'" @blur="explanation = explanation.trim()"/>
-        <small :id="id + '-hint'">{{ side === 'prompt' ? 'Игроки увидят пояснение вместе с вопросом.' : 'Игроки увидят пояснение только после показа ответа.' }}</small>
       </div>
     </div>
     <div class="field-actions" :class="{ paired: !expanded }">
@@ -52,13 +54,14 @@ async function collapse() {
 .question-fields { container-type:inline-size; min-width:0 }
 .field-row,.field-actions { display:grid; gap:10px; grid-template-columns:minmax(0,1fr) }
 .field-row { margin-bottom:10px }
-.field-column { display:grid; grid-template-rows:auto auto auto; min-width:0; gap:8px }
-.field-column :deep(.question-label),.field-column :deep(label),.field-column :deep(textarea) { margin:0 }
-.field-column .section-heading { flex-wrap:wrap; gap:6px }
+.field-column { min-width:0 }
+.explanation-footer { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-top:7px }
 .question-editor .field-actions :deep(.attachment-line) { min-width:0; margin:0 }
 .collapse-explanation { padding:0; border:0; background:none; font-size:13px; color:#bbc3ff }
 @container (min-width: 430px) {
-  .paired { grid-template-columns:repeat(2,minmax(0,1fr)) }
-  .paired .field-column { grid-row:span 3; grid-template-rows:subgrid }
+  .field-actions.paired { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@container (min-width: 600px) {
+  .field-row.paired { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
 </style>

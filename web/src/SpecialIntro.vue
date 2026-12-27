@@ -13,7 +13,7 @@ const props = defineProps<{
 }>()
 const titles = { double: 'Двойная цена', risk: 'Вопрос без риска', cat: 'Кот в мешке', auction: 'Аукцион' }
 // The server sends the award. Keep the board price visible above the rule.
-const nominal = computed(() => ['double', 'risk'].includes(props.intro.kind)
+const nominal = computed(() => props.intro.kind === 'double'
   ? props.intro.points / 2 : props.intro.points)
 const detail = computed(() => {
   const { kind, recipient } = props.intro
@@ -37,7 +37,7 @@ const time = computed(() => Math.max(0, props.remaining ?? props.seconds * 1000)
     <b>{{ intro.topic }} · {{ scoreLabel(nominal) }}</b>
     <h1>{{ titles[intro.kind] }}</h1>
     <span>{{ detail }}</span>
-    <em v-if="intro.kind === 'auction'">Стартовая цена · {{ intro.points }}</em>
+    <em v-if="intro.kind === 'auction'">Стартовая цена · 100</em>
     <em v-else-if="intro.kind === 'cat'">Передача другому игроку</em>
     <em v-else-if="intro.kind === 'double'">Новая цена · {{ scoreLabel(intro.points) }}</em>
     <em v-else>Верно +{{ intro.points }}　/　Ошибка 0</em>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { finalModes, type FinalConfig, type FinalSource, type FinalMode } from './draft'
 import RoundGrid from './RoundGrid.vue'
 import UiToast from './UiToast.vue'
 import ArchiveCover from './ArchiveCover.vue'
@@ -11,6 +12,9 @@ import MediaView from './MediaView.vue'
 import PlayerQuestionPreview from './PlayerQuestionPreview.vue'
 import HostQuestionMedia from './HostQuestionMedia.vue'
 import QuestionFields from './QuestionFields.vue'
+import FormattedField from './FormattedField.vue'
+import StyledText from './StyledText'
+import { editTextStyles, trimTextStyles, type TextField, type TextSpan } from './textStyles'
 import { useTopicDrag } from './useTopicDrag'
 import AttachmentTile from './AttachmentTile.vue'
 import UiDialog from './UiDialog.vue'
@@ -21,7 +25,8 @@ import { newId, type MediaClip, type Difficulty, type DraftView, type Mode, type
 
 const { active } = defineProps<{ active: boolean }>()
 const emit = defineEmits<{ play: [snapshot: Snapshot] }>()
-const stages = ['Раунды', 'Темы', 'Вопросы', 'Проверка и экспорт']
+const Step = { Rounds: 0, Final: 1, Topics: 2, Questions: 3, Review: 4 } as const
+const stages = ['Раунды', 'Финал', 'Темы', 'Вопросы', 'Проверка и экспорт']
 const difficulties: Difficulty[] = ['easy', 'medium', 'hard']
 const difficultyLabel = { easy: 'Лёгкие', medium: 'Средние', hard: 'Сложные' }
 
@@ -43,7 +48,8 @@ const photoTypes = 'image/png,image/jpeg,image/webp,image/avif,.png,.jpg,.jpeg,.
 const fileTypes = photoTypes + ',image/gif,audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg,' + videoTypes
 // Draft snapshots are replaced after each server edit. Local form fields have their own refs.
 const draft = shallowRef<DraftView>()
-const step = ref(0)
+const step = ref<number>(Step.Rounds)
+const showHiddenTopics = ref(false)
 const error = ref('')
 const saving = ref(false)
 const round = ref(0)
@@ -64,15 +70,23 @@ function updateRounds() {
 const customRounds = ref(false)
 const topicId = ref('')
 const slotIndex = ref(0)
+const singleAnswer = ref(false)
+const specialFinal = ref(false)
 const prompt = ref('')
 const answer = ref('')
 const promptExplanation = ref('')
 const explanation = ref('')
+const textStyles = ref<Record<TextField, TextSpan[]>>({ prompt: [], answer: [], promptExplanation: [], explanation: [] })
 const options = ref<string[]>([])
 const correct = ref<number | null>(null)
 const optionInputs = ref<HTMLInputElement[]>([])
-function changeOptions() {
-  answer.value = options.value[correct.value ?? -1] ?? ''
+function changeOptions(resetStyles = false, input?: Event) {
+  const next = options.value[correct.value ?? -1] ?? ''
+  if (resetStyles || next !== answer.value) {
+    const caret = (input?.target as HTMLInputElement | undefined)?.selectionStart ?? undefined
+    textStyles.value.answer = resetStyles ? [] : editTextStyles(textStyles.value.answer, answer.value, next, caret)
+  }
+  answer.value = next
   scheduleSave()
 }
 async function addOption() {
@@ -111,7 +125,7 @@ function orderedSlots(items: Topic[], pool: boolean, minimum = 0) {
     while (ordered.has(next)) next++
     ordered.set(next, item)
   }
-  const count = Math.max(minimum + items.filter(t => t.hidden).length, ...Array.from(ordered.keys(), slot => slot + 1))
+  const count = Math.max(minimum + items.filter(t => t.hidden || pool && t.excludeFromRounds).length, ...Array.from(ordered.keys(), slot => slot + 1))
   return Array.from({ length: Math.min(count, topicLimit) }, (_, slot) => ordered.get(slot))
 }
 const minimumTopics = computed(() => topicsPerRound.value * (pooled.value ? draft.value?.draft.rounds.length ?? 1 : 1))
@@ -124,8 +138,73 @@ const topicGroups = computed(() => {
 const topicSlots = computed(() => topicGroups.value[pooled.value ? 0 : round.value] ?? [])
 const topics = computed(() => topicSlots.value.filter((t): t is Topic => !!t))
 const availableTopics = computed(() => topicGroups.value.flat().filter((t): t is Topic => !!t))
+const finalDescriptions:Record<FinalMode,string> = {
+  classic:'Игроки делают закрытые ставки и отвечают на один вопрос. Верный ответ приносит сумму ставки, ошибка её снимает.',
+  hints:'Каждые 15 секунд открывается подсказка, а награда снижается. На ответ есть минута.',
+  blitz:'Игроки распределяют ставку между тремя вопросами по 20 секунд. Заранее заданный вопрос сыграет третьим.',
+  duel:'После обычного финала при разрыве до 100 очков лидеры играют на скорость за 200 очков. Нужен ещё один вопрос.',
+}
+const finalConfig = computed<FinalConfig>(() => draft.value?.draft.finalConfig ?? { source:'reserve', mode:'classic', hints:['','',''] })
 const activeTopics = computed(() => availableTopics.value.filter(item => !item.hidden))
-const topic = computed(() => availableTopics.value.find(item => item.id === topicId.value))
+const selectedTopic = computed(() => activeTopics.value.find(t => t.questions.some(q=>q.specialFinal)))
+const selectedFinal = computed(() => selectedTopic.value?.questions.find(q=>q.specialFinal))
+const finalSource = computed(() => finalConfig.value.source === 'reserve' && selectedFinal.value ? 'existing' : finalConfig.value.source)
+const finalSources = {reserve:'Случайный',pack:'Один на пак',topics:'По темам'} as const
+const finalEditor = ref<'pack'|'topic'|'existing'>()
+const finalTab = ref(0)
+const finalTabs = ['Вопрос','Подсказка 1','Подсказка 2','Подсказка 3']
+const hintInputs = ref<FinalConfig['hints']>(['','',''])
+const packCard = computed(() => draft.value?.draft.finalTopic?.questions[0])
+const topicCard = (item?:Topic) => item?.questions.find(q=>q.finalHints)
+const finalReady = (card?:Question) => !!card?.prompt.trim() && !!card.answer.trim() &&
+  (finalConfig.value.mode !== 'hints' || !!(card.finalHints ?? finalConfig.value.hints).every(h=>h.trim()))
+const readyFinals = computed(() => activeTopics.value.filter(t=>finalReady(topicCard(t))).length)
+const finalCard = computed(() => finalSource.value === 'pack' ? packCard.value : selectedFinal.value)
+const finalHintCount = computed(() => (finalSource.value === 'pack'
+  ? packCard.value?.finalHints : finalConfig.value.hints)?.filter(h => h.trim()).length ?? 0)
+const finalSummary = computed(() => {
+  if(finalSource.value==='topics')return 'По темам · '+readyFinals.value+' из '+activeTopics.value.length
+  if(finalSource.value==='reserve')return 'Случайный вопрос из резерва'
+  return finalCard.value?.prompt || 'Финальный вопрос не заполнен'
+})
+const topic = computed<Topic|undefined>(() => {
+  if(finalEditor.value==='pack') return draft.value?.draft.finalTopic ?? {id:topicId.value,name:'Финал',questions:[],roundId:null,roundSlot:null,poolSlot:null}
+  const item = availableTopics.value.find(item => item.id === topicId.value)
+  return item && finalEditor.value==='topic' ? {...item,quizCount:0} : item
+})
+function saveFinal(mode:FinalMode, source:FinalSource=finalConfig.value.source) {
+  if (finalConfig.value.mode === mode && finalConfig.value.source === source) return
+  return patch('setFinalConfig', {mode,source,hints:finalConfig.value.hints})
+}
+async function selectSource(source:FinalSource) {
+  if(source==='reserve' && selectedFinal.value) {
+    await patch('setFinalQuestion',{questionId:null})
+  } else await saveFinal(finalConfig.value.mode,source)
+}
+async function editFinal(kind:'pack'|'topic'|'existing') {
+  if (kind === 'topic' && !await saveQuestion()) return
+  if (kind==='pack') topicId.value = draft.value?.draft.finalTopic?.id ?? newId()
+  if (kind==='existing' && selectedTopic.value) topicId.value = selectedTopic.value.id
+  finalEditor.value=kind
+  selection.value=null
+  step.value=Step.Questions
+  finalTab.value=0
+  loadFields()
+  window.scrollTo(0,0)
+}
+async function leaveFinal() {
+  if(!await saveQuestion())return
+  const fromTopic=finalEditor.value==='topic'
+  finalEditor.value=undefined
+  if(fromTopic) loadFields()
+  else step.value=Step.Final
+  await nextTick()
+  document.querySelector<HTMLElement>(fromTopic ? '.topic-final-open' : '.final-edit')?.focus()
+}
+function finalPayload(){
+  return finalEditor.value && finalEditor.value!=='existing'
+    ? {packFinal:finalEditor.value==='pack',finalHints:[...hintInputs.value]} : {}
+}
 const hasEditableTopics = computed(() => availableTopics.value.some(item => item.name.trim() || item.questions.length))
 const canEditQuestions = computed(() => draft.value?.themesReady || hasEditableTopics.value)
 const canAddOption = computed(() => options.value.length < (topic.value?.quizCount ?? 0))
@@ -134,7 +213,7 @@ function slotsFor(item: Topic) {
   const index = draft.value.draft.rounds.indexOf(item.roundId ?? '')
   const quota = draft.value.draft.topicMode === 'sharedPool' ? draft.value.poolQuota : draft.value.roundQuotas[index]
   return difficulties.flatMap((difficulty, i) => {
-    const existing = item.questions.filter(question => question.difficulty === difficulty)
+    const existing = item.questions.filter(question => !question.finalHints && question.difficulty === difficulty)
     const positions = new Map(existing.filter(item => item.slot !== null).map(item => [item.slot!, item]))
     let next = 0
     for (const item of existing.filter(item => item.slot === null)) {
@@ -147,9 +226,17 @@ function slotsFor(item: Topic) {
     }))
   })
 }
-const slots = computed(() => topic.value ? slotsFor(topic.value) : [])
-const readyQuestions = computed(() => slots.value.filter(slot => complete(slot.question)).length)
-const current = computed(() => slots.value[slotIndex.value])
+const slots = computed(() => !finalEditor.value && topic.value ? slotsFor(topic.value) : [])
+// Keep validation out of the input render path, especially for quizzes with many options.
+const completedSlots = computed(() => slots.value.map(slot => complete(slot.question)))
+const readyQuestions = computed(() => completedSlots.value.filter(Boolean).length)
+const questionLimitReached = computed(() =>
+  (topic.value?.questions.filter(question => !question.finalHints).length ?? 0) >= 100)
+const current = computed(() => {
+  if(!finalEditor.value) return slots.value[slotIndex.value]
+  const question = finalEditor.value==='existing' ? selectedFinal.value : topicCard(topic.value)
+  return {difficulty:'hard' as const, slot:question?.slot ?? undefined, question}
+})
 const percent = computed(() => draft.value?.progress.required ? Math.floor(100 * draft.value.progress.ready / draft.value.progress.required) : 0)
 
 const currentRound = computed(() => Math.max(0, draft.value?.draft.rounds.indexOf(topic.value?.roundId ?? '') ?? 0))
@@ -258,10 +345,10 @@ const matrixRows = computed(() => reviewRows.value
     item, ready, groups: difficulties.map(difficulty => cells.filter(cell => cell.difficulty === difficulty)),
   })))
 const reviewAssets = computed(() => {
-  if (!active || step.value !== 3 || !draft.value) return null
+  if (!active || step.value !== Step.Review || !draft.value) return null
   const warmup = draft.value.draft.warmup
   const candidates = warmup?.enabled ? warmup.topics.filter(t => !t.hidden && (!warmup.selected || t.id === warmup.selected)) : []
-  return [...new Set([...activeTopics.value, ...candidates].flatMap(item => item.questions.flatMap(question =>
+  return [...new Set([...activeTopics.value, ...candidates, ...(draft.value.draft.finalTopic ? [draft.value.draft.finalTopic] : [])].flatMap(item => item.questions.flatMap(question =>
     [question.promptPhoto, question.answerPhoto].filter((id): id is string => !!id))))]
 })
 const attachmentStatus = ref<'empty' | 'checking' | 'available' | 'missing'>('empty')
@@ -293,39 +380,65 @@ const attachmentLabel = computed(() => ({
 const issues = computed(() => reviewRows.value.flatMap(({ item, cells }) => cells.flatMap(slot =>
   slot.status === 'done' ? [] : [{ id: item.id, name: item.name, quiz: !!item.quizCount, index: slot.index, slot }])))
 const builderTitle = computed(() => {
-  if (step.value === 0) return 'Настройте раунды'
-  if (step.value === 1) return 'Темы'
-  if (step.value === 3) return matrix.value ? (pooled.value ? 'Матрица общего пула' : 'Матрица раунда') : 'Проверка и экспорт'
+  if (finalEditor.value) return 'Финальный вопрос'
+  if (step.value === Step.Rounds) return 'Настройте раунды'
+  if (step.value === Step.Final) return 'Настройте финал'
+  if (step.value === Step.Topics) return 'Темы'
+  if (step.value === Step.Review) return matrix.value ? (pooled.value ? 'Матрица общего пула' : 'Матрица раунда') : 'Проверка и экспорт'
   if (selection.value === 'round') return 'Выберите раунд'
   return selection.value === 'topic' ? 'Выберите тему' : 'Карточка вопроса'
 })
-function resetNavigation() { matrix.value = false; matrixRound.value = 0; matrixOnlyIssues.value = false; selection.value = null }
+function resetNavigation() { finalEditor.value = undefined; matrix.value = false; matrixRound.value = 0; matrixOnlyIssues.value = false; selection.value = null }
+const questionOptions = ref<{ single: boolean; final: boolean }>()
+function openQuestionOptions() {
+  questionOptions.value = { single:singleAnswer.value, final:specialFinal.value }
+}
+async function applyQuestionOptions() {
+  const options = questionOptions.value
+  if (!options || saving.value) return
+  const previous = { single:singleAnswer.value, final:specialFinal.value, dirty:dirty.value }
+  if (options.single !== previous.single || options.final !== previous.final) {
+    singleAnswer.value = options.single
+    specialFinal.value = options.final
+    dirty.value = true
+  }
+  if (await saveQuestion()) questionOptions.value = undefined
+  else {
+    singleAnswer.value = previous.single
+    specialFinal.value = previous.final
+    dirty.value = previous.dirty
+  }
+}
 const questionRoot = computed(() => pooled.value ? 'topic' : 'round')
 function back() {
-  if (step.value === 2) {
+  if (finalEditor.value) { void leaveFinal(); return }
+  if (step.value === Step.Questions) {
     if (!selection.value) { void openSelection('topic'); return }
     if (!pooled.value && selection.value === 'topic') { selection.value = 'round'; return }
   }
-  if (step.value === 3 && matrix.value) { matrix.value = false; return }
+  if (step.value === Step.Review && matrix.value) { matrix.value = false; return }
   if (step.value) void go(step.value - 1)
   else void close()
 }
 async function reviewQuestion(id: string, index: number) {
   if (!await choose(id, index)) return
   selection.value = null
-  step.value = 2
+  step.value = Step.Questions
 }
 async function openSelection(kind: 'round' | 'topic') {
   if (!await saveQuestion()) return
   round.value = currentRound.value
   selection.value = kind
 }
+function toggleHiddenTopics() {
+  showHiddenTopics.value = !showHiddenTopics.value
+}
 async function selectTopic(id: string) { if (await choose(id, 0)) selection.value = null }
 async function nextTopics() {
   if (!await flushTopicNames()) return
   if (!await compactTopics()) return
   if (!pooled.value && draft.value && round.value + 1 < draft.value.draft.rounds.length) await chooseRound(round.value + 1)
-  else await go(2)
+  else await go(Step.Questions)
 }
 
 const separators = [
@@ -339,7 +452,7 @@ const selectedSeparators = ref(separators.slice(0, 7).map(item => item.label))
 const pasteOpen = ref(false)
 const pasteText = ref('')
 function unusedTopic(item?: Topic) {
-  return !item || (!item.name.trim() && !item.questions.length && !item.hidden && !item.favorite
+  return !item || (!item.name.trim() && !item.questions.length && !item.hidden && !item.favorite && !item.excludeFromRounds
     && !item.singleAnswer && !item.doublePoints && !item.quizCount)
 }
 const remainingTopics = computed(() => {
@@ -403,7 +516,15 @@ const exportOpen = ref(false)
 const cover = ref<InstanceType<typeof ArchiveCover>>()
 const promptMime = computed(() => current.value?.question?.promptMime)
 const canReusePrompt = computed(() => !!current.value?.question?.promptPhoto && !!promptMime.value && !promptMime.value.startsWith('image/'))
-const otherVersion = computed(() => compared.value?.draft.topics.find(item => item.id === topicId.value)?.questions.find(question => question.id === current.value?.question?.id))
+const otherVersion = computed(() => {
+  const remote = compared.value?.draft
+  if (finalEditor.value === 'pack') return remote?.finalTopic?.questions[0]
+  const item = remote?.topics.find(item => item.id === topicId.value)
+  if (finalEditor.value === 'topic') return topicCard(item)
+  return item?.questions.find(question => question.id === current.value?.question?.id)
+})
+const otherHints = computed(() => finalEditor.value === 'existing'
+  ? compared.value?.draft.finalConfig?.hints : otherVersion.value?.finalHints)
 async function compareVersions() {
   try { compared.value = await api<DraftView>(path.value) }
   catch { error.value = 'Не удалось загрузить другую версию.' }
@@ -416,6 +537,7 @@ function useServerVersion() {
   transferId.value = ''
   moved.value = undefined
   rules.value = undefined
+  questionOptions.value = undefined
   pasteOpen.value = false
   draft.value = compared.value
   title.value = draft.value.draft.title
@@ -424,7 +546,14 @@ function useServerVersion() {
   roundCount.value = draft.value.draft.rounds.length
   customRounds.value = ![3, 4, 5].includes(roundCount.value)
   round.value = Math.max(0, Math.min(round.value, roundCount.value - 1))
-  if (step.value === 2 && (!topic.value || !current.value)) selection.value = questionRoot.value
+  // The remote author can remove the topic or replace the selected final while we edit.
+  if (finalEditor.value === 'existing' && selectedTopic.value?.id !== topicId.value) {
+    resetNavigation()
+    step.value = Step.Final
+  } else if (step.value === Step.Questions && (!topic.value || !current.value)) {
+    resetNavigation()
+    selection.value = questionRoot.value
+  }
   loadFields()
   conflict.value = false
   compared.value = undefined
@@ -511,9 +640,13 @@ function reusePrompt() {
   clearPendingMedia()
   if (q.promptPhoto !== q.answerPhoto) pendingMedia.value = { id: q.promptPhoto, mime: q.promptMime }
 }
+const readingMedia = ref(false)
+const mediaUpload = shallowRef<AbortController>()
+const mediaBusy = computed(() => saving.value || readingMedia.value || !!mediaUpload.value)
+onBeforeUnmount(() => mediaUpload.value?.abort())
 async function saveMedia() {
   const side = mediaSide.value
-  if (!side || saving.value || clipSides.value.some(validateClip)) return
+  if (!side || mediaBusy.value || clipSides.value.some(validateClip)) return
   const changes: { promptClip?: MediaClip; answerClip?: MediaClip } = {}
   for (const clipSide of clipSides.value) {
     const clip = readClip(clipSide), saved = storedClip(clipSide)
@@ -536,10 +669,11 @@ async function saveMedia() {
       }
       const photoId = uploaded?.id ?? pending.id
       if (!current.value.question && !await patch('upsertQuestion', {
-        topicId: topic.value.id, questionId: newId(), difficulty: current.value.difficulty, slot: current.value.slot,
+        topicId: topic.value.id, questionId: newId(), difficulty: current.value.difficulty, slot: current.value.slot, ...finalPayload(),
       })) return
       if (!await patch('setPhoto', { questionId: current.value.question?.id, answer: side === 'answer', photoId, ...changes })) return
-    } catch {
+    } catch (failure) {
+      if (failure instanceof DOMException && failure.name === 'AbortError') return
       error.value = 'Не удалось загрузить вложение. Повторите попытку.'
       return
     } finally {
@@ -626,12 +760,13 @@ async function open(id?: string, imported?: DraftView) {
     roundCount.value = draft.value.draft.rounds.length
     customRounds.value = ![3, 4, 5].includes(roundCount.value)
     round.value = 0
+    showHiddenTopics.value = false
     resetNavigation()
     rememberDraft(draft.value.draftId)
-    step.value = 0
+    step.value = Step.Rounds
     if (canEditQuestions.value && draft.value.draft.cursor) {
       selection.value = questionRoot.value
-      step.value = 2
+      step.value = Step.Questions
     }
   } catch { error.value = 'Не удалось открыть пак.' }
   finally { saving.value = false }
@@ -694,10 +829,18 @@ function trackTopicSave(operation: Promise<boolean>) {
 }
 
 function loadFields() {
+  hintInputs.value = [...(current.value?.question?.finalHints ?? (finalEditor.value==='existing' ? finalConfig.value.hints : ['','',''] as const))]
+  singleAnswer.value = !!current.value?.question?.singleAnswer
+  specialFinal.value = !!current.value?.question?.specialFinal
   prompt.value = current.value?.question?.prompt ?? ''
   answer.value = current.value?.question?.answer ?? ''
   promptExplanation.value = current.value?.question?.promptExplanation ?? ''
   explanation.value = current.value?.question?.explanation ?? ''
+  const styles = current.value?.question?.textStyles
+  textStyles.value = {
+    prompt: styles?.prompt ?? [], answer: styles?.answer ?? [],
+    promptExplanation: styles?.promptExplanation ?? [], explanation: styles?.explanation ?? [],
+  }
   const quiz = current.value?.question?.quiz
   options.value = quiz ? [...quiz.options] : answer.value ? [answer.value] : []
   correct.value = quiz ? quiz.correct : answer.value ? 0 : null
@@ -710,19 +853,35 @@ function saveQuestion() {
   window.clearTimeout(timer)
   queue = queue.then(async () => {
     while (dirty.value && current.value && topic.value) {
+      const savedHints = [...hintInputs.value]
+      const savedSingle = singleAnswer.value
+      const savedFinal = specialFinal.value
       const savedPrompt = prompt.value
       const savedAnswer = answer.value
       const savedPromptExplanation = promptExplanation.value
       const savedExplanation = explanation.value
+      const styles = { ...textStyles.value }
       const quiz = topic.value.quizCount ? { options: [...options.value], correct: correct.value } : undefined
       const questionId = current.value.question?.id ?? newId()
       if (!await patch('upsertQuestion', {
         topicId: topic.value.id, questionId, difficulty: current.value.difficulty, slot: current.value.slot,
-        prompt: savedPrompt, promptExplanation: savedPromptExplanation, answer: savedAnswer, explanation: savedExplanation, quiz,
+        ...finalPayload(), singleAnswer:savedSingle, specialFinal:savedFinal, prompt: savedPrompt, promptExplanation: savedPromptExplanation, answer: savedAnswer, explanation: savedExplanation, quiz,
+        textStyles: {
+          prompt: trimTextStyles(styles.prompt, savedPrompt),
+          answer: trimTextStyles(styles.answer, savedAnswer),
+          promptExplanation: trimTextStyles(styles.promptExplanation, savedPromptExplanation),
+          explanation: trimTextStyles(styles.explanation, savedExplanation),
+        },
       })) { if (!conflict.value) autosaveFailed.value = true; return false }
+      if (finalEditor.value==='existing' && savedHints.some((h,i)=>h!==finalConfig.value.hints[i]) &&
+          !await patch('setFinalConfig',{...finalConfig.value,hints:savedHints})) {
+        autosaveFailed.value=true
+        return false
+      }
       autosaveFailed.value = false
-      dirty.value = prompt.value !== savedPrompt || promptExplanation.value !== savedPromptExplanation
+      dirty.value = savedHints.some((h,i)=>h!==hintInputs.value[i]) || savedSingle !== singleAnswer.value || savedFinal !== specialFinal.value || prompt.value !== savedPrompt || promptExplanation.value !== savedPromptExplanation
         || answer.value !== savedAnswer || explanation.value !== savedExplanation
+        || (Object.keys(styles) as TextField[]).some(field => styles[field] !== textStyles.value[field])
         || !!quiz && (quiz.correct !== correct.value || JSON.stringify(quiz.options) !== JSON.stringify(options.value))
     }
     return true
@@ -749,21 +908,23 @@ async function saveRounds() {
 }
 
 async function go(target: number) {
-  if (!draft.value || (saving.value && step.value !== 1)) return
-  if (step.value === 1 && (!await flushTopicNames() || !await compactTopics())) return
-  if (step.value === 0 && target > 0 && !await saveRounds()) return
-  if (step.value === 2 && !await saveQuestion()) return
-  if ((target === 2 && !canEditQuestions.value) || (target === 3 && !draft.value.themesReady)) {
+  if (!draft.value || (saving.value && step.value !== Step.Topics)) return
+  if (step.value === Step.Topics && (!await flushTopicNames() || !await compactTopics())) return
+  if (step.value === Step.Rounds && target > Step.Rounds && !await saveRounds()) return
+  if (step.value === Step.Questions && !await saveQuestion()) return
+  if ((target === Step.Questions && !canEditQuestions.value) || (target === Step.Review && !draft.value.themesReady)) {
     error.value = 'Заполните обязательные темы и проверьте, что названия не повторяются.'
-    step.value = 1
+    step.value = Step.Topics
     return
   }
-  if (target === 3) resetNavigation()
-  if (target === 2) {
+  if (target === Step.Review) resetNavigation()
+  if (target === Step.Questions) {
     selection.value = questionRoot.value
   }
   error.value = ''
+  const leavingFinal = step.value === Step.Final
   step.value = target
+  if (leavingFinal || target === Step.Final) window.scrollTo(0, 0)
 }
 
 async function choose(topicKey: string, index: number) {
@@ -794,7 +955,13 @@ async function chooseRound(index: number) {
 
 interface TopicEdit { topicId: string; roundId: string | null; slot: number; name: string }
 const specialTab = ref(false)
-const rules = ref<{ doublePoints: boolean; topicId: string; name: string; hidden: boolean; singleAnswer: boolean; favorite: boolean; quiz: boolean; count: number }>()
+const rules = ref<{ doublePoints: boolean; topicId: string; name: string; hidden: boolean; singleAnswer: boolean; favorite: boolean; excludeFromRounds: boolean; quiz: boolean; count: number }>()
+function setDraw(choice: 'random' | 'favorite' | 'reserve') {
+  if (!rules.value) return
+  rules.value.favorite = choice === 'favorite'
+  rules.value.excludeFromRounds = choice === 'reserve'
+}
+const reserveCount = computed(() => pooled.value ? activeTopics.value.filter(t => t.excludeFromRounds).length : 0)
 const favoriteCount = computed(() => activeTopics.value.filter(t => t.favorite).length)
 const otherFavorites = computed(() => activeTopics.value.filter(t => t.favorite && t.id !== rules.value?.topicId).length)
 const favoriteFull = computed(() => pooled.value && otherFavorites.value >= minimumTopics.value)
@@ -805,28 +972,30 @@ async function openRules(slot: number) {
   const item = topicSlots.value[slot]
   specialTab.value = false
   if (item) rules.value = { doublePoints: !!item.doublePoints, topicId: item.id, name: item.name, hidden: !!item.hidden,
-    favorite: !!item.favorite, singleAnswer: !!item.singleAnswer, quiz: !!item.quizCount, count: item.quizCount || 4 }
+    favorite: !!item.favorite, excludeFromRounds: !!item.excludeFromRounds, singleAnswer: !!item.singleAnswer, quiz: !!item.quizCount, count: item.quizCount || 4 }
 }
 async function saveRules() {
   const r = rules.value
   if (!r || saving.value || favoriteConflict.value || r.quiz && (!Number.isInteger(r.count) || r.count < 2 || r.count > 100)) return
-  if (await patch('setTopicRules', {topicId: r.topicId, hidden: r.hidden, singleAnswer: r.singleAnswer, doublePoints: r.doublePoints, favorite: pooled.value ? r.favorite : undefined, quizCount: r.quiz ? r.count : 0})) rules.value = undefined
+  if (await patch('setTopicRules', {topicId: r.topicId, hidden: r.hidden, singleAnswer: r.singleAnswer, doublePoints: r.doublePoints, favorite: pooled.value ? r.favorite : undefined, excludeFromRounds: pooled.value ? r.excludeFromRounds : undefined, quizCount: r.quiz ? r.count : 0})) rules.value = undefined
 }
 const topicEdits = ref(new Map<number, TopicEdit>())
 let topicTimer: number | undefined
 const topicNames = computed(() => {
   const positions = new Map<string, number[]>()
   let count = 0
+  let eligible = 0
   topicSlots.value.forEach((item, slot) => {
     const name = (topicEdits.value.get(slot)?.name ?? item?.name ?? '').trim().toLowerCase()
     if (!name || item?.hidden) return
     count++
+    if (!pooled.value || !item?.excludeFromRounds) eligible++
     const rows = positions.get(name) ?? []
     rows.push(slot + 1)
     positions.set(name, rows)
   })
   const duplicates = [...positions.values()].filter(rows => rows.length > 1).flat()
-  return { count, duplicates }
+  return { count, eligible, duplicates }
 })
 
 function updateTopic(event: Event, slot: number, item?: Topic) {
@@ -868,14 +1037,14 @@ async function transferTopic(id: string, toRoundId?: string) {
   if (!draft.value || pooled.value || roundCount.value < 2 || orderingTopics.value || conflict.value) return
   const fromRoundId = draft.value.draft.rounds[round.value]
   if (!toRoundId) {
-    if (await flushTopicNames() && step.value === 1 && !pooled.value && !conflict.value &&
+    if (await flushTopicNames() && step.value === Step.Topics && !pooled.value && !conflict.value &&
         draft.value.draft.rounds[round.value] === fromRoundId && topics.value.some(t => t.id === id)) transferId.value = id
     return
   }
   if (fromRoundId === toRoundId) return
   orderingTopics.value = true
   try {
-    if (!await flushTopicNames() || saving.value || step.value !== 1 || pooled.value ||
+    if (!await flushTopicNames() || saving.value || step.value !== Step.Topics || pooled.value ||
         draft.value.draft.rounds[round.value] !== fromRoundId) return
     const item = topics.value.find(t => t.id === id)
     const index = draft.value.draft.rounds.indexOf(toRoundId)
@@ -886,7 +1055,7 @@ async function transferTopic(id: string, toRoundId?: string) {
     if (!await operation) return
     transferId.value = ''
     const missing = difficulties.flatMap((level, i) => {
-      const count = draft.value!.roundQuotas[index][i] - item.questions.filter(q => q.difficulty === level && complete(q, item)).length
+      const count = draft.value!.roundQuotas[index][i] - item.questions.filter(q => !q.finalHints && q.difficulty === level && complete(q, item)).length
       return count > 0 ? [difficultyLabel[level].toLowerCase() + ' — ' + count] : []
     })
     moved.value = { id, index, message: 'Тема «' + item.name + '» перенесена в раунд ' + (index + 1) + '.'
@@ -911,12 +1080,12 @@ async function showMoved() {
   await nextTick()
   document.querySelector<HTMLInputElement>('.topic-slot[data-topic-id="' + target.id + '"] input')?.focus()
 }
-const topicDrag = useTopicDrag(() => active && step.value === 1 && !!draft.value, async (from, to) => {
+const topicDrag = useTopicDrag(() => active && step.value === Step.Topics && !!draft.value, async (from, to) => {
   if (orderingTopics.value || conflict.value || !draft.value) return false
   orderingTopics.value = true
   const group = pooled.value ? null : draft.value.draft.rounds[round.value]
   try {
-    if (!await flushTopicNames() || saving.value || step.value !== 1 ||
+    if (!await flushTopicNames() || saving.value || step.value !== Step.Topics ||
         group !== (pooled.value ? null : draft.value.draft.rounds[round.value])) return false
     const slots = topicSlots.value.map(t => t?.id ?? null)
     if (!slots[from] || to < 0 || to >= slots.length) return false
@@ -963,7 +1132,7 @@ const questionQuota = computed(() => {
 })
 const canRemoveQuestion = computed(() => {
   const card = current.value?.question
-  return !!card && slots.value.filter(q => q.difficulty === card.difficulty).length
+  return !finalEditor.value && !!card && slots.value.filter(q => q.difficulty === card.difficulty).length
     > (questionQuota.value[difficulties.indexOf(card.difficulty)] ?? 0)
 })
 async function addQuestion(difficulty: Difficulty) {
@@ -992,7 +1161,8 @@ const roundQuestionProgress = computed(() => roundCards.value.map(card => {
   const items = roundTopics(card.id).filter(t => t.name.trim())
   const ratios = items.map(item => topicProgress(item).ratio)
   const ready = ratios.filter(n => n === 1).length
-  return { ...card, ready, done: ready === card.total, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
+  const names = showHiddenTopics.value ? availableTopics.value.filter(t => t.roundId === card.id && t.name.trim()).map(t => t.name.trim()) : card.names
+  return { ...card, names, ready, done: ready === card.total, ratio: ratios.reduce((sum, n) => sum + n, 0) / card.total }
 }))
 const mediaLabels = { audio: 'Аудио', video: 'Видео', photo: 'Фото' }
 function questionMedia(item: Topic) {
@@ -1012,7 +1182,7 @@ function questionMedia(item: Topic) {
     return sides.length ? [{ kind, label: [mediaLabels[kind], ...sides].join(' · ') }] : []
   })
 }
-const topicCards = computed(() => topics.value.filter(item => item.name.trim() || item.questions.length).map(item => ({
+const topicCards = computed(() => topics.value.filter(item => (showHiddenTopics.value || !item.hidden) && (item.name.trim() || item.questions.length)).map(item => ({
   ...topicProgress(item), media: questionMedia(item),
 })))
 function topicProgress(item: Topic) {
@@ -1071,8 +1241,8 @@ async function attachSelectedMedia(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file || !mediaSide.value || saving.value) return
-  saving.value = true
+  if (!file || !mediaSide.value || mediaBusy.value) return
+  readingMedia.value = true
   error.value = ''
   try {
     const extension = file.name.split('.').at(-1)?.toLowerCase() ?? ''
@@ -1086,11 +1256,13 @@ async function attachSelectedMedia(event: Event) {
   } catch {
     error.value = 'Выберите читаемое изображение, аудио или видео. Пределы: фото — 8 МиБ, запись — 250 МиБ.'
   } finally {
-    saving.value = false
+    readingMedia.value = false
   }
 }
 
 async function uploadMedia(file: File) {
+  const controller = new AbortController()
+  mediaUpload.value = controller
   const operationId = newId()
   diagnostic('media.upload_started', { operationId, bytes: file.size })
   try {
@@ -1104,12 +1276,14 @@ async function uploadMedia(file: File) {
         throw new ApiError(response.status, body?.error?.code ?? 'UPLOAD_FAILED')
       }
       return await response.json() as { id: string; mime: string }
-    }, { timeoutMs: archiveTimeoutMs })
+    }, { signal: controller.signal, timeoutMs: archiveTimeoutMs })
     diagnostic('media.uploaded', { operationId, bytes: file.size, mime: result.mime })
     return result
   } catch (failure) {
-    diagnostic('media.upload_failed', { operationId, code: failure instanceof ApiError ? failure.code : undefined })
+    diagnostic(controller.signal.aborted ? 'media.upload_cancelled' : 'media.upload_failed', { operationId, code: failure instanceof ApiError ? failure.code : undefined })
     throw failure
+  } finally {
+    mediaUpload.value = undefined
   }
 }
 
@@ -1249,11 +1423,12 @@ const archiveSummary = computed(() => {
     return [rounds, topicLabel(draft.value.playableCount ?? 0)].join(' · ')
   }
   const topics = [...pack.topics, ...pack.warmup.topics]
-  return [rounds, topicLabel(topics.length), questionLabel(topics.reduce((count, topic) => count + topic.questions.length, 0))].join(' · ')
+  const count = topics.reduce((sum, topic) => sum + topic.questions.length, pack.finalTopic?.questions.length ?? 0)
+  return [rounds, topicLabel(topics.length), questionLabel(count)].join(' · ')
 })
 
 function saveArchive(mode: ExportMode = 'draft') {
-  if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
+  if (showExistingArchive() || !draft.value || (saving.value && step.value !== Step.Topics)) return
   clearArchive()
   exportMode.value = mode
   exportOpen.value = true
@@ -1261,11 +1436,11 @@ function saveArchive(mode: ExportMode = 'draft') {
 
 async function flushArchiveEdits() {
   if (!draft.value) return false
-  if (step.value === 1 && !await flushTopicNames()) return false
+  if (step.value === Step.Topics && !await flushTopicNames()) return false
   if (!await saveQuestion()) return false
-  if (step.value === 0 && title.value.trim() !== draft.value.draft.title &&
+  if (step.value === Step.Rounds && title.value.trim() !== draft.value.draft.title &&
       !await patch('setInfo', { title: title.value })) return false
-  if (step.value === 0 && roundsChanged.value && !await updateRounds()) return false
+  if (step.value === Step.Rounds && roundsChanged.value && !await updateRounds()) return false
   await draftEdits
   return true
 }
@@ -1297,7 +1472,7 @@ async function playDraft() {
 }
 
 async function writeArchive(filename: string, quality: MediaQuality) {
-  if (showExistingArchive() || !draft.value || (saving.value && step.value !== 1)) return
+  if (showExistingArchive() || !draft.value || (saving.value && step.value !== Step.Topics)) return
   error.value = ''
   const target = path.value
   const mode = exportMode.value
@@ -1385,10 +1560,10 @@ function importArchive(event: Event) {
 
 async function close() {
   if (!draft.value) return
-  if (step.value === 0 && (title.value.trim() !== draft.value.draft.title ||
+  if (step.value === Step.Rounds && (title.value.trim() !== draft.value.draft.title ||
       roundsChanged.value) && !await saveRounds()) return
-  if (step.value === 1 && !await flushTopicNames()) return
-  if (step.value === 2 && !await saveQuestion()) return
+  if (step.value === Step.Topics && !await flushTopicNames()) return
+  if (step.value === Step.Questions && !await saveQuestion()) return
   draft.value = undefined
   resetNavigation()
   await loadLibrary()
@@ -1405,7 +1580,7 @@ async function close() {
       <button @click="autosaveFailed = false; saveQuestion()">Повторить сохранение</button>
     </template>
   </UiToast>
-  <section v-if="!draft" class="builder workspace" :class="{ 'matrix-pool-screen': step === 3 && matrix && pooled }">
+  <section v-if="!draft" class="builder workspace" :class="{ 'matrix-pool-screen': step === Step.Review && matrix && pooled }">
     <h1>Конструктор паков</h1>
     <div class="routes">
       <button class="route-create" :disabled="saving" @click="open()"><UiIcon name="plus"/><strong>Создать пак</strong><span>Настроить раунды, темы и вопросы&nbsp;→</span></button>
@@ -1425,29 +1600,39 @@ async function close() {
     </template>
     <button class="library-link" @click="showSavedPacks">{{ showLibrary ? '← Недавние черновики' : 'Все сохранённые паки →' }}</button>
   </section>
-  <section v-else class="builder workspace" :class="{ 'matrix-pool-screen': step === 3 && matrix && pooled }">
-    <button type="button" class="library-link" :disabled="saving && step !== 1" @click="close">← К списку паков</button>
-    <nav class="steps wizard-steps" aria-label="Шаги конструктора">
+  <section v-else class="builder workspace" :class="{ 'matrix-pool-screen': step === Step.Review && matrix && pooled }">
+    <button type="button" class="library-link" :disabled="saving && step !== Step.Topics" @click="close">← К списку паков</button>
+    <nav v-if="!finalEditor" class="steps wizard-steps" aria-label="Шаги конструктора">
       <button v-for="(label, index) in stages" :key="label" :class="{ current: index === step, done: index < step }"
         :aria-current="index === step ? 'step' : undefined"
-        :disabled="(saving && step !== 1) || (index === 3 && step !== 3 && !(step === 2 && selection === questionRoot)) || (index === 2 && !canEditQuestions) || (index === 3 && !draft.themesReady) || (index >= 1 && !title.trim())" @click="go(index)">
+        :disabled="(saving && step !== Step.Topics) || (index === Step.Review && step !== Step.Review && !(step === Step.Questions && selection === questionRoot)) || (index === Step.Questions && !canEditQuestions) || (index === Step.Review && !draft.themesReady) || (index > Step.Rounds && !title.trim())" @click="go(index)">
         <span class="step-number">{{ index < step ? '✓' : index + 1 }}</span>{{ label }}
       </button>
     </nav>
     <div class="builder-head">
-      <button class="icon-button" aria-label="Назад" :disabled="saving && step !== 1" @click="back"><UiIcon name="back"/></button>
+      <button class="icon-button" aria-label="Назад" :disabled="saving && step !== Step.Topics" @click="back"><UiIcon name="back"/></button>
       <div class="builder-heading">
         <h1>{{ builderTitle }}</h1>
-        <p v-if="step === 3 && matrix" class="muted matrix-caption">{{ draft.draft.title }} · {{ draft.progress.ready }} из {{ draft.progress.required }} готовы</p>
+        <p v-if="step === Step.Review && matrix" class="muted matrix-caption">{{ draft.draft.title }} · {{ draft.progress.ready }} из {{ draft.progress.required }} готовы</p>
       </div>
-      <div v-if="step === 1" class="segmented topic-mode">
+      <div v-if="step === Step.Topics" class="segmented topic-mode">
         <button :aria-pressed="draft.draft.topicMode === 'perRound'" @click="setMode('perRound')">По раундам</button>
         <button :aria-pressed="draft.draft.topicMode === 'sharedPool'" @click="setMode('sharedPool')">Общий пул</button>
       </div>
-      <button v-if="step === 3 && matrix" class="matrix-filter" :aria-pressed="matrixOnlyIssues" @click="matrixOnlyIssues = !matrixOnlyIssues">Только с пропусками</button>
-      <button class="icon-button archive-button" type="button" :disabled="saving && step !== 1" title="Сохранить архив…" aria-label="Сохранить архив…" @click="saveArchive()"><UiIcon name="download"/></button>
+      <button v-if="step === Step.Review && matrix" class="matrix-filter" :aria-pressed="matrixOnlyIssues" @click="matrixOnlyIssues = !matrixOnlyIssues">Только с пропусками</button>
+      <div class="builder-archive-tools">
+        <button v-if="step === Step.Questions && !selection && current && !finalEditor" class="icon-button question-gear" type="button"
+          aria-label="Настройки вопроса" title="Настройки вопроса" :disabled="saving"
+          :class="{ configured: topic?.singleAnswer || singleAnswer || specialFinal }"
+          @click="openQuestionOptions"><UiIcon name="settings"/></button>
+        <button v-if="step === Step.Topics || step === Step.Questions && selection === 'topic'" class="icon-button hidden-topics-button" type="button"
+          aria-label="Отображать скрытые темы" :aria-pressed="showHiddenTopics"
+          :title="showHiddenTopics ? 'Убрать скрытые темы из списка' : 'Отображать скрытые темы'"
+          @click="toggleHiddenTopics"><UiIcon :name="showHiddenTopics ? 'eye' : 'eyeOff'"/></button>
+        <button class="icon-button archive-button" type="button" :disabled="saving && step !== Step.Topics" title="Сохранить архив…" aria-label="Сохранить архив…" @click="saveArchive()"><UiIcon name="download"/></button>
+      </div>
     </div>
-    <form v-if="step === 0" class="edit" @submit.prevent="go(1)">
+    <form v-if="step === Step.Rounds" class="edit" @submit.prevent="go(Step.Final)">
       <label>Название пака<input v-model="title" required maxlength="120" placeholder="Вечер викторин"></label>
       <div><label>Количество раундов</label><div class="round-options" aria-label="Количество раундов">
         <button v-for="n in [3, 4, 5]" :key="n" type="button" :disabled="saving" :class="{ current: !customRounds && n === roundCount }"
@@ -1483,14 +1668,57 @@ async function close() {
         </div>
       </section>
       <div class="size-footer">
-        <small>Для финала в каждой теме нужны ещё 2 сложных вопроса.</small>
+        <small>В каждой теме нужны ещё 2 сложных вопроса в резерв.</small>
         <button v-if="draft.playableCount" type="button" :disabled="openingGame || saving" @click="playDraft">
           {{ openingGame ? 'Подготавливаем лобби…' : 'Открыть в игре' }}
         </button>
-        <button class="primary next-rounds" :disabled="saving">Перейти к темам →</button>
+        <button class="primary next-rounds" :disabled="saving">Перейти к финалу →</button>
       </div>
     </form>
-    <div v-else-if="step === 1" class="edit topic-step">
+    <div v-else-if="step === Step.Final" class="edit">
+      <section class="final-block" aria-labelledby="final-heading">
+        <div class="final-rules">
+          <strong id="final-heading"><UiIcon name="star"/>Финал</strong>
+          <div class="segmented final-modes" role="group" aria-label="Режим финала">
+            <button v-for="(label,mode) in finalModes" :key="mode" type="button" :aria-pressed="finalConfig.mode===mode"
+              :disabled="saving" @click="saveFinal(mode,mode==='hints' && finalSource==='reserve' ? 'pack' : finalConfig.source)">{{ label }}</button>
+          </div>
+          <p class="final-description">{{ finalDescriptions[finalConfig.mode] }}</p>
+          <div v-if="finalConfig.mode === 'hints'" class="final-timeline" aria-label="Множитель ставки">
+            <div v-for="(factor,i) in ['2,5','2','1,5','1']" :key="factor">
+              <b>×{{ factor }}</b><small>{{ i ? i*15+' с' : 'Старт' }}</small>
+            </div>
+          </div>
+        </div>
+        <div class="size-stub final-question">
+          <div class="final-label">
+            <strong id="final-source-label">Финальный вопрос</strong>
+            <small v-if="finalSource==='topics'">Готово финальных карточек · {{ readyFinals }} из {{ activeTopics.length }}</small>
+            <small v-else-if="finalSource!=='reserve'" :class="{good:finalReady(finalCard)}">
+              <UiIcon v-if="finalReady(finalCard)" name="completed"/>
+              {{ !finalCard?.prompt.trim() || !finalCard.answer.trim() ? 'Заполните вопрос и ответ' :
+                finalConfig.mode==='hints' ? finalHintCount+' из 3 подсказок' : 'Вопрос готов' }}
+            </small>
+          </div>
+          <div role="group" class="segmented final-sources" aria-labelledby="final-source-label">
+            <button v-for="(label,source) in finalSources" :key="source" type="button" :aria-pressed="finalSource===source"
+              :disabled="saving || source==='reserve' && finalConfig.mode==='hints'" @click="selectSource(source)">{{ label }}</button>
+            <button v-if="selectedFinal" type="button" :aria-pressed="finalSource==='existing'" :disabled="saving" @click="saveFinal(finalConfig.mode,'reserve')">Из карточки</button>
+          </div>
+          <template v-if="finalSource==='pack' || finalSource==='existing'">
+            <p class="final-prompt">{{ finalSummary }}</p>
+            <button type="button" class="primary inline-icon final-edit" :disabled="saving" @click="editFinal(finalSource)"><UiIcon name="edit"/>Настроить вопрос</button>
+          </template>
+          <p v-else-if="finalSource==='topics'" class="final-description">На шаге «Вопросы» откройте тему и выберите «Финал». В отбор попадут готовые темы с заполненной карточкой{{ finalConfig.mode==='hints' ? ' и тремя подсказками' : '' }}.</p>
+          <p v-else class="final-description">После выбора темы игра возьмёт случайный сложный вопрос из резерва.</p>
+        </div>
+      </section>
+      <div class="size-footer">
+        <small>Финал можно отключить в настройках лобби.</small>
+        <button class="primary next-final" :disabled="saving" @click="go(Step.Topics)">Перейти к темам →</button>
+      </div>
+    </div>
+    <div v-else-if="step === Step.Topics" class="edit topic-step">
       <div class="topic-layout topic-editor-layout">
         <nav v-if="!pooled" class="rounds" aria-label="Раунды">
           <button v-for="(card, i) in roundCards" :key="card.id" :data-round-id="card.id" :class="{ current: i === round }" @click="chooseRound(i)">
@@ -1500,22 +1728,25 @@ async function close() {
         </nav>
         <section class="builder-panel topic-panel" :key="round + draft.draft.topicMode">
           <div class="section-heading" :class="{ 'pool-heading': pooled }">
-            <h2 v-if="pooled">Общий пул <span><i>· </i>{{ topicNames.count }} из {{ Math.max(minimumTopics, topics.filter(t => !t.hidden).length) }}</span></h2>
+            <h2 v-if="pooled">Общий пул <span><i>· </i>{{ topicNames.count }} из {{ Math.max(minimumTopics + reserveCount, activeTopics.length) }}</span></h2>
             <h2 v-else>Раунд {{ round + 1 }}</h2>
             <small v-if="pooled" class="favorite-count">Избранное <span><i>· </i>{{ favoriteCount }} из {{ minimumTopics }}</span></small>
             <button @click="pasteOpen = true">Вставить список…</button>
           </div>
+          <p v-if="reserveCount" class="distribution-preview" role="status">
+            Вне раундов · {{ reserveCount }}. Для поля доступно {{ topicNames.eligible }}, нужно минимум {{ minimumTopics }}.
+          </p>
           <p v-if="topicNames.duplicates.length" class="distribution-preview" role="status">
             Повторяются названия в строках {{ topicNames.duplicates.join(', ') }}. Переименуйте темы перед проверкой пака.
           </p>
           <p v-if="!remainingTopics" class="distribution-preview muted">В паке уже 200 тем. Чтобы добавить тему, освободите место.</p>
           <div class="topic-grid" :class="{ pool: pooled }" :inert="orderingTopics">
-            <div v-for="(item, slot) in topicSlots" :key="slot" class="topic-slot" :data-slot="slot" :data-topic-id="item?.id ?? topicEdits.get(slot)?.topicId">
+            <div v-for="(item, slot) in topicSlots" v-show="showHiddenTopics || !item?.hidden" :key="slot" class="topic-slot" :data-slot="slot" :data-topic-id="item?.id ?? topicEdits.get(slot)?.topicId">
               <div class="topic-number">
                 <button type="button" class="topic-grip" :disabled="!(topicEdits.get(slot)?.name ?? item?.name ?? '').trim()"
                   :aria-label="'Переместить тему ' + (slot + 1)" title="Перетащите тему или используйте стрелки для смены порядка"
                   @click="($event.detail === 0) && transferTopic(item?.id ?? topicEdits.get(slot)?.topicId ?? '')" @pointerdown="topicDrag.start($event, slot)" @keydown="topicDrag.key($event, slot)"><UiIcon name="grip"/></button>
-                <label :for="'topic-field-' + slot">Тема {{ slot + 1 }} <span v-if="pooled && item?.favorite && !item.hidden" class="favorite-star" title="Избранное" aria-label="Избранное">★</span></label>
+                <label :for="'topic-field-' + slot">Тема {{ slot + 1 }} <span v-if="pooled && item?.favorite && !item.hidden" class="favorite-star" title="Избранное" aria-label="Избранное">★</span><span v-if="pooled && item?.excludeFromRounds && !item.hidden" class="reserve-mark">Вне раундов</span></label>
               </div>
               <div class="topic-input topic-controls" :class="{ 'topic-hidden':item?.hidden }">
                 <button v-if="item && (topicEdits.get(slot)?.name ?? item.name).trim()" type="button" class="topic-eye" :title="item.hidden ? 'Показать тему' : 'Скрыть тему'" :aria-label="item.hidden ? 'Показать тему' : 'Скрыть тему'" @click="toggleTopic(item)"><UiIcon :name="item.hidden ? 'eyeOff' : 'eye'"/></button>
@@ -1543,7 +1774,7 @@ async function close() {
             </section>
             <section>
               <h3>В игре</h3>
-              <p>Темы распределяются <strong>случайно</strong>. Избранные обязательно попадут на поле. Порядок в списке на жеребьёвку не влияет.</p>
+              <p>Темы распределяются <strong>случайно</strong>. Избранные обязательно попадут на поле. Темы с отметкой «Вне раундов» доступны только для разминки и финала.</p>
             </section>
             <section>
               <h3>При переходе к раундам</h3>
@@ -1576,7 +1807,7 @@ async function close() {
         <button class="primary next-rounds" :disabled="pooled && !topicNames.count && !hasEditableTopics" @click="nextTopics">{{ !pooled && round + 1 < draft.draft.rounds.length ? 'Раунд ' + (round + 2) : 'Перейти к вопросам' }} →</button>
       </aside>
     </div>
-    <div v-else-if="step === 2" class="edit">
+    <div v-else-if="step === Step.Questions" class="edit">
       <template v-if="selection">
         <p v-if="selection === 'round'" class="muted selection-caption">Откройте раунд для выбора темы.</p>
         <div v-else-if="!pooled" class="question-path">
@@ -1598,7 +1829,7 @@ async function close() {
                 <UiIcon :name="mark.kind"/>
               </span>
             </span>
-            <strong><span class="topic-card-name"><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★</span>{{ item.name || 'Без названия' }}</span>
+            <strong><span class="topic-card-name"><span v-if="pooled && item.favorite && !item.hidden" class="favorite-star" title="Избранное">★</span><span v-if="pooled && item.excludeFromRounds && !item.hidden" class="reserve-mark">Вне раундов</span>{{ item.name || 'Без названия' }}</span>
               <span v-if="item.hidden || done" class="completion-mark"><UiIcon :name="item.hidden ? 'eyeOff' : 'completed'"/></span>
             </strong>
             <small v-if="done" class="completion-label">Готово · {{ ready }} из {{ counted(total, ['вопроса', 'вопросов', 'вопросов']) }}</small>
@@ -1608,19 +1839,31 @@ async function close() {
         </div>
         <div class="editor-actions">
           <small v-if="!draft.themesReady">Проверьте названия на шаге «Темы». Минимум активных тем на раунд — {{ topicsPerRound }}.</small>
-          <button v-if="selection === questionRoot" :disabled="!draft.themesReady" class="primary" @click="go(3)">Перейти к проверке →</button>
+          <button v-if="selection === questionRoot" :disabled="!draft.themesReady" class="primary" @click="go(Step.Review)">Перейти к проверке →</button>
           <button v-else @click="selection = 'round'">← К выбору раунда</button>
         </div>
       </template>
       <template v-else-if="current">
-        <div class="question-path">
+        <div v-if="finalEditor" class="question-path">
+          <button @click="leaveFinal">{{ finalEditor==='topic' ? topic?.name : 'Настройки финала' }}</button><span>/</span> Финал <span>/</span> {{ finalTabs[finalTab] }}
+        </div>
+        <div v-else class="question-path">
           <template v-if="!pooled"><button @click="openSelection('round')">Раунд {{ currentRound + 1 }}</button><span>/</span></template>
           <button @click="openSelection('topic')">{{ topic?.name }}</button><span>/</span><button @click="difficultyFocus?.focus()">{{ difficultyLabel[current.difficulty] }}</button>
           <span v-if="topic?.hidden" class="hidden-topic-note"><UiIcon name="eyeOff"/> Тема скрыта · в игру не попадёт</span>
           <small>Карточка {{ slotIndex + 1 }} из {{ slots.length }}</small>
         </div>
         <div class="question-layout">
-          <aside ref="difficultyFocus" tabindex="-1" class="builder-panel">
+          <aside v-if="finalEditor" class="builder-panel final-sidebar">
+            <h2>Финал</h2>
+            <small>{{ finalEditor==='pack' ? 'Один вопрос на пак' : topic?.name }}</small>
+            <nav aria-label="Карточка финала">
+              <button v-for="(label,i) in finalTabs" :key="label" type="button" :aria-pressed="finalTab===i" @click="finalTab=i">
+                {{ label }}<UiIcon v-if="i ? hintInputs[i-1].trim() : prompt.trim() && answer.trim()" name="completed"/>
+              </button>
+            </nav>
+          </aside>
+          <aside v-else ref="difficultyFocus" tabindex="-1" class="builder-panel">
             <h2 ref="questionTopicTitle">{{ topic?.name }}</h2>
             <div class="topic-question-count">
               <span>Готово<span class="count-detail"> вопросов</span></span>
@@ -1630,19 +1873,34 @@ async function close() {
               <small>{{ difficultyLabel[difficulty] }}</small>
               <div class="steps">
                 <template v-for="(slot, i) in slots" :key="i">
-                  <button v-if="slot.difficulty === difficulty" :disabled="saving" :class="{ current: slotIndex === i, done: complete(slot.question) }"
-                    @click="choose(topicId, i)"><span v-if="complete(slot.question)" aria-hidden="true">✓</span>{{ i + 1 }}</button>
+                  <button v-if="slot.difficulty === difficulty" :disabled="saving" :class="{ current: slotIndex === i, done: completedSlots[i] }"
+                    @click="choose(topicId, i)"><span v-if="completedSlots[i]" aria-hidden="true">✓</span>{{ i + 1 }}</button>
                 </template>
-                <button type="button" :disabled="saving || (topic?.questions.length ?? 0) >= 100" :aria-label="'Добавить вопрос · ' + difficultyLabel[difficulty]" class="add-question" title="Добавить ещё вопрос" @click="addQuestion(difficulty)">+</button>
+                <button type="button" :disabled="saving || questionLimitReached" :aria-label="'Добавить вопрос · ' + difficultyLabel[difficulty]" class="add-question" title="Добавить ещё вопрос" @click="addQuestion(difficulty)">+</button>
               </div>
             </div>
+            <div class="topic-final">
+              <button class="topic-final-open inline-icon" type="button" :disabled="saving" @click="editFinal('topic')">
+                <UiIcon name="star"/>Финал<UiIcon v-if="finalReady(topicCard(topic))" name="completed"/>
+              </button>
+              <small>{{ finalSource==='topics' ? 'Вопрос этой темы' : 'Для режима «По темам»' }}</small>
+            </div>
           </aside>
-          <section ref="questionEditor" class="question-editor" :class="{ 'quiz-list-editor': topic?.quizCount }">
+          <section v-if="finalEditor && finalTab" :key="finalTab" class="builder-panel hint-panel">
+            <label :for="'hint-'+finalTab">{{ finalTabs[finalTab] }}<small>Через {{ finalTab*15 }} с · ×{{ ['2','1,5','1'][finalTab-1] }}</small></label>
+            <textarea :id="'hint-'+finalTab" v-model="hintInputs[finalTab-1]" maxlength="300" rows="5" @input="scheduleSave" placeholder="Текст подсказки"/>
+            <small>{{ hintInputs[finalTab-1].length }} / 300</small>
+            <p v-if="finalConfig.mode!=='hints'" class="muted">Подсказки появятся в игре при выборе режима «3 подсказки» на шаге «Финал».</p>
+            <div class="hint-context"><small>Вопрос</small><p>{{ prompt || 'Вопрос ещё не заполнен' }}</p></div>
+          </section>
+          <section v-else ref="questionEditor" :key="finalEditor ?? 'regular'" class="question-editor" :class="{ 'quiz-list-editor': topic?.quizCount }">
             <div class="builder-panel">
-              <QuestionFields :key="topicId + slotIndex" v-model="promptExplanation" side="prompt" @update:model-value="scheduleSave">
+              <QuestionFields :key="topicId + slotIndex" v-model="promptExplanation" v-model:spans="textStyles.promptExplanation" side="prompt" @update:model-value="scheduleSave" @update:spans="scheduleSave">
                 <template #text>
-                  <div class="question-label"><label for="editor-prompt">Вопрос</label><button v-if="canRemoveQuestion" class="entry-cross remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion"><UiIcon name="close"/></button></div>
-                  <textarea id="editor-prompt" v-model="prompt" maxlength="4000" @input="scheduleSave"></textarea>
+                  <FormattedField id="editor-prompt" v-model="prompt" v-model:spans="textStyles.prompt" label="Вопрос"
+                    @update:model-value="scheduleSave" @update:spans="scheduleSave">
+                    <template #action><button v-if="canRemoveQuestion" class="entry-cross remove-entry" type="button" :disabled="saving" aria-label="Удалить вопрос" title="Удалить вопрос" @click="removeQuestion"><UiIcon name="close"/></button></template>
+                  </FormattedField>
                 </template>
                 <AttachmentTile side="prompt" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
                   :busy="!active || saving || changingMedia" label="Медиа вопроса" :src="current.question?.promptPhoto ? photoPath(current.question.promptPhoto) : undefined"
@@ -1653,15 +1911,19 @@ async function close() {
               <div class="section-heading"><h3>Варианты ответа</h3><small>{{ options.length }} из {{ topic.quizCount }}</small></div>
               <small>Отметьте один правильный ответ.</small>
               <div v-for="(_, i) in options" :key="i" class="quiz-option" :class="{ picked: correct === i }">
-                <input type="radio" name="quiz-correct" :aria-label="'Правильный вариант ' + (i + 1)" :checked="correct === i" @change="correct = i; changeOptions()">
-                <span>{{ optionLabel(i) }}</span><input ref="optionInputs" type="text" :aria-label="'Вариант ' + (i + 1)" maxlength="4000" placeholder="Введите ответ" v-model="options[i]" @input="changeOptions">
+                <input type="radio" name="quiz-correct" :aria-label="'Правильный вариант ' + (i + 1)" :checked="correct === i" @change="correct = i; changeOptions(true)">
+                <span>{{ optionLabel(i) }}</span><input ref="optionInputs" type="text" :aria-label="'Вариант ' + (i + 1)" maxlength="4000" placeholder="Введите ответ" v-model="options[i]" @input="changeOptions(false, $event)">
                 <button type="button" :aria-label="'Удалить вариант ' + (i + 1)" @click="removeOption(i)"><UiIcon name="close"/></button>
               </div>
               <small v-if="options.length > topic.quizCount">Удалите лишние варианты до заданного количества.</small>
               <small v-if="new Set(options.filter(s => s.trim()).map(s => s.trim().toLowerCase())).size !== options.filter(s => s.trim()).length">Варианты должны отличаться.</small>
               <button v-if="canAddOption" type="button" class="quiz-add" @click="addOption"><UiIcon name="plus"/> Добавить вариант</button>
               <div class="quiz-solution-media">
-                <QuestionFields :key="topicId + slotIndex" v-model="explanation" side="answer" @update:model-value="scheduleSave">
+                <QuestionFields :key="topicId + slotIndex" v-model="explanation" v-model:spans="textStyles.explanation" side="answer" @update:model-value="scheduleSave" @update:spans="scheduleSave">
+                  <template v-if="correct !== null" #text>
+                    <FormattedField :key="correct" id="editor-quiz-answer" v-model="answer" v-model:spans="textStyles.answer" label="Правильный ответ" :rows="2" readonly
+                      @update:spans="scheduleSave"/>
+                  </template>
                   <template #media-heading><h3>Медиа правильного ответа</h3></template>
                   <AttachmentTile side="answer" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
                   :busy="!active || saving || changingMedia" label="Медиа правильного ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
@@ -1672,10 +1934,10 @@ async function close() {
               </div>
             </section>
             <div v-else class="builder-panel">
-              <QuestionFields :key="topicId + slotIndex" v-model="explanation" side="answer" @update:model-value="scheduleSave">
+              <QuestionFields :key="topicId + slotIndex" v-model="explanation" v-model:spans="textStyles.explanation" side="answer" @update:model-value="scheduleSave" @update:spans="scheduleSave">
                 <template #text>
-                  <div class="question-label"><label for="editor-answer">Ответ</label></div>
-                  <textarea id="editor-answer" v-model="answer" maxlength="4000" @input="scheduleSave"></textarea>
+                  <FormattedField id="editor-answer" v-model="answer" v-model:spans="textStyles.answer" label="Ответ"
+                    @update:model-value="scheduleSave" @update:spans="scheduleSave"/>
                 </template>
                 <AttachmentTile side="answer" v-model:dragging="draggingMedia" v-model:over="mediaOver" :both="bothMedia" @swap="changeMedia('swap')"
                   :busy="!active || saving || changingMedia" label="Медиа ответа" :src="current.question?.answerPhoto ? photoPath(current.question.answerPhoto) : undefined"
@@ -1684,7 +1946,15 @@ async function close() {
             </div>
           </section>
         </div>
-        <div class="editor-actions">
+        <div v-if="finalEditor" class="editor-actions">
+          <small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : '✓ Сохранено' }}</small>
+          <button v-if="dirty && autosaveFailed" :disabled="saving" @click="autosaveFailed = false; saveQuestion()">Повторить сохранение</button>
+          <button v-if="finalTab" @click="finalTab--">← Назад</button>
+          <button v-else class="inline-icon" @click="openPreview"><UiIcon name="eye"/> Превью</button>
+          <button v-if="finalTab<3 && finalConfig.mode==='hints'" @click="finalTab++">{{ finalTabs[finalTab+1] }} →</button>
+          <button class="primary" :disabled="saving" @click="leaveFinal">Готово</button>
+        </div>
+        <div v-else class="editor-actions">
           <button v-if="slotIndex + 1 < slots.length" class="back-to-matrix" @click="openSelection('topic')">← К списку тем</button>
           <small aria-live="polite">{{ saving ? 'Сохраняем…' : dirty ? 'Есть правки' : '✓ Сохранено' }}</small>
           <button v-if="dirty && autosaveFailed" :disabled="saving" @click="autosaveFailed = false; saveQuestion()">Повторить сохранение</button>
@@ -1733,6 +2003,8 @@ async function close() {
           </section>
           <section class="builder-panel pack-summary">
             <h2>Состав пака</h2>
+            <strong>Финал · {{ finalModes[finalConfig.mode] }}</strong>
+            <p class="final-description">{{ finalSummary }}</p>
             <div class="pack-summary-progress">
               <strong>{{ draft.draft.title }}</strong>
               <small>Готово вопросов: {{ draft.progress.ready }} из {{ draft.progress.required }}</small>
@@ -1766,7 +2038,7 @@ async function close() {
         </div>
       </section>
     </div>
-    <footer v-if="step > 0" class="fill"><span>Заполнение пака</span><progress :value="percent" max="100"></progress><strong>{{ draft.progress.ready }} из {{ draft.progress.required }} вопросов　·　{{ percent }}%</strong></footer>
+    <footer v-if="step > Step.Rounds" class="fill"><span>Заполнение пака</span><progress :value="percent" max="100"></progress><strong>{{ draft.progress.ready }} из {{ draft.progress.required }} вопросов　·　{{ percent }}%</strong></footer>
   </section>
   <UiDialog v-if="active && confirmation" :title="confirmation.title" @close="resolveConfirmation(false)">
     <p>{{ confirmation.message }}</p>
@@ -1785,14 +2057,14 @@ async function close() {
     <h3>Предпросмотр</h3><ol class="paste-preview"><li v-for="name in pastedTopics" :key="name">{{ name }}</li></ol>
     <template #actions><small class="paste-count">К вставке: {{ pastedTopics.length }}</small><button @click="pasteOpen = false">Отмена</button><button class="primary" :disabled="!pastedTopics.length || saving" @click="insertTopics">Вставить ({{ pastedTopics.length }})</button></template>
   </UiDialog>
-  <UiDialog v-if="active && mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" :block-dismiss="saving" @close="closeMedia">
+  <UiDialog v-if="active && mediaSide" :title="mediaTitle" class="builder-media-dialog" :class="{ 'media-settings': mediaHasSettings }" :block-dismiss="mediaBusy" @close="closeMedia">
     <div v-if="mediaSide === 'answer' && canReusePrompt" class="media-origin">
-      <button :aria-pressed="reusesPrompt" :disabled="saving" @click="reusePrompt"><strong>Та же запись, что в вопросе</strong><small>Один файл, отдельные интервалы для вопроса и ответа</small></button>
-      <button :aria-pressed="!!selectedMedia && !reusesPrompt" :disabled="saving" @click="pickMedia(fileTypes)"><strong>Отдельный файл…</strong><small>Выбрать на устройстве</small></button>
+      <button :aria-pressed="reusesPrompt" :disabled="mediaBusy" @click="reusePrompt"><strong>Та же запись, что в вопросе</strong><small>Один файл, отдельные интервалы для вопроса и ответа</small></button>
+      <button :aria-pressed="!!selectedMedia && !reusesPrompt" :disabled="mediaBusy" @click="pickMedia(fileTypes)"><strong>Отдельный файл…</strong><small>Выбрать на устройстве</small></button>
     </div>
     <template v-if="selectedMedia">
       <MediaView :key="selectedMedia.id" :src="pendingMedia?.file ? pendingMedia.id : photoPath(selectedMedia.id)" :mime="selectedMedia.mime" label="Вложение" @duration="duration = $event" @position="mediaPosition = $event" />
-      <div class="section-heading media-file"><small>{{ selectedMedia.mime || 'Изображение' }}</small><button :disabled="saving" @click="pickMedia(fileTypes)">Заменить…</button></div>
+      <div class="section-heading media-file"><small>{{ selectedMedia.mime || 'Изображение' }}</small><button :disabled="mediaBusy" @click="pickMedia(fileTypes)">Заменить…</button></div>
       <fieldset v-for="side in clipSides" :key="side" class="clip-range">
         <legend>{{ sideLabel[side] }}</legend>
         <div v-for="field in (['from', 'to'] as const)" :key="field">
@@ -1804,9 +2076,19 @@ async function close() {
         </div>
       </fieldset>
     </template>
-    <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" :disabled="saving" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
+    <div v-else-if="!mediaHasSettings" class="media-types"><button v-for="kind in mediaKinds" :key="kind.label" :disabled="mediaBusy" @click="pickMedia(kind.accept)"><strong>{{ kind.label }}</strong><small>{{ kind.formats }}</small></button></div>
     <input ref="mediaInput" type="file" :accept="mediaAccept" hidden @change="attachSelectedMedia">
-    <template v-if="mediaHasSettings" #actions><button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="saving || changingMedia" @click="changeMedia(mediaSide)"><UiIcon name="trash"/> Удалить</button><button :disabled="saving" @click="closeMedia">Отмена</button><button class="primary" :disabled="saving || !selectedMedia" @click="saveMedia">Сохранить</button></template>
+    <template v-if="mediaHasSettings" #actions>
+      <template v-if="mediaUpload">
+        <small role="status">Загружаем вложение…</small>
+        <button @click="mediaUpload.abort()">Прервать загрузку</button>
+      </template>
+      <template v-else>
+        <button v-if="selectedMedia && !pendingMedia" class="remove-media inline-icon" :disabled="mediaBusy || changingMedia" @click="changeMedia(mediaSide)"><UiIcon name="trash"/> Удалить</button>
+        <button :disabled="mediaBusy" @click="closeMedia">Отмена</button>
+        <button class="primary" :disabled="mediaBusy || !selectedMedia" @click="saveMedia">Сохранить</button>
+      </template>
+    </template>
   </UiDialog>
   <UiDialog v-if="active && transferId" title="Перенести тему в раунд" :block-dismiss="orderingTopics" @close="transferId = ''">
     <p>{{ topics.find(t => t.id === transferId)?.name }}</p>
@@ -1815,6 +2097,21 @@ async function close() {
         Раунд {{ i + 1 }} · {{ card.named }}/{{ card.total }}
       </button>
     </div>
+  </UiDialog>
+  <UiDialog v-if="active && questionOptions && current" title="Настройки вопроса" class="question-options" :block-dismiss="saving" @close="questionOptions = undefined">
+    <h3 class="rules-topic-name"><small>{{ difficultyLabel[current.difficulty] }} · Вопрос {{ slotIndex + 1 }}</small>{{ topic?.name }}</h3>
+    <div class="topic-rule-list">
+      <label><UiIcon name="firstPlayer"/><span><b>Один отвечающий</b>
+        <small>{{ topic?.singleAnswer ? 'Включено для всей темы. Изменить можно в настройках темы.' : 'После первой оценки вопрос закрывается, даже если ответ неверный.' }}</small></span>
+        <input type="checkbox" aria-label="Один отвечающий" :checked="topic?.singleAnswer || questionOptions.single" :disabled="topic?.singleAnswer" @change="questionOptions.single = !questionOptions.single">
+      </label>
+      <label v-if="current.difficulty === 'hard'"><UiIcon name="star"/><span><b>Особый финальный вопрос</b>
+        <small>{{ questionOptions.final ? 'Карточка останется для финала. В блице она сыграет третьей.' : 'Если включить, эта карточка заменит прежний финальный вопрос пака.' }}</small></span>
+        <input type="checkbox" aria-label="Особый финальный вопрос" v-model="questionOptions.final">
+      </label>
+    </div>
+    <p v-if="autosaveFailed" role="alert">Не удалось сохранить настройки. Повторите попытку.</p>
+    <template #actions><button :disabled="saving" @click="questionOptions = undefined">Отмена</button><button class="primary" :disabled="saving" @click="applyQuestionOptions">Сохранить</button></template>
   </UiDialog>
   <UiDialog v-if="active && rules" :title="specialTab ? 'Особые условия' : 'Настройки темы'" class="topic-rules-dialog" :block-dismiss="saving" @close="rules = undefined">
     <template v-if="specialTab">
@@ -1843,15 +2140,19 @@ async function close() {
         <span class="draw-count" aria-live="polite" title="Места в избранном">{{ selectedFavorites }} из {{ minimumTopics }}</span>
       </div>
       <div class="segmented" role="group" aria-labelledby="topic-draw-label" aria-describedby="topic-draw-hint">
-        <button type="button" :aria-pressed="!rules.favorite" :disabled="saving" @click="rules.favorite = false">
+        <button type="button" :aria-pressed="!rules.favorite && !rules.excludeFromRounds" :disabled="saving" @click="setDraw('random')">
           <UiIcon name="shuffle"/>Случайно
         </button>
-        <button type="button" :aria-pressed="rules.favorite" :disabled="saving || (!rules.favorite && (rules.hidden || favoriteFull))" @click="rules.favorite = true">
+        <button type="button" :aria-pressed="rules.favorite" :disabled="saving || (!rules.favorite && (rules.hidden || favoriteFull))" @click="setDraw('favorite')">
           <UiIcon name="star" class="draw-star"/>Гарантированно
+        </button>
+        <button type="button" :aria-pressed="rules.excludeFromRounds" :disabled="saving || rules.hidden" @click="setDraw('reserve')">
+          <UiIcon name="minimize"/>Не попадёт
         </button>
       </div>
       <small id="topic-draw-hint" aria-live="polite">
         <template v-if="rules.hidden">Скрытая тема не участвует в игре и не занимает место в избранном.</template>
+        <template v-else-if="rules.excludeFromRounds">Тема останется для разминки и финала. В основные раунды она не попадёт даже на замену.</template>
         <template v-else-if="favoriteConflict">Все места заняты. Выберите «Случайно» или освободите место в избранном.</template>
         <template v-else-if="favoriteFull">Все места в избранном заняты. Снимите отметку с другой темы.</template>
         <template v-else-if="rules.favorite">В разминке не участвует. В финале действует общий отбор.</template>
@@ -1861,9 +2162,12 @@ async function close() {
     <div class="topic-rule-list">
       <label><UiIcon name="firstPlayer"/><span><b>Первый отвечающий</b><small>После первой оценки вопрос закрывается.</small></span>
         <input type="checkbox" v-model="rules.singleAnswer"></label>
-      <label><UiIcon name="list"/><span><b>Викторина</b><small>Игроки выбирают ответ из вариантов.</small></span>
-        <input type="checkbox" v-model="rules.quiz"></label>
-      <label v-if="rules.quiz" class="quiz-count">Вариантов на вопрос <input type="number" v-model.number="rules.count" min="2" max="100"></label>
+      <div class="quiz-rule">
+        <label for="topic-quiz"><UiIcon name="list"/><span><b>Викторина</b><small>Игроки выбирают ответ из вариантов.</small></span></label>
+        <input v-if="rules.quiz" class="quiz-count" type="number" v-model.number="rules.count" min="2" max="100"
+          aria-label="Вариантов на вопрос" title="Вариантов на вопрос">
+        <input id="topic-quiz" type="checkbox" v-model="rules.quiz">
+      </div>
       <label><UiIcon name="eyeOff"/><span><b>Скрыть тему</b><small>Тема останется только в конструкторе.</small></span>
         <input type="checkbox" v-model="rules.hidden"></label>
     </div>
@@ -1879,16 +2183,16 @@ async function close() {
     </template>
     <PlayerQuestionPreview v-if="previewPlayer" :resolve-media="photoPath" :question="{
       topic: topic?.name, points: 100, promptExplanation, prompt: prompt || 'Текст вопроса ещё не введён',
-      answer: answer || 'Ответ ещё не введён', explanation, options: topic?.quizCount ? options : null,
+      answer: answer || 'Ответ ещё не введён', explanation, textStyles, options: topic?.quizCount ? options : null,
       promptPhoto: current.question?.promptPhoto ?? null, promptMime: current.question?.promptMime ?? null,
       answerPhoto: current.question?.answerPhoto ?? null, answerMime: current.question?.answerMime ?? null,
       promptStartMs: storedClip('prompt').startMs, cutoffMs: storedClip('prompt').endMs, answerClip: storedClip('answer')
     }" @close="previewOpen = false"/>
     <div v-else class="host-question">
       <section class="question-stage" :class="{ 'media-prompt': current.question?.promptPhoto }">
-        <div class="question-meta"><span>{{ topic?.name }}</span><span aria-hidden="true">/</span><span>{{ { easy: 'Лёгкий вопрос', medium: 'Средний вопрос', hard: 'Сложный вопрос' }[current.difficulty] }}</span></div>
-        <h3>{{ prompt || 'Текст вопроса ещё не введён' }}</h3>
-        <p v-if="promptExplanation.trim()" class="answer-explanation">{{ promptExplanation }}</p>
+        <div class="question-meta"><span>{{ topic?.name }}</span><span aria-hidden="true">/</span><span>{{ finalEditor ? 'Финальный вопрос' : { easy: 'Лёгкий вопрос', medium: 'Средний вопрос', hard: 'Сложный вопрос' }[current.difficulty] }}</span></div>
+        <h3><StyledText :text="prompt || 'Текст вопроса ещё не введён'" :spans="textStyles.prompt"/></h3>
+        <p v-if="promptExplanation.trim()" class="answer-explanation"><StyledText :text="promptExplanation" :spans="textStyles.promptExplanation"/></p>
         <QuizOptions v-if="topic?.quizCount" :options="options"/>
       </section>
       <HostQuestionMedia v-if="current.question?.promptPhoto" v-model:reduced="previewPromptReduced"
@@ -1897,7 +2201,7 @@ async function close() {
         :full-label="previewCutoff ? 'Отключить таймкод' : undefined" @full="previewFullRecording = true"/>
       <section class="host-answer" :class="{ 'with-media': current.question?.answerPhoto }">
         <div class="answer-toolbar">
-          <div class="answer-private"><small>Ответ для ведущего</small><strong>{{ answer || 'Ответ ещё не введён' }}</strong><p v-if="explanation.trim()" class="answer-explanation">{{ explanation }}</p></div>
+          <div class="answer-private"><small>Ответ для ведущего</small><strong><StyledText :text="answer || 'Ответ ещё не введён'" :spans="textStyles.answer"/></strong><p v-if="explanation.trim()" class="answer-explanation"><StyledText :text="explanation" :spans="textStyles.explanation"/></p></div>
           <button type="button" class="inline-icon" @click="previewOpen = false"><UiIcon name="back"/> Вернуться к редактированию</button>
         </div>
         <HostQuestionMedia v-if="current.question?.answerPhoto" v-model:reduced="previewAnswerReduced"
@@ -1908,8 +2212,12 @@ async function close() {
   <UiDialog v-if="active && conflict" title="Конфликт правок" @close="conflict = false">
     <p>В другой вкладке изменён пак. Ваш вариант сохранён в форме.</p>
     <div v-if="compared" class="review-columns">
-      <section class="builder-panel"><h3>Ваша версия</h3><p>{{ prompt }}</p><p>{{ answer }}</p></section>
-      <section class="builder-panel"><h3>На сервере</h3><p>{{ otherVersion?.prompt }}</p><p>{{ otherVersion?.answer }}</p></section>
+      <section class="builder-panel"><h3>Ваша версия</h3><p>{{ prompt }}</p><p>{{ answer }}</p>
+        <ol v-if="finalEditor"><li v-for="(hint,i) in hintInputs" :key="i">{{ hint || '—' }}</li></ol>
+      </section>
+      <section class="builder-panel"><h3>На сервере</h3><p>{{ otherVersion?.prompt }}</p><p>{{ otherVersion?.answer }}</p>
+        <ol v-if="finalEditor && otherHints"><li v-for="(hint,i) in otherHints" :key="i">{{ hint || '—' }}</li></ol>
+      </section>
     </div>
     <template #actions><button @click="conflict = false">Отмена</button><button v-if="!compared" class="primary" @click="compareVersions">Сравнить версии</button><button v-else class="primary" @click="useServerVersion">Открыть версию сервера</button></template>
   </UiDialog>
@@ -1918,3 +2226,88 @@ async function close() {
   <ArchiveCover v-if="active && exportOpen" ref="cover" :title="title" :summary="archiveSummary"
     :picker="!!savePicker" :busy="picking" :game="exportMode === 'game'" @close="exportOpen = false" @save="writeArchive"/>
 </template>
+
+<style scoped>
+.final-block{display:grid;background:#19191f;border:1px solid #35353d;border-radius:11px;overflow:hidden;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr)}
+.final-rules,.final-question{display:grid;min-width:0;grid-template-columns:minmax(0,1fr);align-content:start;gap:14px;padding:20px 24px}
+.final-rules strong,.final-label small{display:flex;align-items:center;gap:7px}
+.final-rules strong{font-size:17px}
+.final-rules .ui-icon{color:#b8c1ff}
+.final-description{overflow-wrap:anywhere;font-size:13px;line-height:1.45;color:var(--secondary);margin:8px 0 0}
+.final-block .final-description{margin:0;color:#bfc0ce}
+.final-block .segmented{background:#101014;display:grid;grid-auto-flow:column;grid-auto-columns:auto}
+.final-block .segmented button{padding:8px 5px;font-size:14px;font-weight:600}
+.final-block .final-sources{background:#161827}
+.final-sources button[aria-pressed=true]{background:#343e76;border-color:#7786dc}
+.final-sources button:disabled{opacity:.48}
+.final-timeline{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.final-timeline div{display:grid;justify-items:center;gap:4px;background:#111116;border:1px solid #32333e;border-radius:7px;padding:9px 0}
+.final-timeline b{font-size:18px;color:#a0adff}
+.final-timeline div:nth-child(2) b{color:#b2a6ff}
+.final-timeline div:nth-child(3) b{color:#d3aff5}
+.final-timeline div:nth-child(4) b{color:#f1bbca}
+.final-timeline small{font-size:12px}
+.final-question{align-content:space-between}
+.final-label{flex-wrap:wrap}
+.final-label small{font-size:13px}
+.final-label .good{color:#a2dbbb}
+.final-prompt{font-weight:550;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.final-edit{justify-content:center;width:100%;font-weight:600}
+.topic-final{padding-top:14px;margin-top:14px;border-top:1px solid #34343d}
+.topic-final-open{color:#d5dcff;background:#2b3358;border-color:#5965a5;font-weight:600}
+@media(max-width:970px){
+  .final-block{grid-template-columns:minmax(0,1fr)}
+  .final-question{border:0;border-top:1px dashed #626889}
+  .final-question::before,.final-question::after{top:-8px;height:15px;width:8px}
+  .final-question::before{left:0;border-radius:0 9px 9px 0}
+  .final-question::after{left:auto;right:0;border-radius:9px 0 0 9px}
+  .wizard-steps button:not(:last-child){margin-right:0}
+  .wizard-steps button:not(:last-child)::after{content:none}
+}
+@media(max-width:520px){
+  .final-rules,.final-question{padding:16px 14px}
+  .final-block .segmented{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .final-block .segmented button{font-size:13px;padding:8px 1px}
+  .final-block .final-sources:has(button:nth-child(3):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}
+  .final-block .final-sources button{font-size:12px}
+  .final-timeline b{font-size:16px}
+  .wizard-steps{gap:5px}
+  .wizard-steps button{padding:7px;gap:4px;font-size:13px}
+}
+@media(max-width:355px){
+  .final-block .final-sources:has(button:nth-child(3):last-child){grid-template-columns:repeat(2,minmax(0,1fr))}
+  .final-sources button:nth-child(3):last-child{grid-column:1/-1}
+}
+.topic-final-open{width:100%;justify-content:center}
+.topic-final small{display:block;font-size:12px;margin-top:6px;text-align:center}
+.final-sidebar nav{display:grid;gap:6px;margin-top:16px}
+.final-sidebar button{display:flex;align-items:center;justify-content:space-between;font-size:14px}
+.final-sidebar button[aria-pressed=true]{background:#2b3358;border-color:#6272ee}
+.final-sidebar small,.hint-context{overflow-wrap:anywhere}
+.final-sidebar .ui-icon{color:#96dfb4}
+.hint-panel{min-width:0;align-self:start}
+.review-columns .builder-panel{overflow-wrap:anywhere}
+@media(prefers-reduced-motion:no-preference){
+  .final-block .segmented button,.final-sidebar button{transition:background-color .15s,border-color .15s,color .15s}
+  .final-block,.final-timeline,.hint-panel,.final-sidebar+.question-editor{animation:show-final .17s ease-out}
+  @keyframes show-final{from{opacity:0;translate:0 4px}}
+}
+.hint-panel label{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;color:inherit;font-weight:600}
+.hint-panel textarea{resize:vertical;width:100%}
+.hint-context{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+@media(max-width:670px){
+  .question-layout>aside.final-sidebar{width:100%}
+  .final-sidebar nav{grid-template-columns:1fr 1fr}
+  .final-sidebar button{padding:8px 5px;font-size:13px}
+}
+.question-gear.configured{position:relative;color:#bcc5ff;background:#272d54;border-color:#5965a5}
+.question-gear.configured::after{content:'';position:absolute;right:4px;top:4px;background:#abb8ff;border-radius:50%;width:5px;height:5px}
+.question-options .topic-rule-list{margin-top:14px}
+.question-options .topic-rule-list label{align-items:center}
+.question-options .topic-rule-list input:disabled{opacity:.65;cursor:not-allowed}
+.reserve-mark{display:inline-block;color:#f2c491;font-size:11px;line-height:1.3;padding:2px 5px;background:#392d24;border-radius:4px;margin:0 5px}
+@media(max-width:560px){
+  .builder-head:has(.question-gear){flex-wrap:nowrap;gap:6px}
+  .builder-head:has(.question-gear) h1{font-size:20px}
+}
+</style>

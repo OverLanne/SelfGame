@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StyledText from './StyledText'
 import { computed } from 'vue'
 import type { GameView } from './api'
 import { scoreLabel } from './gameLabels'
@@ -28,8 +29,8 @@ const labels = { normal: 'Обычный вопрос', auction: 'Аукцион
       <div class="deck-copy">
       <div class="question-meta"><span class="event-mark">{{ published ? 'Правильный ответ' : labels[kind] }}</span></div>
       <div class="deck-text">
-      <h3>{{ published ? question.answer : question.prompt }}</h3>
-      <p v-if="published ? question.explanation : question.promptExplanation" class="answer-explanation">{{ published ? question.explanation : question.promptExplanation }}</p>
+      <h3><StyledText :text="published ? question.answer : question.prompt" :spans="published ? question.textStyles?.answer : question.textStyles?.prompt"/></h3>
+      <p v-if="published ? question.explanation : question.promptExplanation" class="answer-explanation"><StyledText :text="published ? question.explanation : question.promptExplanation" :spans="published ? question.textStyles?.explanation : question.textStyles?.promptExplanation"/></p>
       <QuizOptions v-if="!published" :options="question.options"/>
       </div>
       <footer><b>{{ question.topic }}</b>

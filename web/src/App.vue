@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { finalModes } from './draft'
 import PlayerStatus from './PlayerStatus.vue'
 import UiToast from './UiToast.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
@@ -452,6 +453,10 @@ const checkResult = ref<{ total: number; issues: CheckIssue[] }>()
 const checkProgress = ref<{ done: number; total: number }>()
 let packCheck: AbortController | undefined
 watch(() => snapshot.value?.game?.phaseId, () => {
+  // Another host tab can replace the pack while these controls are open.
+  if (settingsBox.value) hideSettings()
+  startConfirmation.value = false
+  starting.value = false
   packCheck?.abort()
   checkResult.value = undefined
 })
@@ -683,6 +688,10 @@ function finishCommand(message: { id?: string; kind: string; code?: string }) {
   if (message.kind === 'ack' || message.code === 'SIGNAL_CLOSED') return
   if (message.code === 'STALE_PHASE' && !changesScore(command.type)) return
   const errors: Record<string, string> = {
+    INVALID_SETTINGS: 'Настройки не применены. Проверьте состав игроков, разминку и число событий.',
+    FINAL_WARMUP_CONFLICT: 'Разминка займёт резерв финала. Выберите другую тему или отключите разминку.',
+    INVALID_FINAL_CONFIG: 'Проверьте режим финала в конструкторе или отключите финал в настройках лобби.',
+    INVALID_FINAL_BET: 'Проверьте сумму ставки и доступный предел.',
     INVALID_BID: 'Ставка недоступна. Проверьте ставку и свой предел.',
     RISK_PLAYER_REQUIRED: 'Для вопроса без риска нужен игрок. Подключите игрока или установите количество событий в ноль.',
     RECIPIENT_OFFLINE: 'Игрок вне сети. Дождитесь его возвращения или пропустите вопрос.',
@@ -768,10 +777,6 @@ function openChannel(view: Snapshot) {
     const gameReset = incoming.game?.phase === 'lobby' && snapshot.value?.game?.phase !== 'lobby'
     receivedAt.value = now
     snapshot.value = incoming
-    if (incoming.game?.phase !== 'lobby') {
-      startConfirmation.value = false
-      starting.value = false
-    }
     forgetCommands(gameReset ? undefined : incoming.game?.phaseId)
     const lock = incoming.game?.signalWindow
     if (incoming.role === 'player' && lock && lock !== lastLock) {
@@ -959,7 +964,8 @@ async function initializeSession() {
   }
 }
 
-watch(() => pageVisible.value && waitingStage.value && !startConfirmation.value && uploadProgress.value === undefined && snapshot.value?.role !== 'display'
+watch(() => pageVisible.value && waitingStage.value && !startConfirmation.value && !settingsBox.value
+  && !displayLinkOpen.value && !restoringSeat.value && uploadProgress.value === undefined && snapshot.value?.role !== 'display'
   ? snapshot.value?.packTopics?.length ?? 0 : 0, (count, _, onCleanup) => {
   if (count < 2) return
   const interval = window.setInterval(() => {
@@ -1408,17 +1414,18 @@ async function copyInvite() {
         <h1>{{ snapshot.packName }}</h1>
         <div class="start-facts">
           <span>Раундов · {{ snapshot.game.rounds }}{{ snapshot.game.warmup ? ' + разминка' : '' }}</span><span class="start-players" :title="startPlayersLabel">{{ startPlayersLabel }}</span>
-          <span>Финал · {{ snapshot.game.settings.finalEnabled === false ? 'Выкл.' : 'Вкл.' }}</span><span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span><span v-if="snapshot.game.settings.riskFree">Без риска · {{ snapshot.game.settings.riskFree }}</span>
+          <span>Финал · {{ snapshot.game.settings.finalEnabled === false ? 'Выкл.' : finalModes[snapshot.game.finalMode ?? 'classic'] }}</span><span>Коты · {{ snapshot.game.settings.cats }}</span><span>Аукционы · {{ snapshot.game.settings.auctions }}</span><span v-if="snapshot.game.settings.doubles">×2 · {{ snapshot.game.settings.doubles }}</span><span v-if="snapshot.game.settings.riskFree">Без риска · {{ snapshot.game.settings.riskFree }}</span>
         </div>
         <p class="firstTurn">Чтение {{ snapshot.game.settings.read }} с · Сигнал {{ snapshot.game.settings.buzz }} с · Ответ {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</p>
         <p v-if="plannedWarmup?.topic" class="firstTurn">
           Разминка · {{ plannedWarmup.topic.name }}<template v-if="plannedWarmup.replacement"> · В раунде {{ plannedWarmup.topic.round }} её заменит «{{ plannedWarmup.replacement.name }}»</template>
         </p>
+        <p v-if="snapshot.game.settings.finalEnabled && snapshot.game.finalIssue" class="start-no-players">{{ snapshot.game.finalIssue }} Можно отключить финал в настройках лобби.</p>
         <p v-if="!startPlayers.length" class="start-no-players">{{ snapshot.game.settings.riskFree ? 'Для вопроса без риска подключите игрока или отключите событие в настройках лобби.' : 'Игра начнётся без игроков. Вопросы выбирает ведущий.' }}</p>
         <div class="start-actions">
           <button type="button" class="inline-icon" :disabled="requestingDisplayLink" @click="showDisplayLink"><UiIcon name="share"/> Общий экран</button>
           <button :disabled="starting" @click="startConfirmation = false; send('room.review',{open:false})">В лобби</button>
-          <button class="primary" :disabled="!connected || starting || (!!snapshot.game.settings.riskFree && !startPlayers.length)" @click="startGame">Подтвердить и начать →</button>
+          <button class="primary" :disabled="!connected || starting || (!!snapshot.game.settings.finalEnabled && !!snapshot.game.finalIssue) || (!!snapshot.game.settings.riskFree && !startPlayers.length)" @click="startGame">Подтвердить и начать →</button>
         </div>
       </section>
     </div>
@@ -1473,7 +1480,7 @@ async function copyInvite() {
           <dl v-if="snapshot.game" class="room-facts">
             <div v-if="snapshot.game.warmup"><dt>Перед первым раундом</dt><dd>Разминка · {{ snapshot.game.settings.warmup?.counts.reduce((a,b) => a+b,0) }} × 100</dd></div>
             <div><dt>Чтение / сигнал / ответ</dt><dd>{{ snapshot.game.settings.read }} с / {{ snapshot.game.settings.buzz }} с / {{ snapshot.game.settings.unlimitedAnswer ? 'без ограничения' : snapshot.game.settings.answer + ' с' }}</dd></div>
-            <div v-if="snapshot.game.settings.riskFree"><dt>Вопросы без риска</dt><dd>{{ snapshot.game.settings.riskFree }}</dd></div>
+            <div v-if="snapshot.game.settings.doubles"><dt>Двойная цена</dt><dd>{{ snapshot.game.settings.doubles }}</dd></div><div v-if="snapshot.game.settings.riskFree"><dt>Вопросы без риска</dt><dd>{{ snapshot.game.settings.riskFree }}</dd></div>
             <div><dt>Коты / аукционы</dt><dd>{{ snapshot.game.settings.cats }} / {{ snapshot.game.settings.auctions }}</dd></div>
             <div><dt>Медиа / штраф</dt><dd>{{ snapshot.game.settings.autoplay ? 'Авто' : 'Вручную' }} / {{ snapshot.game.settings.penalty ? 'Вкл.' : 'Выкл.' }}</dd></div>
           </dl>
@@ -1487,19 +1494,24 @@ async function copyInvite() {
           :pack-status="checking ? 'Идёт проверка…' : checkResult ? (checkResult.issues.length ? 'Есть замечания' : checkResult.total ? 'Вложения доступны' : 'Вложений нет') : undefined"
           @close="hideSettings" @save="saveSettings">
           <div class="pack-preflight">
-            <div><h3>Проверка пака</h3><p>Быстрая проверка сверяет файлы на сервере. Проверка воспроизведения открывает их в этом браузере.</p></div>
-            <div class="preflight-actions">
-              <button type="button" @click="togglePackCheck()">{{ checking ? 'Отменить проверку' : 'Проверить файлы' }}</button>
-              <button v-if="!checking" type="button" @click="togglePackCheck(true)">Проверить воспроизведение</button>
-            </div>
-            <div v-if="checkProgress || checkResult" class="preflight-result">
-              <progress aria-label="Проверено вложений" :value="checkProgress?.done ?? (checkResult?.total || 1)" :max="checkProgress?.total || checkResult?.total || 1"></progress>
-              <p v-if="checkProgress" role="status">Проверяем вложения · {{ checkProgress.done }} из {{ checkProgress.total }}</p>
+            <template v-if="!checking">
+              <button type="button" class="settings-entry" aria-label="Проверить файлы" @click="togglePackCheck()">
+                <UiIcon name="shield"/><span><strong>Проверить файлы</strong><small>Сверить вложения пака на сервере</small></span><UiIcon name="chevron"/>
+              </button>
+              <button type="button" class="settings-entry" aria-label="Проверить воспроизведение" @click="togglePackCheck(true)">
+                <UiIcon name="play"/><span><strong>Проверить воспроизведение</strong><small>Открыть медиа в этом браузере</small></span><UiIcon name="chevron"/>
+              </button>
+            </template>
+            <div v-if="checking || checkResult" class="preflight-result">
+              <progress aria-label="Проверено вложений" :value="checkProgress?.done ?? (checking ? undefined : checkResult?.total || 1)" :max="checkProgress?.total || checkResult?.total || 1"></progress>
+              <p v-if="checking && !checkProgress" role="status">Проверяем файлы на сервере…</p>
+              <p v-else-if="checkProgress" role="status">Проверяем вложения · {{ checkProgress.done }} из {{ checkProgress.total }}</p>
               <p v-else-if="!checkResult?.issues.length" class="good" role="status">{{ checkResult?.total ? '✓ Все вложения доступны · ' + checkResult.total : 'Вложений нет' }}</p>
               <ul v-else role="status"><li v-for="(issue, index) in checkResult.issues" :key="issue.id ?? index">
                 <strong>{{ checkIssueTitle(issue) }}</strong><small v-if="issue.cards?.length">{{ issue.cards.join(' · ') }}</small>
               </li></ul>
             </div>
+            <button v-if="checking" type="button" @click="togglePackCheck()">Отменить проверку</button>
           </div>
         </LobbySettings>
       </dialog>

@@ -35,7 +35,7 @@ const paint = [
   'gap','grid-area','grid-template-columns','grid-template-rows','flex','flex-direction','flex-wrap',
   'transform','transform-origin','mask-image','fill','stroke','stroke-width','stroke-dasharray',
 ]
-function snapshot(el: HTMLElement) {
+function snapshot(el: HTMLElement, column?: number | 'returning') {
   const tile = document.createElement('div')
   const root = tile.attachShadow({mode:'closed'})
   const copy = el.cloneNode(true) as HTMLElement
@@ -56,7 +56,13 @@ function snapshot(el: HTMLElement) {
     }
   })
   if (el.matches('.game-row')) Object.assign(copy.style,{background:'none',borderColor:'transparent',boxShadow:'none'})
-  const marked=copy.querySelector<HTMLElement>('.just-played')
+  // The old board still marks the previous question during the next selection.
+  // Only on the return flight does .just-played identify the current card.
+  let marked: HTMLElement | null | undefined
+  if (column === 'returning') marked = copy.querySelector<HTMLElement>('.spent.just-played')
+  else if (column != null) marked = el.matches('.warmup-deck')
+    ? copy.querySelector<HTMLElement>(`button[data-column="${column}"]`)
+    : copy.querySelectorAll('button')[column]
   if (marked) {
     marked.textContent=marked.textContent
     Object.assign(marked.style,{background:'#414fbc',color:'white',borderColor:'#919eff'})
@@ -69,8 +75,8 @@ function snapshot(el: HTMLElement) {
   return tile
 }
 
-function boardRow(el: HTMLElement) {
-  return { el, rect:box(el), title:el.querySelector('h3,strong')?.textContent, picture:snapshot(el) }
+function boardRow(el: HTMLElement, column?: number | 'returning') {
+  return { el, rect:box(el), title:el.querySelector('h3,strong')?.textContent, picture:snapshot(el,column) }
 }
 
 export function useDeckMotion(game: () => GameView) {
@@ -122,8 +128,9 @@ export function useDeckMotion(game: () => GameView) {
     const oldPanel = panel && box(panel)
     const previous = face()
     const old = previous && {rect:box(previous), picture:snapshot(previous)}
-    const board = from === 'field' ? rows().map(boardRow) : []
     const position = game().boardPosition
+    const board = from === 'field' ? rows().map((row,index) =>
+      boardRow(row, row.matches('.warmup-deck') || index === position?.row ? position?.column : undefined)) : []
     const palette = (el: HTMLElement) => ['--tone','--glow'].forEach(key=>
       layer.style.setProperty(key,getComputedStyle(el).getPropertyValue(key)))
     if (previous) palette(previous)
@@ -132,7 +139,7 @@ export function useDeckMotion(game: () => GameView) {
     const target = face()
     if (target) palette(target)
     const returning = to === 'field'
-    const list = returning ? rows().map(boardRow) : board
+    const list = returning ? rows().map(row => boardRow(row, 'returning')) : board
     const rect = returning ? old?.rect : target && box(target)
     if (!rect || !rect.width || (!old && !list.length)) return detach()
     const left = Math.min(rect.left,old?.rect.left ?? rect.left,...list.map(r=>r.rect.left))

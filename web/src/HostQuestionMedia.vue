@@ -17,14 +17,12 @@ const props = defineProps<{
   cutoffMs?: number | null
   autoplay?: boolean
   paused?: boolean
-  position?: number
   reading?: boolean
   connected: boolean
   broadcast?: (state: PlaybackState) => void
 }>()
 const emit = defineEmits<{
   ended: []
-  position: [seconds: number]
   full: []
   skip: []
   advance: []
@@ -38,8 +36,8 @@ const resizable = computed(() => kind.value !== 'Аудио')
   <figure class="host-media" :class="{ reduced }">
     <MediaView v-if="!idle" :src="src" :mime="mime" :label="'Медиа · ' + side"
       :error-title="kind + ' · ' + side" :error-detail="context" :paused="paused"
-      :autoplay="autoplay" :broadcast="broadcast" :position="position" :start-ms="startMs" :cutoff-ms="cutoffMs"
-      @position="emit('position', $event)" @ended="emit('ended')">
+      :autoplay="autoplay" :broadcast="broadcast" :start-ms="startMs" :cutoff-ms="cutoffMs"
+      @ended="emit('ended')">
       <template v-if="reading" #error-actions="{ dismiss }">
         <button :disabled="!connected" @click="dismiss(); emit('skip')">Пропустить вопрос</button>
         <button :disabled="!connected || paused" @click="dismiss(); emit('advance')">Открыть приём сигналов</button>

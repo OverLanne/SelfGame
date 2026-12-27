@@ -22,7 +22,7 @@ const playerLabel = (id?: string | null) => id === props.snapshot.playerId ? 'В
 const canNominate = computed(() => props.event.canAssign && !props.event.nominee)
 const availableCandidate = computed(() => candidates.value.some(player => player.id === candidate.value && player.connected))
 const amount = ref<number | ''>('')
-const minimum = computed(() => props.event.top ? props.event.top[1] + 1 : props.event.points)
+const minimum = computed(() => props.event.top ? props.event.top[1] + 1 : 100)
 const limit = computed(() => props.event.bidLimit)
 const leads = computed(() => props.event.top?.[0] === props.snapshot.playerId)
 const canBid = computed(() => props.event.canBid && limit.value !== null && minimum.value <= limit.value)
@@ -30,6 +30,7 @@ const bidProgress = computed(() => Math.min(100, Math.max(0, (props.remaining ??
 const expires = computed(() => props.remaining === null || props.remaining <= 0)
 const bidValid = computed(() => typeof amount.value === 'number' && Number.isSafeInteger(amount.value)
   && amount.value >= minimum.value && limit.value !== null && amount.value <= limit.value)
+watch(leads, accepted => { if (accepted) amount.value = '' })
 watch(() => props.game.phaseId, () => { candidate.value = ''; amount.value = '' })
 // Keep the header and handoff in place as controls give way to the result.
 const eventCard = ref<HTMLElement>()
@@ -82,7 +83,7 @@ function placeBid() {
       </div>
     </div>
     <div v-else class="player-event-content">
-      <div class="player-auction-leader"><small>{{ event.top ? 'Текущая ставка' : 'Номинал' }}</small><strong>{{ event.top?.[1] ?? event.points }}</strong><span>{{ event.top ? playerLabel(event.top[0]) : 'Ожидаем первую ставку' }}</span></div>
+      <div class="player-auction-leader"><small>{{ event.top ? 'Текущая ставка' : 'Начальная ставка' }}</small><strong>{{ event.top?.[1] ?? 100 }}</strong><span>{{ event.top ? playerLabel(event.top[0]) : 'Ожидаем первую ставку' }}</span></div>
       <div class="player-auction-time"><span>До конца торгов</span><b>{{ clockLabel(remaining ?? 0) }}</b>
         <progress aria-label="До конца торгов" max="100" :value="bidProgress"/>
       </div>
@@ -90,7 +91,7 @@ function placeBid() {
         <label for="player-bid">Ваша ставка</label><small id="player-bid-limits">От {{ minimum }} до {{ limit }} очков</small>
         <input id="player-bid" v-model.number="amount" :placeholder="String(minimum)" type="number" inputmode="numeric"
           :min="minimum" :max="limit ?? undefined" step="1" required aria-describedby="player-bid-limits">
-        <button class="primary" :disabled="!connected">Поставить</button>
+        <button class="primary" :disabled="!connected || !bidValid">Поставить</button>
       </form>
       <div v-else class="player-event-actions">
         <small role="status">{{ expires ? 'Ожидаем завершения торгов.' : leads ? 'Ваша ставка принята.'
