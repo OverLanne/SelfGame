@@ -1141,7 +1141,7 @@ test('Поле игрока и ведущего, смена хода и авто
     async function capture(name) {
       if (!process.env.SG_CAPTURE) return
       await page.waitForTimeout(600)
-      await page.screenshot({ path: '../mockups/board/' + name + '.png' })
+      await page.screenshot({ path: 'test-results/board/' + name + '.png' })
     }
     await capture(role)
     if (player) {

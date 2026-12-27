@@ -89,7 +89,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 664 }
     assert.equal(rect.width, card.width)
     assert.ok(card.y - rect.y - rect.height >= 32)
     assert.ok(dockRect.y + dockRect.height <= viewport.height)
-    if (process.env.SG_CAPTURE && viewport.width === 390) await page.screenshot({ path: '../mockups/board/question.png' })
+    if (process.env.SG_CAPTURE && viewport.width === 390) await page.screenshot({ path: 'test-results/board/question.png' })
 
     snapshot.revision++
     snapshot.game = {

@@ -1,6 +1,7 @@
 /target/
 /data/
 /web/dist/
+/web/test-results/
 /web/node_modules/
 .DS_Store
 .kata.local.toml
